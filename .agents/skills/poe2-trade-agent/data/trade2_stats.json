@@ -1,0 +1,56 @@
+{
+  "meta": {
+    "source": "Verified PoE2 /api/trade2/data/stats + Trade2Client.cs",
+    "updated": "2026-11-22"
+  },
+  "stats": [
+    { "id": "pseudo.pseudo_total_life", "text": "+# total maximum Life", "aliases": ["life", "max life", "total life", "hp"] },
+    { "id": "pseudo.pseudo_total_energy_shield", "text": "+# total maximum Energy Shield", "aliases": ["es", "energy shield", "total es", "max es"] },
+    { "id": "pseudo.pseudo_total_mana", "text": "+# total maximum Mana", "aliases": ["mana", "total mana", "max mana"] },
+    { "id": "pseudo.pseudo_total_elemental_resistance", "text": "+#% total Elemental Resistance", "aliases": ["ele res", "elemental resistance", "total ele res", "all ele res"] },
+    { "id": "pseudo.pseudo_total_chaos_resistance", "text": "+#% total Chaos Resistance", "aliases": ["chaos res", "total chaos res", "chaos resistance"] },
+    { "id": "pseudo.pseudo_total_strength", "text": "+# total to Strength", "aliases": ["str", "strength", "total str"] },
+    { "id": "pseudo.pseudo_total_dexterity", "text": "+# total to Dexterity", "aliases": ["dex", "dexterity", "total dex"] },
+    { "id": "pseudo.pseudo_total_intelligence", "text": "+# total to Intelligence", "aliases": ["int", "intelligence", "total int"] },
+
+    { "id": "explicit.stat_2250533757", "text": "#% increased Movement Speed", "aliases": ["ms", "movement speed", "move speed"] },
+    { "id": "explicit.stat_3372524247", "text": "#% to Fire Resistance", "aliases": ["fire res", "fire resistance"] },
+    { "id": "explicit.stat_4220027924", "text": "#% to Cold Resistance", "aliases": ["cold res", "cold resistance"] },
+    { "id": "explicit.stat_1671376347", "text": "#% to Lightning Resistance", "aliases": ["lightning res", "light res", "lightning resistance"] },
+    { "id": "explicit.stat_2901986750", "text": "#% to all Elemental Resistances", "aliases": ["all res", "all elemental resistances"] },
+    { "id": "explicit.stat_2923486259", "text": "#% to Chaos Resistance", "aliases": ["explicit chaos res"] },
+    { "id": "explicit.stat_3299347043", "text": "+# to maximum Life", "aliases": ["explicit life"] },
+    { "id": "explicit.stat_4052037485", "text": "+# to maximum Energy Shield", "aliases": ["explicit flat es"] },
+    { "id": "explicit.stat_4015621042", "text": "#% increased Energy Shield", "aliases": ["% es", "increased es"] },
+    { "id": "explicit.stat_3981240776", "text": "+# to Spirit", "aliases": ["spirit", "max spirit"] },
+    { "id": "explicit.stat_3917489142", "text": "#% increased Rarity of Items found", "aliases": ["iir", "rarity", "item rarity"] },
+
+    { "id": "explicit.stat_124131830", "text": "+# to Level of all Spell Skills", "aliases": ["+spell skills", "all spell", "spell gem level", "spell skills"] },
+    { "id": "explicit.stat_4226189338", "text": "+# to Level of all Chaos Spell Skills", "aliases": ["+chaos spell", "chaos skills", "chaos spell skills"] },
+    { "id": "explicit.stat_1202301673", "text": "+# to Level of all Projectile Skills", "aliases": ["+proj skills", "projectile skills"] },
+    { "id": "explicit.stat_2174054121", "text": "+# to Level of all Minion Skills", "aliases": ["+minion skills", "minion skills"] },
+    { "id": "explicit.stat_2974417149", "text": "#% increased Spell Damage", "aliases": ["spell damage", "spell dmg"] },
+    { "id": "explicit.stat_736967255", "text": "#% increased Chaos Damage", "aliases": ["chaos damage", "chaos dmg"] },
+    { "id": "explicit.stat_2891184298", "text": "#% increased Cast Speed", "aliases": ["cast speed"] },
+    { "id": "explicit.stat_789117908", "text": "#% increased Mana Regeneration Rate", "aliases": ["mana regen", "mana regeneration"] },
+    { "id": "explicit.stat_1050105434", "text": "+# to maximum Mana", "aliases": ["explicit mana"] },
+    { "id": "explicit.stat_587431675", "text": "#% increased Global Critical Strike Chance", "aliases": ["crit chance", "global crit"] },
+    { "id": "explicit.stat_3556824919", "text": "#% to Critical Damage Bonus", "aliases": ["crit multi", "crit bonus"] },
+    { "id": "explicit.stat_1509134228", "text": "#% increased Physical Damage", "aliases": ["phys damage", "physical damage"] },
+    { "id": "explicit.stat_210067635", "text": "#% increased Attack Speed", "aliases": ["attack speed", "ias"] },
+
+    { "id": "explicit.stat_2503377690", "text": "#% of Recovery applied Instantly", "aliases": ["instant recovery", "flask instant"] },
+    { "id": "explicit.stat_700317374", "text": "#% increased Amount Recovered", "aliases": ["amount recovered", "flask recovery"] },
+    { "id": "explicit.stat_1873752457", "text": "Gains # Charges per Second", "aliases": ["charges per second", "charges/sec", "endless"] },
+    { "id": "explicit.stat_3196823591", "text": "#% increased Charges gained", "aliases": ["charges gained", "flask charges gained"] },
+    { "id": "explicit.stat_1366840608", "text": "#% increased Charges", "aliases": ["max charges", "increased charges"] },
+    { "id": "explicit.stat_388617051", "text": "#% increased Charges per use", "aliases": ["charges per use", "reduced charges"] },
+    { "id": "explicit.stat_648019518", "text": "Removes #% of Life Recovered from Mana when used", "aliases": ["depleting", "removes life recovery from mana"] },
+    { "id": "explicit.stat_959641748", "text": "Removes #% of Mana Recovered from Life when used", "aliases": ["sapping", "removes mana recovery from life"] },
+
+    { "id": "explicit.stat_2676834156", "text": "Also grants # Guard", "aliases": ["guard", "charm guard"] },
+    { "id": "explicit.stat_2541588185", "text": "#% increased Duration (Charm)", "aliases": ["charm duration", "duration"] },
+    { "id": "explicit.stat_1570770415", "text": "#% reduced Charm Charges used", "aliases": ["charm charges used"] },
+    { "id": "explicit.stat_3585532255", "text": "#% increased Charm Charges gained", "aliases": ["charm charges gained"] }
+  ]
+}

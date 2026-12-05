@@ -1,0 +1,45 @@
+# Proprietary DreamPoeBot2 runtime, extracted binaries, and archives
+DPB2_Live/
+extracted/
+inputs/
+
+# External / nested repositories
+DPBMcpEval/
+MP2-Bot-DPB-POE2/
+
+# Local captures, logs, evidence, and scratch data
+captures/
+evidence/
+conductor/
+discord-debug-plugins/
+Logs/
+reconstruction/
+reports/
+scratch/
+tools/
+tests/
+INVESTIGATION_LEDGER.md
+TEST_READY.md
+
+# Build outputs & binaries
+**/bin/
+**/obj/
+**/artifacts/
+*.dll
+*.exe
+*.pdb
+*.zip
+*.7z
+
+# IDE & user-specific files
+.vs/
+*.user
+*.suo
+*.sln.docstates
+.DS_Store
+Thumbs.db
+
+# Python caches
+**/__pycache__/
+*.pyc
+*.pyo

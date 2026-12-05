@@ -1,0 +1,939 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text;
+using System.Threading.Tasks;
+using DreamPoeBot.Loki.Common;
+using DreamPoeBot.Loki.Coroutine;
+using DreamPoeBot.Loki.Game;
+using DreamPoeBot.Loki.Game.Objects;
+using log4net;
+using Newtonsoft.Json;
+
+namespace ForbiddenRitesSuite.Bot
+{
+    public sealed class EquippedSlotSnapshot
+    {
+        public string SlotName { get; set; } = string.Empty;
+        public string TradeCategory { get; set; } = string.Empty;
+        public string EquippedItemName { get; set; } = "(Empty)";
+        public string BaseType { get; set; } = string.Empty;
+        public int ItemLevel { get; set; }
+        public int RequiredLevel { get; set; }
+        public double EquippedScore { get; set; }
+        public int GrantedStr { get; set; }
+        public int GrantedDex { get; set; }
+        public int GrantedInt { get; set; }
+        public int GrantedSpirit { get; set; }
+        public int GrantedTotalResist { get; set; }
+        public int GrantedFireRes { get; set; }
+        public int GrantedColdRes { get; set; }
+        public int GrantedLightningRes { get; set; }
+        public int MaxUsableStr { get; set; }
+        public int MaxUsableDex { get; set; }
+        public int MaxUsableInt { get; set; }
+        public int RequiredMinSpirit { get; set; }
+        public int RequiredMinTotalResist { get; set; }
+        public List<string> StatLines { get; set; } = new List<string>();
+    }
+
+    public sealed class LiveCharacterSnapshot
+    {
+        public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
+        public string CharacterName { get; set; } = string.Empty;
+        public string League { get; set; } = string.Empty;
+        public int Level { get; set; }
+        public string AreaName { get; set; } = string.Empty;
+        public bool IsInGame { get; set; }
+        public bool IsInTownOrHideout { get; set; }
+        public bool IsInSellerHideout { get; set; }
+        public int Strength { get; set; }
+        public int Dexterity { get; set; }
+        public int Intelligence { get; set; }
+        public int SpiritTotal { get; set; }
+        public int SpiritReserved { get; set; }
+        public int SpiritFree { get; set; }
+        public int TotalFireRes { get; set; }
+        public int TotalColdRes { get; set; }
+        public int TotalLightningRes { get; set; }
+        public int CombatZoneResPenalty { get; set; }
+        public int EffectiveGoldReserveFloor { get; set; }
+        public string ActiveBuildProfile { get; set; } = string.Empty;
+        public string ActiveBuildStage { get; set; } = string.Empty;
+        public List<string> TargetUniques { get; set; } = new List<string>();
+        public Dictionary<string, double> ActiveStatWeights { get; set; } = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        public StashBankrollSnapshot Bankroll { get; set; } = new StashBankrollSnapshot();
+        public AutoCraftingTelemetrySnapshot CraftingTelemetry { get; set; } = new AutoCraftingTelemetrySnapshot();
+        public List<EquippedSlotSnapshot> EquippedSlots { get; set; } = new List<EquippedSlotSnapshot>();
+    }
+
+    public sealed class MarketBuyOrder
+    {
+        public string OrderId { get; set; } = Guid.NewGuid().ToString("N");
+        public string ItemId { get; set; } = string.Empty;
+        public string ItemName { get; set; } = string.Empty;
+        public string SlotName { get; set; } = string.Empty;
+        public string HideoutToken { get; set; } = string.Empty;
+        public string PoeSessId { get; set; } = string.Empty;
+        public double PriceAmount { get; set; }
+        public string PriceCurrency { get; set; } = "exalted";
+        public double NormalizedPriceEx { get; set; }
+        public int GoldFee { get; set; }
+        public double ExpectedScore { get; set; }
+        public double EquippedScore { get; set; }
+        public bool IsFlipOrder { get; set; }
+        public double TargetRelistPriceEx { get; set; }
+        public double MinProfitEx { get; set; }
+        public string Status { get; set; } = "Pending"; // Pending, Teleporting, Completed, Failed, Rejected
+        public string StatusMessage { get; set; } = "Queued for next Hideout/Town window";
+        public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+        public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public sealed class CurrencyArbitrageOrder
+    {
+        public string OrderId { get; set; } = Guid.NewGuid().ToString("N");
+        public string WantCurrency { get; set; } = string.Empty;
+        public string HaveCurrency { get; set; } = string.Empty;
+        public int WantQuantity { get; set; }
+        public int HaveQuantity { get; set; }
+        public int GoldFee { get; set; }
+        public double ExpectedProfitEx { get; set; }
+        public string Status { get; set; } = "Pending"; // Pending, Executing, Completed, Failed, Rejected
+        public string StatusMessage { get; set; } = "Queued for Faustus CurrencyExchangeUi";
+        public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+        public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public sealed class LiveMarketRatioQuote
+    {
+        public string WantCurrency { get; set; } = string.Empty;
+        public string HaveCurrency { get; set; } = string.Empty;
+        public decimal ForwardBlockingWantPerHave { get; set; }
+        public int ForwardBlockingStock { get; set; }
+        public string ForwardSummary { get; set; } = string.Empty;
+        public decimal ReverseBlockingWantPerHave { get; set; }
+        public int ReverseBlockingStock { get; set; }
+        public string ReverseSummary { get; set; } = string.Empty;
+        public double LiveSpreadPct { get; set; }
+        public DateTime CapturedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public sealed class LiveMarketScanPair
+    {
+        public string WantCurrency { get; set; } = string.Empty;
+        public string HaveCurrency { get; set; } = string.Empty;
+    }
+
+    public sealed class ProfitLedgerEntry
+    {
+        public string EntryId { get; set; } = Guid.NewGuid().ToString("N");
+        public string OrderId { get; set; } = string.Empty;
+        public string Kind { get; set; } = string.Empty; // FlipBuy, FlipRelist, Arbitrage
+        public string ItemOrPair { get; set; } = string.Empty;
+        public double CostEx { get; set; }
+        public double ExpectedRevenueEx { get; set; }
+        public double RealizedProfitEx { get; set; }
+        public int GoldSpent { get; set; }
+        public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
+        public string Notes { get; set; } = string.Empty;
+    }
+
+    public sealed class LootDropEntry
+    {
+        public string Name { get; set; } = string.Empty;
+        public string Rarity { get; set; } = string.Empty;
+        public string ItemClass { get; set; } = string.Empty;
+        public double ValueEx { get; set; }
+        public int StackCount { get; set; } = 1;
+        public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// Local HTTP + Durable JSON Bridge (http://127.0.0.1:17889/) connecting ForbiddenRitesBot
+    /// with the standalone ForbiddenRitesMarketApp desktop companion.
+    /// </summary>
+    public static class MarketBridgeService
+    {
+        public const int BridgePort = 17889;
+        private static readonly ILog Log = Logger.GetLoggerInstanceForType();
+        private static readonly object SyncLock = new object();
+        private static readonly Stopwatch SnapshotSw = Stopwatch.StartNew();
+        private static readonly List<MarketBuyOrder> Orders = new List<MarketBuyOrder>();
+        private static readonly List<CurrencyArbitrageOrder> ArbitrageOrders = new List<CurrencyArbitrageOrder>();
+        private static readonly List<ProfitLedgerEntry> ProfitLedger = new List<ProfitLedgerEntry>();
+        private static readonly List<LootDropEntry> RecentDrops = new List<LootDropEntry>();
+        private static readonly List<LiveMarketRatioQuote> LiveMarketQuotes = new List<LiveMarketRatioQuote>();
+        private static bool _liveMarketScanRequested;
+        private static List<LiveMarketScanPair> _liveMarketScanPairs = new List<LiveMarketScanPair>();
+        private static DateTime _sessionStatsStartUtc = DateTime.UtcNow;
+        private static int _lootedCount;
+        private static int _currencyLootedCount;
+        private static int _uniqueLootedCount;
+        private static double _farmingProfitEx;
+
+        private static HttpListener _listener;
+        private static volatile bool _isRunning;
+        private static LiveCharacterSnapshot _latestSnapshot = new LiveCharacterSnapshot();
+        private static string _activeOrderId = string.Empty;
+        private static bool _ordersLoaded;
+
+        private static string PluginDir => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", "ForbiddenRitesBot");
+        private static string SnapshotPath => Path.Combine(PluginDir, "LiveCharacterSnapshot.json");
+        private static string QueuePath => Path.Combine(PluginDir, "PendingMarketBuyQueue.json");
+        private static string ArbitrageQueuePath => Path.Combine(PluginDir, "PendingArbitrageQueue.json");
+        private static string ProfitLedgerPath => Path.Combine(PluginDir, "ProfitLedger.json");
+
+        public static void Start()
+        {
+            EnsureOrdersLoaded();
+            if (_isRunning)
+                return;
+
+            try
+            {
+                _listener = new HttpListener();
+                _listener.Prefixes.Add($"http://127.0.0.1:{BridgePort}/");
+                _listener.Start();
+                _isRunning = true;
+                _listener.BeginGetContext(OnHttpContext, null);
+                Log.InfoFormat("[MarketBridgeService] Listening on http://127.0.0.1:{0}/", BridgePort);
+            }
+            catch (Exception ex)
+            {
+                _isRunning = false;
+                Log.WarnFormat("[MarketBridgeService] Could not start HTTP listener on port {0} (file fallback still active): {1}", BridgePort, ex.Message);
+            }
+        }
+
+        public static void Stop()
+        {
+            _isRunning = false;
+            try { _listener?.Stop(); } catch { }
+            try { _listener?.Close(); } catch { }
+            _listener = null;
+        }
+
+        private static void OnHttpContext(IAsyncResult ar)
+        {
+            if (!_isRunning || _listener == null)
+                return;
+
+            HttpListenerContext ctx = null;
+            try
+            {
+                ctx = _listener.EndGetContext(ar);
+            }
+            catch
+            {
+                return;
+            }
+            finally
+            {
+                if (_isRunning && _listener != null && _listener.IsListening)
+                {
+                    try { _listener.BeginGetContext(OnHttpContext, null); } catch { }
+                }
+            }
+
+            if (ctx == null) return;
+
+            try
+            {
+                string path = (ctx.Request.Url?.AbsolutePath ?? "/").TrimEnd('/').ToLowerInvariant();
+                if (string.IsNullOrEmpty(path)) path = "/";
+
+                string responseJson;
+                int statusCode = 200;
+
+                if (ctx.Request.HttpMethod == "GET" && path == "/api/health")
+                {
+                    responseJson = JsonConvert.SerializeObject(new { ok = true, bridgePort = BridgePort, utc = DateTime.UtcNow });
+                }
+                else if (ctx.Request.HttpMethod == "GET" && path == "/api/snapshot")
+                {
+                    lock (SyncLock)
+                    {
+                        responseJson = JsonConvert.SerializeObject(_latestSnapshot, Formatting.Indented);
+                    }
+                }
+                else if (ctx.Request.HttpMethod == "GET" && path == "/api/orders")
+                {
+                    EnsureOrdersLoaded();
+                    lock (SyncLock)
+                    {
+                        responseJson = JsonConvert.SerializeObject(Orders.OrderByDescending(o => o.CreatedAtUtc).ToList(), Formatting.Indented);
+                    }
+                }
+                else if (ctx.Request.HttpMethod == "POST" && path == "/api/queue-buy")
+                {
+                    using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                    string body = reader.ReadToEnd();
+                    var order = JsonConvert.DeserializeObject<MarketBuyOrder>(body);
+                    if (order == null || string.IsNullOrWhiteSpace(order.HideoutToken))
+                    {
+                        statusCode = 400;
+                        responseJson = JsonConvert.SerializeObject(new { queued = false, error = "Missing hideoutToken" });
+                    }
+                    else
+                    {
+                        order.OrderId = string.IsNullOrWhiteSpace(order.OrderId) ? Guid.NewGuid().ToString("N") : order.OrderId;
+                        order.Status = "Pending";
+                        order.StatusMessage = "Queued; waiting for bot Hideout/Town window";
+                        order.CreatedAtUtc = DateTime.UtcNow;
+                        order.UpdatedAtUtc = DateTime.UtcNow;
+
+                        lock (SyncLock)
+                        {
+                            // Prevent duplicate pending order for same ItemId
+                            if (!string.IsNullOrWhiteSpace(order.ItemId) &&
+                                Orders.Any(o => o.ItemId == order.ItemId && (o.Status == "Pending" || o.Status == "Teleporting")))
+                            {
+                                responseJson = JsonConvert.SerializeObject(new { queued = false, error = "Item already queued" });
+                            }
+                            else
+                            {
+                                Orders.Add(order);
+                                SaveOrdersLocked();
+                                responseJson = JsonConvert.SerializeObject(new { queued = true, orderId = order.OrderId });
+                            }
+                        }
+                    }
+                }
+                else if (ctx.Request.HttpMethod == "POST" && path == "/api/orders/clear")
+                {
+                    lock (SyncLock)
+                    {
+                        Orders.RemoveAll(o => o.Status != "Pending" && o.Status != "Teleporting");
+                        SaveOrdersLocked();
+                    }
+                    responseJson = JsonConvert.SerializeObject(new { cleared = true });
+                }
+                else if (ctx.Request.HttpMethod == "GET" && path == "/api/arbitrage-orders")
+                {
+                    EnsureOrdersLoaded();
+                    lock (SyncLock)
+                    {
+                        responseJson = JsonConvert.SerializeObject(ArbitrageOrders.OrderByDescending(o => o.CreatedAtUtc).ToList(), Formatting.Indented);
+                    }
+                }
+                else if (ctx.Request.HttpMethod == "POST" && path == "/api/queue-arbitrage")
+                {
+                    using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                    string body = reader.ReadToEnd();
+                    var arbOrder = JsonConvert.DeserializeObject<CurrencyArbitrageOrder>(body);
+                    if (arbOrder == null || string.IsNullOrWhiteSpace(arbOrder.WantCurrency) || string.IsNullOrWhiteSpace(arbOrder.HaveCurrency) ||
+                        arbOrder.WantQuantity <= 0 || arbOrder.HaveQuantity <= 0)
+                    {
+                        statusCode = 400;
+                        responseJson = JsonConvert.SerializeObject(new { queued = false, error = "Invalid arbitrage order (WantCurrency, HaveCurrency, WantQuantity, HaveQuantity required)" });
+                    }
+                    else
+                    {
+                        arbOrder.OrderId = string.IsNullOrWhiteSpace(arbOrder.OrderId) ? Guid.NewGuid().ToString("N") : arbOrder.OrderId;
+                        arbOrder.Status = "Pending";
+                        arbOrder.StatusMessage = "Queued for Faustus CurrencyExchangeUi";
+                        arbOrder.CreatedAtUtc = DateTime.UtcNow;
+                        arbOrder.UpdatedAtUtc = DateTime.UtcNow;
+
+                        lock (SyncLock)
+                        {
+                            bool duplicate = ArbitrageOrders.Any(o =>
+                                (o.Status == "Pending" || o.Status == "Executing") &&
+                                string.Equals(o.WantCurrency, arbOrder.WantCurrency, StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(o.HaveCurrency, arbOrder.HaveCurrency, StringComparison.OrdinalIgnoreCase) &&
+                                o.WantQuantity == arbOrder.WantQuantity &&
+                                o.HaveQuantity == arbOrder.HaveQuantity);
+
+                            if (duplicate)
+                            {
+                                responseJson = JsonConvert.SerializeObject(new { queued = false, error = "Identical arbitrage order already queued" });
+                            }
+                            else
+                            {
+                                ArbitrageOrders.Add(arbOrder);
+                                SaveArbitrageOrdersLocked();
+                                responseJson = JsonConvert.SerializeObject(new { queued = true, orderId = arbOrder.OrderId });
+                            }
+                        }
+                    }
+                }
+                else if (ctx.Request.HttpMethod == "POST" && path == "/api/arbitrage-orders/clear")
+                {
+                    lock (SyncLock)
+                    {
+                        ArbitrageOrders.RemoveAll(o => o.Status != "Pending" && o.Status != "Executing");
+                        SaveArbitrageOrdersLocked();
+                    }
+                    responseJson = JsonConvert.SerializeObject(new { cleared = true });
+                }
+                else if (ctx.Request.HttpMethod == "GET" && path == "/api/live-market-ratios")
+                {
+                    lock (SyncLock)
+                    {
+                        responseJson = JsonConvert.SerializeObject(new
+                        {
+                            scanPending = _liveMarketScanRequested,
+                            quotes = LiveMarketQuotes.ToList()
+                        }, Formatting.Indented);
+                    }
+                }
+                else if (ctx.Request.HttpMethod == "POST" && path == "/api/scan-market-ratios")
+                {
+                    using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                    string body = reader.ReadToEnd();
+                    List<LiveMarketScanPair> customPairs = null;
+                    if (!string.IsNullOrWhiteSpace(body))
+                    {
+                        try { customPairs = JsonConvert.DeserializeObject<List<LiveMarketScanPair>>(body); } catch { }
+                    }
+                    RequestLiveMarketScan(customPairs);
+                    responseJson = JsonConvert.SerializeObject(new { queued = true, customPairCount = customPairs?.Count ?? 0 });
+                }
+                else if (ctx.Request.HttpMethod == "GET" && path == "/api/profit-ledger")
+                {
+                    EnsureOrdersLoaded();
+                    lock (SyncLock)
+                    {
+                        var ordered = ProfitLedger.OrderByDescending(e => e.TimestampUtc).ToList();
+                        responseJson = JsonConvert.SerializeObject(new
+                        {
+                            totalRealizedProfitEx = Math.Round(ordered.Sum(e => e.RealizedProfitEx), 2),
+                            totalExpectedProfitEx = Math.Round(ordered.Sum(e => e.ExpectedRevenueEx - e.CostEx), 2),
+                            totalGoldSpent = ordered.Sum(e => e.GoldSpent),
+                            entryCount = ordered.Count,
+                            entries = ordered
+                        }, Formatting.Indented);
+                    }
+                }
+                else if (ctx.Request.HttpMethod == "GET" && path == "/api/session-stats")
+                {
+                    EnsureOrdersLoaded();
+                    var dps = DpsTracker.GetSnapshot();
+                    lock (SyncLock)
+                    {
+                        responseJson = JsonConvert.SerializeObject(new
+                        {
+                            sessionStartUtc = _sessionStatsStartUtc,
+                            lootedCount = _lootedCount,
+                            currencyLootedCount = _currencyLootedCount,
+                            uniqueLootedCount = _uniqueLootedCount,
+                            farmingProfitEx = Math.Round(_farmingProfitEx, 2),
+                            marketRealizedProfitEx = Math.Round(ProfitLedger.Sum(e => e.RealizedProfitEx), 2),
+                            marketExpectedProfitEx = Math.Round(ProfitLedger.Sum(e => e.ExpectedRevenueEx - e.CostEx), 2),
+                            marketTradeCount = ProfitLedger.Count,
+                            recentDrops = RecentDrops.ToList(),
+                            totalDamageDealt = dps.TotalDamageDealt,
+                            generalCombatSeconds = Math.Round(dps.GeneralCombatSeconds, 1),
+                            generalAverageDps = Math.Round(dps.GeneralAverageDps, 1),
+                            bossDamageDealt = dps.BossDamageDealt,
+                            bossCombatSeconds = Math.Round(dps.BossCombatSeconds, 1),
+                            bossAverageDps = Math.Round(dps.BossAverageDps, 1),
+                            craftingTelemetry = Poe2AutoCraftingEngine.GetTelemetrySnapshot()
+                        });
+                    }
+                }
+                else if (ctx.Request.HttpMethod == "POST" && path == "/api/session-stats/reset")
+                {
+                    ResetSessionStats();
+                    responseJson = JsonConvert.SerializeObject(new { reset = true });
+                }
+                else
+                {
+                    statusCode = 404;
+                    responseJson = JsonConvert.SerializeObject(new { error = "Not found" });
+                }
+
+                byte[] buf = Encoding.UTF8.GetBytes(responseJson);
+                ctx.Response.StatusCode = statusCode;
+                ctx.Response.ContentType = "application/json; charset=utf-8";
+                ctx.Response.ContentLength64 = buf.Length;
+                ctx.Response.OutputStream.Write(buf, 0, buf.Length);
+                ctx.Response.Close();
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    ctx.Response.StatusCode = 500;
+                    byte[] buf = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { error = ex.Message }));
+                    ctx.Response.OutputStream.Write(buf, 0, buf.Length);
+                    ctx.Response.Close();
+                }
+                catch { }
+            }
+        }
+
+        public static void RefreshSnapshotTick(ForbiddenRitesSettings settings, bool force = false)
+        {
+            if (!force && SnapshotSw.ElapsedMilliseconds < 3000)
+                return;
+
+            SnapshotSw.Restart();
+
+            try
+            {
+                if (!LokiPoe.IsInGame || LokiPoe.Me == null)
+                    return;
+
+                var bankroll = Poe2MarketAndMerchantEngine.AuditBankroll(settings);
+                var area = LokiPoe.CurrentWorldArea;
+                bool isTownOrHideout = area != null && (area.IsTown || area.IsHideoutArea);
+                int charLevel = Math.Max(1, LokiPoe.Me.Level);
+
+                int totalStr = 10, totalDex = 10, totalInt = 10;
+                try
+                {
+                    var pComp = LokiPoe.Me.Components?.PlayerComponent;
+                    if (pComp != null)
+                    {
+                        totalStr = Math.Max(1, pComp.Strength);
+                        totalDex = Math.Max(1, pComp.Dexterity);
+                        totalInt = Math.Max(1, pComp.Intelligence);
+                    }
+                }
+                catch { }
+
+                int spTotal = 0, spReserved = 0, spFree = 0;
+                try
+                {
+                    var sp = LokiPoe.Me.Spirit;
+                    spTotal = sp.Total;
+                    spReserved = sp.Reserved;
+                    spFree = Math.Max(0, sp.Total - sp.Reserved);
+                }
+                catch { }
+
+                var slotsToInspect = new (string SlotName, string TradeCategory, Item Equipped)[]
+                {
+                    ("PrimaryMainHand", "weapon.wand", LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryMainHand?.Inventory?.Items?.FirstOrDefault()),
+                    ("PrimaryOffHand", "weapon.sceptre", LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryOffHand?.Inventory?.Items?.FirstOrDefault()),
+                    ("Boots", "armour.boots", LokiPoe.InGameState.InventoryUi.InventoryControl_Boots?.Inventory?.Items?.FirstOrDefault()),
+                    ("Chest", "armour.chest", LokiPoe.InGameState.InventoryUi.InventoryControl_Chest?.Inventory?.Items?.FirstOrDefault()),
+                    ("Head", "armour.helmet", LokiPoe.InGameState.InventoryUi.InventoryControl_Head?.Inventory?.Items?.FirstOrDefault()),
+                    ("Gloves", "armour.gloves", LokiPoe.InGameState.InventoryUi.InventoryControl_Gloves?.Inventory?.Items?.FirstOrDefault()),
+                    ("Neck", "accessory.amulet", LokiPoe.InGameState.InventoryUi.InventoryControl_Neck?.Inventory?.Items?.FirstOrDefault()),
+                    ("Belt", "accessory.belt", LokiPoe.InGameState.InventoryUi.InventoryControl_Belt?.Inventory?.Items?.FirstOrDefault()),
+                    ("LeftRing", "accessory.ring", LokiPoe.InGameState.InventoryUi.InventoryControl_LeftRing?.Inventory?.Items?.FirstOrDefault()),
+                    ("RightRing", "accessory.ring", LokiPoe.InGameState.InventoryUi.InventoryControl_RightRing?.Inventory?.Items?.FirstOrDefault())
+                };
+
+                var slotSnapshots = new List<EquippedSlotSnapshot>();
+                foreach (var s in slotsToInspect)
+                {
+                    var eq = s.Equipped;
+                    double eqScore = eq != null && eq.IsValid ? Poe2LootTriageEngine.ComputeWitchWeightedScore(eq) : 0.0;
+                    int eqStr = Poe2LootTriageEngine.GetStatSumMatching(eq, "Strength");
+                    int eqDex = Poe2LootTriageEngine.GetStatSumMatching(eq, "Dexterity");
+                    int eqInt = Poe2LootTriageEngine.GetStatSumMatching(eq, "Intelligence");
+                    int eqSpirit = eq != null && eq.IsValid ? Poe2LootTriageEngine.GetItemSpiritContribution(eq) : 0;
+                    var eqEleRes = eq != null && eq.IsValid ? Poe2LootTriageEngine.GetItemElementalResistances(eq) : (Fire: 0, Cold: 0, Lightning: 0);
+                    int eqResist = Poe2LootTriageEngine.GetStatSumMatching(eq, "Resistance");
+
+                    var statLines = new List<string>();
+                    if (eq != null && eq.IsValid && eq.Stats != null)
+                    {
+                        foreach (var kvp in eq.Stats.Take(16))
+                            statLines.Add($"{kvp.Key}: {kvp.Value}");
+                    }
+
+                    slotSnapshots.Add(new EquippedSlotSnapshot
+                    {
+                        SlotName = s.SlotName,
+                        TradeCategory = s.TradeCategory,
+                        EquippedItemName = eq?.FullName ?? eq?.Name ?? "(Empty)",
+                        BaseType = eq?.Name ?? string.Empty,
+                        ItemLevel = eq?.ItemLevel ?? 0,
+                        RequiredLevel = eq?.RequiredLevel ?? 0,
+                        EquippedScore = Math.Round(eqScore, 1),
+                        GrantedStr = eqStr,
+                        GrantedDex = eqDex,
+                        GrantedInt = eqInt,
+                        GrantedSpirit = eqSpirit,
+                        GrantedTotalResist = eqResist,
+                        GrantedFireRes = eqEleRes.Fire,
+                        GrantedColdRes = eqEleRes.Cold,
+                        GrantedLightningRes = eqEleRes.Lightning,
+                        MaxUsableStr = Math.Max(0, totalStr - eqStr),
+                        MaxUsableDex = Math.Max(0, totalDex - eqDex),
+                        MaxUsableInt = Math.Max(0, totalInt - eqInt),
+                        RequiredMinSpirit = Math.Max(0, eqSpirit - spFree),
+                        RequiredMinTotalResist = charLevel >= 20 && eqResist > 15 ? eqResist - 10 : 0,
+                        StatLines = statLines
+                    });
+                }
+
+                var totalEleRes = Poe2LootTriageEngine.GetTotalEquippedElementalResistances();
+                int zonePenalty = Poe2LootTriageEngine.GetCombatZoneResistancePenalty(charLevel);
+                var activeProfile = Poe2BuildProfileEngine.GetActiveProfile(settings);
+                var activeStage = Poe2BuildProfileEngine.GetActiveStage(settings);
+                int effectiveGoldFloor = charLevel < 60 ? Math.Min(settings.MinGoldReserveFloor, 2000) : settings.MinGoldReserveFloor;
+
+                var snap = new LiveCharacterSnapshot
+                {
+                    GeneratedAtUtc = DateTime.UtcNow,
+                    CharacterName = LokiPoe.Me.Name ?? string.Empty,
+                    League = settings.ActiveTrade2League,
+                    Level = charLevel,
+                    AreaName = area?.Name ?? string.Empty,
+                    IsInGame = true,
+                    IsInTownOrHideout = isTownOrHideout,
+                    IsInSellerHideout = LokiPoe.InGameState.IsLeaveHideoutButtonShowing,
+                    Strength = totalStr,
+                    Dexterity = totalDex,
+                    Intelligence = totalInt,
+                    SpiritTotal = spTotal,
+                    SpiritReserved = spReserved,
+                    SpiritFree = spFree,
+                    TotalFireRes = totalEleRes.Fire,
+                    TotalColdRes = totalEleRes.Cold,
+                    TotalLightningRes = totalEleRes.Lightning,
+                    CombatZoneResPenalty = zonePenalty,
+                    EffectiveGoldReserveFloor = effectiveGoldFloor,
+                    ActiveBuildProfile = activeProfile?.ProfileName ?? string.Empty,
+                    ActiveBuildStage = activeStage?.StageName ?? string.Empty,
+                    TargetUniques = activeStage?.TargetUniques?.ToList() ?? new List<string>(),
+                    ActiveStatWeights = activeStage?.StatWeights != null
+                        ? new Dictionary<string, double>(activeStage.StatWeights, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase),
+                    Bankroll = bankroll,
+                    CraftingTelemetry = Poe2AutoCraftingEngine.GetTelemetrySnapshot(),
+                    EquippedSlots = slotSnapshots.OrderBy(x => x.EquippedScore).ToList()
+                };
+
+                lock (SyncLock)
+                {
+                    _latestSnapshot = snap;
+                    Directory.CreateDirectory(PluginDir);
+                    File.WriteAllText(SnapshotPath, JsonConvert.SerializeObject(snap, Formatting.Indented));
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.DebugFormat("[MarketBridgeService] RefreshSnapshotTick error: {0}", ex.Message);
+            }
+        }
+
+        public static async Task<bool> ProcessNextPendingBuyOrderAsync(ForbiddenRitesSettings settings)
+        {
+            if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+                return false;
+
+            if (LokiPoe.InGameState.IsLeaveHideoutButtonShowing)
+                return false;
+
+            EnsureOrdersLoaded();
+
+            MarketBuyOrder nextOrder = null;
+            lock (SyncLock)
+            {
+                nextOrder = Orders.FirstOrDefault(o => o.Status == "Pending");
+                if (nextOrder == null)
+                    return false;
+
+                int playerGold = 0;
+                try { playerGold = (int)Math.Min((uint)int.MaxValue, LokiPoe.InstanceInfo.PlayerGolds); } catch { }
+                if (nextOrder.GoldFee > 0 && playerGold - nextOrder.GoldFee < settings.MinGoldReserveFloor)
+                {
+                    nextOrder.Status = "Rejected";
+                    nextOrder.StatusMessage = $"Gold ({playerGold}) - Fee ({nextOrder.GoldFee}) < Reserve ({settings.MinGoldReserveFloor})";
+                    nextOrder.UpdatedAtUtc = DateTime.UtcNow;
+                    SaveOrdersLocked();
+                    return false;
+                }
+
+                var bankroll = Poe2MarketAndMerchantEngine.AuditBankroll(settings);
+                if (!HasEnoughCurrency(bankroll, nextOrder.PriceAmount, nextOrder.PriceCurrency, out int ownedAmt))
+                {
+                    nextOrder.Status = "Rejected";
+                    nextOrder.StatusMessage = $"Insufficient {nextOrder.PriceCurrency}: need {nextOrder.PriceAmount:0.##}, have {ownedAmt}";
+                    nextOrder.UpdatedAtUtc = DateTime.UtcNow;
+                    SaveOrdersLocked();
+                    return false;
+                }
+
+                nextOrder.Status = "Teleporting";
+                nextOrder.StatusMessage = "Dispatching /api/trade2/whisper hideout_token...";
+                nextOrder.UpdatedAtUtc = DateTime.UtcNow;
+                _activeOrderId = nextOrder.OrderId;
+                SaveOrdersLocked();
+            }
+
+            string sessId = !string.IsNullOrWhiteSpace(nextOrder.PoeSessId) ? nextOrder.PoeSessId : settings.Trade2PoeSessId;
+            if (string.IsNullOrWhiteSpace(sessId))
+            {
+                UpdateOrderStatus(nextOrder.OrderId, "Failed", "No POESESSID synced from Trade2 Browser or Settings.");
+                _activeOrderId = string.Empty;
+                return false;
+            }
+
+            bool teleported = await Poe2MarketAndMerchantEngine.TriggerInstantBuyoutHideoutTeleportAsync(nextOrder.HideoutToken, settings, sessId);
+            if (!teleported)
+            {
+                UpdateOrderStatus(nextOrder.OrderId, "Failed", "Trade2 /whisper hideout_token request failed or throttled.");
+                _activeOrderId = string.Empty;
+                return false;
+            }
+
+            // Wait up to 8s for the game client to zone into the seller's Hideout and open Ange's NPCBuyWindowUi
+            var waitSw = Stopwatch.StartNew();
+            while (waitSw.ElapsedMilliseconds < 8000)
+            {
+                if (LokiPoe.InGameState.IsLeaveHideoutButtonShowing && LokiPoe.InGameState.NPCBuyWindowUi.IsOpened)
+                {
+                    UpdateOrderStatus(nextOrder.OrderId, "Purchasing", "In seller hideout; verifying HighlightedItems...");
+                    return true; // TownVendorAndStashTask will immediately invoke HandleSellerHideoutInstantBuyoutAsync on next tick
+                }
+                await Coroutine.Sleep(250);
+            }
+
+            UpdateOrderStatus(nextOrder.OrderId, "Failed", "Timed out waiting for seller hideout / NPCBuyWindowUi.");
+            _activeOrderId = string.Empty;
+            return false;
+        }
+
+        public static MarketBuyOrder GetActiveBuyOrder()
+        {
+            if (string.IsNullOrWhiteSpace(_activeOrderId))
+                return null;
+
+            lock (SyncLock)
+            {
+                return Orders.FirstOrDefault(o => o.OrderId == _activeOrderId);
+            }
+        }
+
+        public static CurrencyArbitrageOrder GetNextPendingArbitrageOrder()
+        {
+            EnsureOrdersLoaded();
+            lock (SyncLock)
+            {
+                return ArbitrageOrders.FirstOrDefault(o => o.Status == "Pending");
+            }
+        }
+
+        public static void UpdateArbitrageOrderStatus(string orderId, string status, string message)
+        {
+            if (string.IsNullOrWhiteSpace(orderId))
+                return;
+
+            lock (SyncLock)
+            {
+                var ord = ArbitrageOrders.FirstOrDefault(o => o.OrderId == orderId);
+                if (ord != null)
+                {
+                    ord.Status = status;
+                    ord.StatusMessage = message;
+                    ord.UpdatedAtUtc = DateTime.UtcNow;
+                    SaveArbitrageOrdersLocked();
+                }
+            }
+        }
+
+        public static void RecordProfitLedgerEntry(ProfitLedgerEntry entry)
+        {
+            if (entry == null)
+                return;
+
+            EnsureOrdersLoaded();
+            lock (SyncLock)
+            {
+                ProfitLedger.Add(entry);
+                SaveProfitLedgerLocked();
+            }
+        }
+
+        public static void RecordLootedItem(string name, string rarity, string itemClass, double estimatedEx, int stackCount = 1)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                return;
+
+            lock (SyncLock)
+            {
+                _lootedCount++;
+                bool isCurrency = string.Equals(itemClass, "StackableCurrency", StringComparison.OrdinalIgnoreCase) ||
+                                  string.Equals(rarity, "Currency", StringComparison.OrdinalIgnoreCase);
+                bool isUnique = string.Equals(rarity, "Unique", StringComparison.OrdinalIgnoreCase);
+
+                if (isCurrency) _currencyLootedCount++;
+                if (isUnique) _uniqueLootedCount++;
+
+                double totalEx = Math.Max(0, estimatedEx);
+                _farmingProfitEx += totalEx;
+
+                if (isUnique || totalEx >= 0.25)
+                {
+                    RecentDrops.Insert(0, new LootDropEntry
+                    {
+                        Name = name,
+                        Rarity = rarity ?? string.Empty,
+                        ItemClass = itemClass ?? string.Empty,
+                        ValueEx = Math.Round(totalEx, 2),
+                        StackCount = Math.Max(1, stackCount),
+                        TimestampUtc = DateTime.UtcNow
+                    });
+                    if (RecentDrops.Count > 12)
+                        RecentDrops.RemoveRange(12, RecentDrops.Count - 12);
+                }
+            }
+        }
+
+        public static void ResetSessionStats()
+        {
+            lock (SyncLock)
+            {
+                _sessionStatsStartUtc = DateTime.UtcNow;
+                _lootedCount = 0;
+                _currencyLootedCount = 0;
+                _uniqueLootedCount = 0;
+                _farmingProfitEx = 0;
+                RecentDrops.Clear();
+            }
+        }
+
+        public static void MarkActiveOrderOutcome(string status, string message)
+        {
+            if (string.IsNullOrWhiteSpace(_activeOrderId))
+                return;
+
+            UpdateOrderStatus(_activeOrderId, status, message);
+            _activeOrderId = string.Empty;
+        }
+
+        public static void RequestLiveMarketScan(List<LiveMarketScanPair> pairs = null)
+        {
+            lock (SyncLock)
+            {
+                _liveMarketScanRequested = true;
+                _liveMarketScanPairs = pairs != null ? new List<LiveMarketScanPair>(pairs) : new List<LiveMarketScanPair>();
+            }
+        }
+
+        public static bool TryConsumeLiveMarketScanRequest(out List<LiveMarketScanPair> pairs)
+        {
+            lock (SyncLock)
+            {
+                if (!_liveMarketScanRequested)
+                {
+                    pairs = null;
+                    return false;
+                }
+                _liveMarketScanRequested = false;
+                pairs = new List<LiveMarketScanPair>(_liveMarketScanPairs);
+                return true;
+            }
+        }
+
+        public static void SetLiveMarketQuotes(IEnumerable<LiveMarketRatioQuote> quotes)
+        {
+            lock (SyncLock)
+            {
+                LiveMarketQuotes.Clear();
+                if (quotes != null)
+                    LiveMarketQuotes.AddRange(quotes);
+            }
+        }
+
+        public static void UpdateOrderStatus(string orderId, string status, string message)
+        {
+            lock (SyncLock)
+            {
+                var ord = Orders.FirstOrDefault(o => o.OrderId == orderId);
+                if (ord != null)
+                {
+                    ord.Status = status;
+                    ord.StatusMessage = message;
+                    ord.UpdatedAtUtc = DateTime.UtcNow;
+                    SaveOrdersLocked();
+                }
+            }
+        }
+
+        private static bool HasEnoughCurrency(StashBankrollSnapshot b, double requiredAmount, string currency, out int owned)
+        {
+            owned = 0;
+            if (b == null || requiredAmount <= 0) return true;
+            string c = (currency ?? string.Empty).Trim().ToLowerInvariant();
+
+            if (c.Contains("exalt")) owned = b.ExaltedOrbs;
+            else if (c.Contains("divine")) owned = b.DivineOrbs;
+            else if (c.Contains("chaos")) owned = b.ChaosOrbs;
+            else if (c.Contains("regal")) owned = b.RegalOrbs;
+            else if (c.Contains("alch")) owned = b.AlchemyOrbs;
+            else if (c.Contains("annul")) owned = b.AnnulmentOrbs;
+            else if (c.Contains("transmute")) owned = b.TransmutationOrbs;
+            else if (c.Contains("aug")) owned = b.AugmentationOrbs;
+            else if (c.Contains("vaal")) owned = b.VaalOrbs;
+            else return true; // Unknown currency: let Ange NPCBuyWindowUi.GetItemCost verify in hideout
+
+            return !b.StashScanned || owned >= Math.Ceiling(requiredAmount);
+        }
+
+        private static void EnsureOrdersLoaded()
+        {
+            if (_ordersLoaded)
+                return;
+
+            lock (SyncLock)
+            {
+                if (_ordersLoaded) return;
+                _ordersLoaded = true;
+                try
+                {
+                    if (File.Exists(QueuePath))
+                    {
+                        var loaded = JsonConvert.DeserializeObject<List<MarketBuyOrder>>(File.ReadAllText(QueuePath));
+                        if (loaded != null)
+                            Orders.AddRange(loaded);
+                    }
+                    if (File.Exists(ArbitrageQueuePath))
+                    {
+                        var loadedArb = JsonConvert.DeserializeObject<List<CurrencyArbitrageOrder>>(File.ReadAllText(ArbitrageQueuePath));
+                        if (loadedArb != null)
+                            ArbitrageOrders.AddRange(loadedArb);
+                    }
+                    if (File.Exists(ProfitLedgerPath))
+                    {
+                        var loadedLedger = JsonConvert.DeserializeObject<List<ProfitLedgerEntry>>(File.ReadAllText(ProfitLedgerPath));
+                        if (loadedLedger != null)
+                            ProfitLedger.AddRange(loadedLedger);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static void SaveOrdersLocked()
+        {
+            try
+            {
+                Directory.CreateDirectory(PluginDir);
+                File.WriteAllText(QueuePath, JsonConvert.SerializeObject(Orders, Formatting.Indented));
+            }
+            catch { }
+        }
+
+        private static void SaveArbitrageOrdersLocked()
+        {
+            try
+            {
+                Directory.CreateDirectory(PluginDir);
+                File.WriteAllText(ArbitrageQueuePath, JsonConvert.SerializeObject(ArbitrageOrders, Formatting.Indented));
+            }
+            catch { }
+        }
+
+        private static void SaveProfitLedgerLocked()
+        {
+            try
+            {
+                Directory.CreateDirectory(PluginDir);
+                File.WriteAllText(ProfitLedgerPath, JsonConvert.SerializeObject(ProfitLedger, Formatting.Indented));
+            }
+            catch { }
+        }
+    }
+}

@@ -1,0 +1,330 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using DreamPoeBot.BotFramework;
+using DreamPoeBot.Common;
+using DreamPoeBot.Loki.Bot;
+using DreamPoeBot.Loki.Bot.Pathfinding;
+using DreamPoeBot.Loki.Common;
+using DreamPoeBot.Loki.Coroutine;
+using DreamPoeBot.Loki.Game;
+using DreamPoeBot.Loki.Game.GameData;
+using DreamPoeBot.Loki.Game.Objects;
+using DreamPoeBot.Loki.RemoteMemoryObjects;
+using log4net;
+using CheckBox = System.Windows.Controls.CheckBox;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using Label = System.Windows.Controls.Label;
+using Message = DreamPoeBot.Loki.Bot.Message;
+using Orientation = System.Windows.Controls.Orientation;
+using TextBox = System.Windows.Controls.TextBox;
+using UserControl = System.Windows.Controls.UserControl;
+using Keys = System.Windows.Forms.Keys;
+using ConverseResult = DreamPoeBot.Loki.Game.LokiPoe.InGameState.ConverseResult;
+using Element = DreamPoeBot.Loki.Element;
+using ForbiddenRitesSuite.Routine;
+
+namespace ForbiddenRitesSuite.Bot
+{
+    public sealed class ResurrectionTask : ITask
+    {
+        private static readonly ILog Log = Logger.GetLoggerInstanceForType();
+
+        public string Name => "ResurrectionTask";
+        public string Description => "Respawns at checkpoint when the player dies.";
+        public string Author => "Antigravity";
+        public string Version => "1.0.0";
+
+        public void Start() { }
+        public void Tick() { }
+        public void Stop() { }
+        public MessageResult Message(Message message) => MessageResult.Unprocessed;
+        public async Task<LogicResult> Logic(Logic logic) => LogicResult.Unprovided;
+
+        private static Element FindResurrectButton(Element root)
+        {
+            if (root == null || !root.IsVisible) return null;
+            try
+            {
+                string text = root.Text;
+                if (!string.IsNullOrEmpty(text) &&
+                    (text.Contains("Resurrect", StringComparison.OrdinalIgnoreCase) ||
+                     text.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return root;
+                }
+            }
+            catch { }
+
+            var children = root.Children;
+            if (children != null)
+            {
+                foreach (var child in children)
+                {
+                    if (child == null || !child.IsVisible) continue;
+                    var match = FindResurrectButton(child);
+                    if (match != null) return match;
+                }
+            }
+            return null;
+        }
+
+        private static bool _recordedCurrentDeath;
+        private static Vector2i _lastDeathPos;
+        private static uint _trackedMapInstanceHash;
+        private static int _deathsInCurrentMap;
+        private static Dictionary<StatTypeGGG, int> _pendingDeathMapMods;
+
+        public static int DeathsInCurrentMap => _deathsInCurrentMap;
+
+        public static void NotifyNewMapOpened()
+        {
+            _trackedMapInstanceHash = 0;
+            _deathsInCurrentMap = 0;
+            _pendingDeathMapMods = null;
+        }
+
+        public static Dictionary<StatTypeGGG, int> ConsumePendingDeathMapMods()
+        {
+            var mods = _pendingDeathMapMods;
+            _pendingDeathMapMods = null;
+            return mods;
+        }
+
+        private static void LogAndRecordMapDeathDiagnostics()
+        {
+            try
+            {
+                var area = LokiPoe.CurrentWorldArea;
+                uint areaHash = LokiPoe.LocalData.AreaHash;
+                if (_trackedMapInstanceHash != areaHash)
+                {
+                    _trackedMapInstanceHash = areaHash;
+                    _deathsInCurrentMap = 0;
+                }
+                _deathsInCurrentMap++;
+
+                var killers = new List<string>();
+                try
+                {
+                    foreach (var m in LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                        .Where(m => m != null && m.IsValid && m.IsHostile && m.Distance <= 85f &&
+                                    !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m))
+                        .OrderByDescending(m => (int)m.Rarity)
+                        .ThenBy(m => m.Distance)
+                        .Take(6))
+                    {
+                        string skill = string.Empty;
+                        string auras = string.Empty;
+                        try { skill = m.CurrentAction?.Skill?.Name ?? string.Empty; } catch { }
+                        try
+                        {
+                            auras = string.Join(",", (m.Auras ?? Enumerable.Empty<DreamPoeBot.Loki.RemoteMemoryObjects.Aura>())
+                                .Where(a => a != null && !string.IsNullOrEmpty(a.InternalName))
+                                .Take(4)
+                                .Select(a => a.InternalName));
+                        }
+                        catch { }
+                        killers.Add($"{m.Name}({m.Rarity},{m.Distance:F0}f,Act={skill},Auras=[{auras}])");
+                    }
+                }
+                catch { }
+
+                var effects = new List<string>();
+                try
+                {
+                    foreach (var ef in LokiPoe.ObjectManager.GetObjectsByType<Effect>()
+                        .Where(e => e != null && e.IsValid && e.Distance <= 45f)
+                        .OrderBy(e => e.Distance)
+                        .Take(6))
+                    {
+                        effects.Add($"{ef.Name ?? ef.Metadata}@{ef.Distance:F0}f");
+                    }
+                }
+                catch { }
+
+                var playerDebuffs = new List<string>();
+                try
+                {
+                    foreach (var a in (LokiPoe.Me?.Auras ?? Enumerable.Empty<DreamPoeBot.Loki.RemoteMemoryObjects.Aura>()))
+                    {
+                        if (a != null && !string.IsNullOrEmpty(a.InternalName))
+                            playerDebuffs.Add($"{a.InternalName}({a.Charges})");
+                    }
+                }
+                catch { }
+
+                Dictionary<StatTypeGGG, int> mapModsCopy = null;
+                var mapModStrings = new List<string>();
+                try
+                {
+                    var rawMods = LokiPoe.LocalData.MapMods;
+                    if (rawMods != null && rawMods.Count > 0)
+                    {
+                        mapModsCopy = new Dictionary<StatTypeGGG, int>(rawMods);
+                        foreach (var kvp in rawMods.Take(16))
+                            mapModStrings.Add($"{kvp.Key}={kvp.Value}");
+                    }
+                }
+                catch { }
+
+                _pendingDeathMapMods = mapModsCopy;
+
+                Log.WarnFormat(
+                    "[MapDeathDiagnostics] Death #{0} in Map '{1}' (Id={2}, Hash={3}, Pos={4}, MaxHP={5}, MaxES={6}) | NearbyMonsters=[{7}] | NearbyEffects=[{8}] | PlayerAuras=[{9}] | MapMods=[{10}]",
+                    _deathsInCurrentMap,
+                    area?.Name ?? "Unknown",
+                    area?.Id ?? "Unknown",
+                    areaHash,
+                    LokiPoe.MyPosition,
+                    LokiPoe.Me?.MaxHealth ?? 0,
+                    LokiPoe.Me?.EnergyShieldMax ?? 0,
+                    string.Join("; ", killers),
+                    string.Join("; ", effects),
+                    string.Join(", ", playerDebuffs),
+                    string.Join(", ", mapModStrings));
+
+                if (_deathsInCurrentMap >= 3)
+                {
+                    int blacklisted = WaystoneManager.RecordFatalMapDeathMods(mapModsCopy);
+                    _pendingDeathMapMods = null;
+                    AtlasProgressionService.ApplyDeathTierStepDown("ThreeDeathsInMap");
+                    MapDeviceTask.NotifyActiveMapTerminated("ThreeDeathsInMap");
+                    Log.WarnFormat(
+                        "[MapDeathDiagnostics] Reached {0} deaths in map '{1}' — terminated active map, stepped down target tier by -1 for next 2 completed maps, and blacklisted {2} fatal map stat(s).",
+                        _deathsInCurrentMap, area?.Name ?? "Unknown", blacklisted);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.DebugFormat("[MapDeathDiagnostics] Diagnostics capture note: {0}", ex.Message);
+            }
+        }
+
+        public async Task<bool> Run()
+        {
+            if (!LokiPoe.IsInGame || LokiPoe.Me == null)
+                return false;
+
+            bool isDead = LokiPoe.Me.IsDead || LokiPoe.Me.Health <= 0 || LokiPoe.InGameState.ResurrectPanel.IsOpened;
+            if (!isDead)
+            {
+                if (_recordedCurrentDeath)
+                {
+                    _recordedCurrentDeath = false;
+                    ZoneExplorerTask.OnPlayerRespawnedAtCheckpoint(_lastDeathPos);
+                }
+                return false;
+            }
+
+            if (!_recordedCurrentDeath)
+            {
+                _recordedCurrentDeath = true;
+                _lastDeathPos = LokiPoe.MyPosition;
+                if (LokiPoe.CurrentWorldArea?.IsMap == true)
+                {
+                    LogAndRecordMapDeathDiagnostics();
+                }
+                else
+                {
+                    FarmFallbackCoordinator.RecordPlayerDeath(LokiPoe.CurrentWorldArea?.Id, LokiPoe.Me.Level);
+                }
+            }
+
+            if (!ForbiddenRitesSettings.Instance.AutoResurrectAtCheckpoint)
+                return false;
+
+            LokiPoe.ProcessHookManager.ClearAllKeyStates();
+
+            // Tier 1: Search IngameUi for active PoE2 death panel (Child 88 or any visible dialog with 'resurrect')
+            try
+            {
+                var ingameUi = DreamPoeBot.Loki.Controllers.GameController.Instance?.Game?.IngameState?.IngameUi;
+                if (ingameUi != null)
+                {
+                    Element rezBtn = null;
+                    if (ingameUi.ChildCount > 88)
+                    {
+                        var p88 = ingameUi.Children[88];
+                        if (p88 != null && p88.IsVisible)
+                        {
+                            rezBtn = FindResurrectButton(p88);
+                        }
+                    }
+
+                    if (rezBtn == null)
+                    {
+                        for (int i = 0; i < ingameUi.ChildCount; i++)
+                        {
+                            var c = ingameUi.Children[i];
+                            if (c != null && c.IsVisible)
+                            {
+                                rezBtn = FindResurrectButton(c);
+                                if (rezBtn != null) break;
+                            }
+                        }
+                    }
+
+                    if (rezBtn != null)
+                    {
+                        var pos = rezBtn.CenterClickLocation();
+                        Log.WarnFormat("[ResurrectionTask] Found visible Resurrect button element at {0}. Clicking...", pos);
+                        MouseManager.SetMousePosition(pos);
+                        await Coroutine.Sleep(60);
+                        MouseManager.ClickLMB(pos.X, pos.Y);
+                        await Coroutine.Sleep(1500);
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Debug("[ResurrectionTask] Tier 1 element search exception: " + ex.Message);
+            }
+
+            // Tier 2: ResurrectPanel.Resurrect API fallback
+            try
+            {
+                var err = LokiPoe.InGameState.ResurrectPanel.Resurrect();
+                if (err == LokiPoe.InGameState.ResurrectResult.None)
+                {
+                    Log.Warn("[ResurrectionTask] ResurrectPanel.Resurrect() returned None (success).");
+                    await Coroutine.Sleep(1200);
+                    return true;
+                }
+            }
+            catch { }
+
+            // Tier 3: Direct Client Window 50% X, 73.5% Y screen coordinate click with exact cx, cy parameters
+            try
+            {
+                var clientRect = LokiPoe.ClientWindowInfo.Client;
+                int width = clientRect.Right - clientRect.Left;
+                int height = clientRect.Bottom - clientRect.Top;
+                int clickX = clientRect.Left + (width / 2);
+                int clickY = clientRect.Top + (int)(height * 0.735185f);
+                Log.WarnFormat("[ResurrectionTask] Clicking screen center resurrect coordinate ({0}, {1}) with cx/cy dispatch...", clickX, clickY);
+                MouseManager.SetMousePosition(new Vector2i(clickX, clickY));
+                await Coroutine.Sleep(60);
+                MouseManager.ClickLMB(clickX, clickY);
+                await Coroutine.Sleep(1200);
+                return true;
+            }
+            catch { }
+
+            await Coroutine.Sleep(500);
+            return true;
+        }
+    }
+
+    // =========================================================================
+    // TASK 2: FlaskAndDefenseTask â€” Life Flask, Mana Flask, & Convalescence
+    // =========================================================================
+}

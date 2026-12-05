@@ -1,0 +1,1989 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using DreamPoeBot.BotFramework;
+using DreamPoeBot.Common;
+using DreamPoeBot.Loki.Bot;
+using DreamPoeBot.Loki.Bot.Pathfinding;
+using DreamPoeBot.Loki.Common;
+using DreamPoeBot.Loki.Coroutine;
+using DreamPoeBot.Loki.Game;
+using DreamPoeBot.Loki.Game.GameData;
+using DreamPoeBot.Loki.Game.Objects;
+using DreamPoeBot.Loki.RemoteMemoryObjects;
+using log4net;
+using CheckBox = System.Windows.Controls.CheckBox;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using Label = System.Windows.Controls.Label;
+using Message = DreamPoeBot.Loki.Bot.Message;
+using Orientation = System.Windows.Controls.Orientation;
+using TextBox = System.Windows.Controls.TextBox;
+using UserControl = System.Windows.Controls.UserControl;
+using Keys = System.Windows.Forms.Keys;
+using ConverseResult = DreamPoeBot.Loki.Game.LokiPoe.InGameState.ConverseResult;
+using Element = DreamPoeBot.Loki.Element;
+using ForbiddenRitesSuite.Routine;
+
+namespace ForbiddenRitesSuite.Bot
+{
+    public sealed class AutoAllocatePassivesTask : ITask
+    {
+        private static readonly ILog Log = Logger.GetLoggerInstanceForType();
+        private readonly Stopwatch _runSw = Stopwatch.StartNew();
+        private readonly Stopwatch _respecCheckSw = Stopwatch.StartNew();
+        private bool _loggedPathComplete;
+        private uint _lastRespecAreaHash;
+        private static readonly Stopwatch _respecGlobalCooldownSw = new Stopwatch();
+        private static int _lastRespecLevel = -1;
+        private static string _persistedRespecCharName;
+        private static int _persistedRespecLevel = -1;
+        private int _respecAttemptsInArea;
+
+        private readonly Stopwatch _atlasAllocSw = new Stopwatch();
+        private uint _exhaustedAtlasAllocAreaHash;
+        private int _atlasOpenAttemptsInArea;
+        private readonly HashSet<int> _failedAtlasNodeIds = new HashSet<int>();
+        private bool _loggedMinimizedAtlasSkip;
+        private static Dictionary<int, DatPassiveSkillWrapper> _cachedPassiveWrappersById;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        public enum AtlasSubtreePool
+        {
+            Generic,
+            Delirium,
+            Breach,
+            Ritual,
+            Expedition,
+            Abyss,
+            Temple
+        }
+
+        public readonly struct AtlasPlanNode
+        {
+            public string DatId { get; }
+            public int GraphId { get; }
+            public string DisplayName { get; }
+            public int PreferredVariantGraphId { get; }
+            public string PreferredVariantDatId { get; }
+            public int MinLevelGate { get; }
+
+            public AtlasPlanNode(
+                string datId,
+                int graphId,
+                string displayName,
+                int preferredVariantGraphId = 0,
+                string preferredVariantDatId = null,
+                int minLevelGate = 0)
+            {
+                DatId = datId ?? string.Empty;
+                GraphId = graphId;
+                DisplayName = displayName ?? string.Empty;
+                PreferredVariantGraphId = preferredVariantGraphId;
+                PreferredVariantDatId = preferredVariantDatId;
+                MinLevelGate = minLevelGate;
+            }
+        }
+
+        public sealed class AtlasPassiveCandidateInput
+        {
+            public int NodeId { get; init; }
+            public string DatId { get; init; } = string.Empty;
+            public string Name { get; init; } = string.Empty;
+            public IReadOnlyList<string> StatTexts { get; init; } = Array.Empty<string>();
+            public bool IsAllocated { get; init; }
+            public bool CanBeAllocate { get; init; }
+            public bool HasVariantsOrMastery { get; init; }
+            public bool HasCoord { get; init; }
+            public float X { get; init; }
+            public float Y { get; init; }
+        }
+
+        public sealed class AtlasAllocationPick
+        {
+            public int NodeId { get; init; }
+            public int VariantMasteryId { get; init; }
+            public AtlasSubtreePool Pool { get; init; }
+            public string Name { get; init; } = string.Empty;
+            public string Reason { get; init; } = string.Empty;
+        }
+
+        private static readonly HashSet<int> BlockedAtlasKeystoneGraphIds = new HashSet<int>
+        {
+            29149, // Corrupted Infusion
+            25471, // Ecological Shift
+            54674  // Unstable Energies
+        };
+
+        private static readonly HashSet<int> BlockedLowRoiAtlasNodeGraphIds = new HashSet<int>
+        {
+            35205, // Delirium: Isn't it tempting? (currency to boss; poor ROI)
+            47144, // Delirium: I'm not alone anymore! (Azmeri spirit mirror chase)
+            45367  // Breach variant: Bolster Strength (-20% Breach density)
+        };
+
+        private static DatPassiveSkillWrapper LookupAtlasPassiveWrapper(
+            int id,
+            long ptr,
+            Dictionary<long, DatPassiveSkillWrapper> livePasByAddr = null,
+            Dictionary<int, DatPassiveSkillWrapper> livePasById = null)
+        {
+            if (ptr != 0 && livePasByAddr != null && livePasByAddr.TryGetValue(ptr, out var byAddr) && byAddr != null)
+                return byAddr;
+            if (livePasById != null && livePasById.TryGetValue(id, out var byLiveId) && byLiveId != null)
+                return byLiveId;
+
+            try
+            {
+                if (_cachedPassiveWrappersById == null)
+                {
+                    var records = Dat.PassiveSkillsDat?.Records;
+                    if (records != null && records.Length > 0)
+                    {
+                        var map = new Dictionary<int, DatPassiveSkillWrapper>(records.Length);
+                        for (int i = 0; i < records.Length; i++)
+                        {
+                            var r = records[i];
+                            if (r == null) continue;
+                            if (r.PassiveSkillGraphId > 0 && !map.ContainsKey(r.PassiveSkillGraphId))
+                                map[r.PassiveSkillGraphId] = r;
+                            if (r.PassiveId > 0 && !map.ContainsKey(r.PassiveId))
+                                map[r.PassiveId] = r;
+                            if (r.Index >= 0 && !map.ContainsKey(r.Index))
+                                map[r.Index] = r;
+                        }
+                        _cachedPassiveWrappersById = map;
+                    }
+                }
+
+                if (_cachedPassiveWrappersById != null && _cachedPassiveWrappersById.TryGetValue(id, out var found) && found != null)
+                    return found;
+            }
+            catch { }
+
+            if (ptr != 0)
+            {
+                try { return LokiPoe.InGameState.SkillsUi.PassiveDumpEventFunction(ptr); } catch { }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Deterministic Atlas Passive scorer prioritizing:
+        /// Waystone sustain/tier &gt; Pack Size / Rare &amp; Magic Monsters &gt; Precursor Tablet / Shrine / Strongbox / Essence &gt; Item Rarity / Quantity &gt; Travel connectors,
+        /// while hard-blocking Keystones and dangerous downside modifiers.
+        /// </summary>
+        public static double ScoreAtlasPassiveNode(
+            string name,
+            string idStr,
+            IEnumerable<string> statTexts,
+            bool isKeystoneOrMastery = false)
+        {
+            string combined = ((name ?? string.Empty) + " " + (idStr ?? string.Empty)).Trim();
+            if (isKeystoneOrMastery ||
+                combined.Contains("keystone", StringComparison.OrdinalIgnoreCase))
+            {
+                return -1000.0;
+            }
+
+            var lines = (statTexts ?? Enumerable.Empty<string>())
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .ToList();
+            string joinedStats = string.Join(" | ", lines);
+            string fullText = (combined + " | " + joinedStats).Trim();
+
+            if (fullText.Contains("cannot ", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("never ", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("monsters deal", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("players take", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("less waystones", StringComparison.OrdinalIgnoreCase))
+            {
+                return -1000.0;
+            }
+
+            double score = 30.0; // Base travel/connector node weight so points can path to notables
+
+            // 1. Waystone sustain & tier-up (Top priority)
+            if (fullText.Contains("waystone", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("map_drop", StringComparison.OrdinalIgnoreCase))
+            {
+                score = Math.Max(score, 680.0);
+                if (fullText.Contains("tier", StringComparison.OrdinalIgnoreCase))
+                    score += 140.0;
+            }
+
+            // 2. Pack Size / Rare & Magic Monsters
+            if (fullText.Contains("pack size", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("pack_size", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("monster packs", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("rare monster", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("magic monster", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("additional modifier", StringComparison.OrdinalIgnoreCase))
+            {
+                score = Math.Max(score, 440.0);
+            }
+
+            // 3. Precursor Tablet / Shrine / Strongbox / Essence
+            if (fullText.Contains("tablet", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("precursor", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("shrine", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("strongbox", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("essence", StringComparison.OrdinalIgnoreCase))
+            {
+                score = Math.Max(score, 280.0);
+            }
+
+            // 4. Item Rarity / Quantity
+            if (fullText.Contains("rarity", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("quantity", StringComparison.OrdinalIgnoreCase))
+            {
+                score = Math.Max(score, 170.0);
+            }
+
+            if ((idStr ?? string.Empty).Contains("notable", StringComparison.OrdinalIgnoreCase))
+                score += 65.0;
+
+            return score;
+        }
+
+        public static string ResolveEffectiveAtlasStrategy(string configuredProfile, bool prioritizeDelirium)
+        {
+            string trimmed = configuredProfile?.Trim() ?? string.Empty;
+            if (string.Equals(trimmed, "DeliriumSimulacrum", StringComparison.OrdinalIgnoreCase))
+                return "DeliriumSimulacrum";
+            if (string.Equals(trimmed, "WaystoneSustainAndDensity", StringComparison.OrdinalIgnoreCase))
+                return "WaystoneSustainAndDensity";
+            if (string.Equals(trimmed, "AbyssAndCurrency", StringComparison.OrdinalIgnoreCase))
+                return "AbyssAndCurrency";
+
+            return prioritizeDelirium ? "DeliriumSimulacrum" : "WaystoneSustainAndDensity";
+        }
+
+        public static AtlasSubtreePool ClassifyAtlasSubtree(string datId, int graphId)
+        {
+            string id = datId ?? string.Empty;
+            if (id.StartsWith("AtlasDelirium", StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith("AtlasLeagueDelirium", StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith("AtlasNormalMapsWithDelirium", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Delirium;
+            if (id.StartsWith("AtlasBreach", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Breach;
+            if (id.StartsWith("AtlasRitual", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Ritual;
+            if (id.StartsWith("AtlasExpedition", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Expedition;
+            if (id.StartsWith("AtlasAbyss", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Abyss;
+            if (id.StartsWith("AtlasIncursion", StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith("AtlasTemple", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Temple;
+            return AtlasSubtreePool.Generic;
+        }
+
+        public static bool IsBlockedAtlasPassive(
+            string name,
+            string datId,
+            int graphId,
+            IEnumerable<string> statTexts,
+            bool hasUnmappedVariants,
+            bool allowAggressiveKeystones = false)
+        {
+            if (hasUnmappedVariants)
+                return true;
+
+            if (!allowAggressiveKeystones && BlockedAtlasKeystoneGraphIds.Contains(graphId))
+                return true;
+
+            if (BlockedLowRoiAtlasNodeGraphIds.Contains(graphId))
+                return true;
+
+            string combined = ((name ?? string.Empty) + " " + (datId ?? string.Empty)).Trim();
+            if (!allowAggressiveKeystones &&
+                combined.Contains("keystone", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (combined.Contains("[UNUSED]", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            string joinedStats = string.Join(" | ", (statTexts ?? Enumerable.Empty<string>()).Where(s => !string.IsNullOrWhiteSpace(s)));
+            string fullText = (combined + " | " + joinedStats).Trim();
+            if (fullText.Contains("cannot ", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("never ", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("monsters deal", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("players take", StringComparison.OrdinalIgnoreCase) ||
+                fullText.Contains("less waystones", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static readonly AtlasPlanNode[] GenericSustainAndDensityPlan =
+        {
+            new("AtlasGenericNotable16", 40809, "Constant Crossroads"),
+            new("AtlasGenericNotable11", 50426, "Fortunate Path"),
+            new("AtlasGenericNotable12", 14416, "The High Road"),
+            new("AtlasGenericNotable1",  43231, "Rising Danger"),
+            new("AtlasGenericNotable6",  22536, "Twin Threats"),
+            new("AtlasGenericNotable22", 18497, "Teeming Horde"),
+            new("AtlasGenericNotable2",  19979, "Expanding Hordes"),
+            new("AtlasGenericNotable7",  53588, "Bountiful Bloodlines"),
+            new("AtlasGenericNotable21", 10859, "Precursor Influence"),
+            new("AtlasGenericNotable23", 20814, "Remnants of Power"),
+            new("AtlasGenericNotable25", 36204, "Enigmatic Intensification"),
+            new("AtlasGenericNotable15_", 20668, "Grueling Journey", minLevelGate: 82),
+            new("AtlasGenericNotable18", 9777,  "Local Knowledge"),
+            new("AtlasGenericNotable9",  44651, "Lucky Pillage"),
+            new("AtlasGenericNotable5",  20288, "Favoured Disciple"),
+            new("AtlasGenericNotable24", 54144, "Resonant Lattice"),
+            new("AtlasGenericNotable4",  49674, "High-Value Thefts"),
+            new("AtlasGenericNotable8_", 46116, "Likely Ambush"),
+            new("AtlasEssenceNotable11", 38492, "Essence Dowsing", preferredVariantGraphId: 38317, preferredVariantDatId: "AtlasEssenceNotable11h"),
+            new("AtlasShrinesNotable11", 7116,  "Divined Blessing", preferredVariantGraphId: 48146, preferredVariantDatId: "AtlasShrinesNotable11a"),
+            new("AtlasAzmeriSpirit6",    25377, "Azmeri Spirit Chance"),
+            new("AtlasGenericSmall78_",  36977, "Azmeri Spirit Chance"),
+            new("AtlasGenericSmall79",   63826, "Azmeri Spirit Chance"),
+            new("AtlasStrongboxNotable10", 15634, "Craftsman's Creed", preferredVariantGraphId: 34165, preferredVariantDatId: "AtlasStrongboxNotable10c"),
+            new("AtlasRogueExilesNotable13", 41868, "Well-equipped Opponents", preferredVariantGraphId: 43092, preferredVariantDatId: "AtlasRogueExilesNotable13c"),
+            new("AtlasTabletNotable9", 7839, "Eons of Contamination"),
+            new("AtlasMagicMonsterNotable6", 13881, "Evolving Throngs", preferredVariantGraphId: 27772, preferredVariantDatId: "AtlasMagicMonsterNotable6a"),
+            new("AtlasTabletNotable10", 42764, "Eons of Domination"),
+            new("AtlasWaystoneNotable3", 38181, "Valuable Paths"),
+            new("AtlasTabletNotable5", 25802, "Specialised Seeker"),
+            new("AtlasContentTypeSelector1", 4434, "The Chosen Path", preferredVariantGraphId: 9938, preferredVariantDatId: "AtlasContentTypeSelector1a"),
+            new("AtlasMonsterPackSizeSelector1", 60086, "The Journey Ahead", preferredVariantGraphId: 13084, preferredVariantDatId: "AtlasMonsterPackSizeSelector1b"),
+            new("AtlasTabletNotable3", 50652, "Archaeological Interest"),
+            new("AtlasTabletNotable6", 28843, "Reverse Transcription"),
+            new("AtlasBiomeCityNotable1", 8122, "Industrial Improvements"),
+            new("AtlasCleansedNotable5__", 18956, "Hidden Scars"),
+            new("AtlasExceptionalHelmets", 42029, "Exceptional Adornments"),
+            new("AtlasBiomeForestNotable4_", 52589, "Forest Mastery", preferredVariantGraphId: 18095, preferredVariantDatId: "AtlasBiomeForestNotable4c"),
+            new("AtlasBiomeDesertNotable4", 12759, "Desert Mastery", preferredVariantGraphId: 12671, preferredVariantDatId: "AtlasBiomeDesertNotable4c"),
+            new("AtlasBiomeWaterNotable4", 12447, "Water Mastery", preferredVariantGraphId: 7711, preferredVariantDatId: "AtlasBiomeWaterNotable4a"),
+            new("AtlasBiomeSwampNotable4", 9648, "Swamp Mastery", preferredVariantGraphId: 63186, preferredVariantDatId: "AtlasBiomeSwampNotable4c"),
+            new("AtlasBiomeGrassNotable4", 26856, "Grass Mastery", preferredVariantGraphId: 31312, preferredVariantDatId: "AtlasBiomeGrassNotable4c"),
+            new("AtlasRareNotable5", 26766, "Nemesis Rising", preferredVariantGraphId: 20295, preferredVariantDatId: "AtlasRareNotable5a"),
+            new("AtlasEssenceNotable13", 21939, "Crystalline Patterns", preferredVariantGraphId: 31984, preferredVariantDatId: "AtlasEssenceNotable13c"),
+            new("AtlasEssenceNotable12", 14242, "Corrupted Lattices", preferredVariantGraphId: 8892, preferredVariantDatId: "AtlasEssenceNotable12b"),
+            new("AtlasMapBossNotable1_", 36463, "Overlord's Domain", preferredVariantGraphId: 26616, preferredVariantDatId: "AtlasMapBossNotable1c_"),
+            new("AtlasMapBossNotable5", 6670, "Overlord's Influence", preferredVariantGraphId: 48902, preferredVariantDatId: "AtlasMapBossNotable5b"),
+            new("AtlasBiomeCityNotable11", 57779, "History of the Ezomytes", preferredVariantGraphId: 45316, preferredVariantDatId: "AtlasBiomeCityNotable11a"),
+            new("AtlasBiomeCityNotable12", 38896, "History of the Vaal", preferredVariantGraphId: 7907, preferredVariantDatId: "AtlasBiomeCityNotable12a"),
+            new("AtlasStoneCircleNotable6", 31008, "Blood on the Stones", preferredVariantGraphId: 35083, preferredVariantDatId: "AtlasStoneCircleNotable6a_"),
+            new("AtlasShrinesNotable4a", 60211, "Favour the Hero"),
+            new("AtlasAzmeriSpiritNotable15", 4728, "Unseen Rivers", preferredVariantGraphId: 30938, preferredVariantDatId: "AtlasAzmeriSpiritNotable15a_"),
+            new("AtlasAzmeriSpirit2", 10720, "Azmeri Spirit Chance"),
+            new("AtlasAzmeriSpirit7", 51580, "Azmeri Spirit Chance"),
+            new("AtlasAzmeriSpiritNotable2", 45556, "Spirit-Touched Spoils"),
+            new("AtlasAzmeriSpiritNotable3", 39132, "Light of the Draíocht"),
+            new("AtlasAzmeriSpiritNotable6", 35179, "Grip of the Wilds"),
+            new("AtlasAzmeriSpiritNotable7", 17345, "Viridi's Sacrifice"),
+            new("AtlasAzmeriSpiritNotable10", 63311, "Quickened Flow"),
+            new("AtlasAzmeriSpiritNotable12", 58372, "The Chosen Children"),
+            new("AtlasAzmeriSpiritNotable13", 31924, "Those Who Hear"),
+            new("AtlasAzmeriSpiritNotable14_", 12162, "Hunt the Apex"),
+            new("AtlasAzmeriSpiritNotable16__", 46664, "Sacred Sap", preferredVariantGraphId: 52052, preferredVariantDatId: "AtlasAzmeriSpiritNotable16a"),
+            new("AtlasAzmeriSpiritNotable17", 20680, "On the Wind", preferredVariantGraphId: 3378, preferredVariantDatId: "AtlasAzmeriSpiritNotable17a"),
+            new("AtlasAzmeriSpiritEssenceChance", 19793, "Essence Chance"),
+            new("AtlasAzmeriSpiritEssenceNotable", 59097, "Burst of Energy"),
+            new("AtlasGenericNotable14", 59414, "Treasure Coves"),
+            new("AtlasGenericNotable29", 16457, "Harmonic Corruption"),
+            new("AtlasGenericNotable36", 2348, "Hidden Compartments"),
+            new("AtlasRogueExiles1_", 59549, "Rogue Exile Chance"),
+            new("AtlasGenericSmall103", 11763, "Rogue Exile Chance"),
+            new("AtlasRogueExilesNotable9", 38832, "Wealthy Exiles")
+        };
+
+        private static readonly AtlasPlanNode[] GenericAbyssAndCurrencyPlan =
+        {
+            new("AtlasGenericNotable16", 40809, "Constant Crossroads"),
+            new("AtlasGenericNotable11", 50426, "Fortunate Path"),
+            new("AtlasGenericNotable12", 14416, "The High Road"),
+            new("AtlasGenericNotable18", 9777,  "Local Knowledge"),
+            new("AtlasGenericNotable9",  44651, "Lucky Pillage"),
+            new("AtlasGenericNotable21", 10859, "Precursor Influence"),
+            new("AtlasGenericNotable23", 20814, "Remnants of Power"),
+            new("AtlasGenericNotable25", 36204, "Enigmatic Intensification"),
+            new("AtlasGenericNotable1",  43231, "Rising Danger"),
+            new("AtlasGenericNotable6",  22536, "Twin Threats"),
+            new("AtlasGenericNotable22", 18497, "Teeming Horde"),
+            new("AtlasGenericNotable2",  19979, "Expanding Hordes"),
+            new("AtlasGenericNotable7",  53588, "Bountiful Bloodlines"),
+            new("AtlasGenericNotable5",  20288, "Favoured Disciple"),
+            new("AtlasGenericNotable24", 54144, "Resonant Lattice"),
+            new("AtlasGenericNotable15_", 20668, "Grueling Journey", minLevelGate: 82),
+            new("AtlasEssenceNotable11", 38492, "Essence Dowsing", preferredVariantGraphId: 38317, preferredVariantDatId: "AtlasEssenceNotable11h"),
+            new("AtlasShrinesNotable11", 7116,  "Divined Blessing", preferredVariantGraphId: 48146, preferredVariantDatId: "AtlasShrinesNotable11a"),
+            new("AtlasAzmeriSpirit6",    25377, "Azmeri Spirit Chance"),
+            new("AtlasGenericSmall78_",  36977, "Azmeri Spirit Chance"),
+            new("AtlasGenericSmall79",   63826, "Azmeri Spirit Chance"),
+            new("AtlasStrongboxNotable10", 15634, "Craftsman's Creed", preferredVariantGraphId: 34165, preferredVariantDatId: "AtlasStrongboxNotable10c"),
+            new("AtlasRogueExilesNotable13", 41868, "Well-equipped Opponents", preferredVariantGraphId: 43092, preferredVariantDatId: "AtlasRogueExilesNotable13c"),
+            new("AtlasTabletNotable9", 7839, "Eons of Contamination"),
+            new("AtlasMagicMonsterNotable6", 13881, "Evolving Throngs", preferredVariantGraphId: 27772, preferredVariantDatId: "AtlasMagicMonsterNotable6a"),
+            new("AtlasTabletNotable10", 42764, "Eons of Domination"),
+            new("AtlasWaystoneNotable3", 38181, "Valuable Paths"),
+            new("AtlasTabletNotable5", 25802, "Specialised Seeker"),
+            new("AtlasContentTypeSelector1", 4434, "The Chosen Path", preferredVariantGraphId: 9938, preferredVariantDatId: "AtlasContentTypeSelector1a"),
+            new("AtlasMonsterPackSizeSelector1", 60086, "The Journey Ahead", preferredVariantGraphId: 13084, preferredVariantDatId: "AtlasMonsterPackSizeSelector1b"),
+            new("AtlasTabletNotable3", 50652, "Archaeological Interest"),
+            new("AtlasTabletNotable6", 28843, "Reverse Transcription"),
+            new("AtlasBiomeCityNotable1", 8122, "Industrial Improvements"),
+            new("AtlasCleansedNotable5__", 18956, "Hidden Scars"),
+            new("AtlasExceptionalHelmets", 42029, "Exceptional Adornments"),
+            new("AtlasBiomeForestNotable4_", 52589, "Forest Mastery", preferredVariantGraphId: 18095, preferredVariantDatId: "AtlasBiomeForestNotable4c"),
+            new("AtlasBiomeDesertNotable4", 12759, "Desert Mastery", preferredVariantGraphId: 12671, preferredVariantDatId: "AtlasBiomeDesertNotable4c"),
+            new("AtlasBiomeWaterNotable4", 12447, "Water Mastery", preferredVariantGraphId: 7711, preferredVariantDatId: "AtlasBiomeWaterNotable4a"),
+            new("AtlasBiomeSwampNotable4", 9648, "Swamp Mastery", preferredVariantGraphId: 63186, preferredVariantDatId: "AtlasBiomeSwampNotable4c"),
+            new("AtlasBiomeGrassNotable4", 26856, "Grass Mastery", preferredVariantGraphId: 31312, preferredVariantDatId: "AtlasBiomeGrassNotable4c"),
+            new("AtlasRareNotable5", 26766, "Nemesis Rising", preferredVariantGraphId: 20295, preferredVariantDatId: "AtlasRareNotable5a"),
+            new("AtlasEssenceNotable13", 21939, "Crystalline Patterns", preferredVariantGraphId: 31984, preferredVariantDatId: "AtlasEssenceNotable13c"),
+            new("AtlasEssenceNotable12", 14242, "Corrupted Lattices", preferredVariantGraphId: 8892, preferredVariantDatId: "AtlasEssenceNotable12b"),
+            new("AtlasMapBossNotable1_", 36463, "Overlord's Domain", preferredVariantGraphId: 26616, preferredVariantDatId: "AtlasMapBossNotable1c_"),
+            new("AtlasMapBossNotable5", 6670, "Overlord's Influence", preferredVariantGraphId: 48902, preferredVariantDatId: "AtlasMapBossNotable5b"),
+            new("AtlasBiomeCityNotable11", 57779, "History of the Ezomytes", preferredVariantGraphId: 45316, preferredVariantDatId: "AtlasBiomeCityNotable11a"),
+            new("AtlasBiomeCityNotable12", 38896, "History of the Vaal", preferredVariantGraphId: 7907, preferredVariantDatId: "AtlasBiomeCityNotable12a"),
+            new("AtlasStoneCircleNotable6", 31008, "Blood on the Stones", preferredVariantGraphId: 35083, preferredVariantDatId: "AtlasStoneCircleNotable6a_"),
+            new("AtlasShrinesNotable4a", 60211, "Favour the Hero"),
+            new("AtlasAzmeriSpiritNotable15", 4728, "Unseen Rivers", preferredVariantGraphId: 30938, preferredVariantDatId: "AtlasAzmeriSpiritNotable15a_"),
+            new("AtlasAzmeriSpirit2", 10720, "Azmeri Spirit Chance"),
+            new("AtlasAzmeriSpirit7", 51580, "Azmeri Spirit Chance"),
+            new("AtlasAzmeriSpiritNotable2", 45556, "Spirit-Touched Spoils"),
+            new("AtlasAzmeriSpiritNotable3", 39132, "Light of the Draíocht"),
+            new("AtlasAzmeriSpiritNotable6", 35179, "Grip of the Wilds"),
+            new("AtlasAzmeriSpiritNotable7", 17345, "Viridi's Sacrifice"),
+            new("AtlasAzmeriSpiritNotable10", 63311, "Quickened Flow"),
+            new("AtlasAzmeriSpiritNotable12", 58372, "The Chosen Children"),
+            new("AtlasAzmeriSpiritNotable13", 31924, "Those Who Hear"),
+            new("AtlasAzmeriSpiritNotable14_", 12162, "Hunt the Apex"),
+            new("AtlasAzmeriSpiritNotable16__", 46664, "Sacred Sap", preferredVariantGraphId: 52052, preferredVariantDatId: "AtlasAzmeriSpiritNotable16a"),
+            new("AtlasAzmeriSpiritNotable17", 20680, "On the Wind", preferredVariantGraphId: 3378, preferredVariantDatId: "AtlasAzmeriSpiritNotable17a"),
+            new("AtlasAzmeriSpiritEssenceChance", 19793, "Essence Chance"),
+            new("AtlasAzmeriSpiritEssenceNotable", 59097, "Burst of Energy"),
+            new("AtlasGenericNotable14", 59414, "Treasure Coves"),
+            new("AtlasGenericNotable29", 16457, "Harmonic Corruption"),
+            new("AtlasGenericNotable36", 2348, "Hidden Compartments"),
+            new("AtlasRogueExiles1_", 59549, "Rogue Exile Chance"),
+            new("AtlasGenericSmall103", 11763, "Rogue Exile Chance"),
+            new("AtlasRogueExilesNotable9", 38832, "Wealthy Exiles")
+        };
+
+        private static readonly AtlasPlanNode[] DeliriumSimulacrumPlan =
+        {
+            new("AtlasDeliriumSmall5",     56053, "Grand Mirror Chance (Slower Fog Line)"),
+            new("AtlasDeliriumNotable3",   55251, "You can't just wake up from this one."),
+            new("AtlasDeliriumSmall3",     17779, "Grand Mirror Chance (Simulacrum Line)"),
+            new("AtlasDeliriumNotable14",  39508, "There's nowhere to hide..."),
+            new("AtlasDeliriumSmall11",    317,   "Grand Mirror Chance (Emotions Line)"),
+            new("AtlasDeliriumNotable16",  25235, "I know your childhood fears..."),
+            new("AtlasDeliriumSmall16",    10544, "Grand Mirror Chance (Splinters Line)"),
+            new("AtlasDeliriumNotable11_", 43672, "Is this about me... or you?"),
+            new("AtlasDeliriumSmall8",     52982, "Grand Mirror Chance (Boss Pause Line)"),
+            new("AtlasDeliriumNotable5",   2311,  "Come on! Face me!"),
+            new("AtlasDeliriumSmall7",     61491, "Grand Mirror Chance (Affliction Rares Line)"),
+            new("AtlasDeliriumNotable7_",  55418, "These demons are all your own..."),
+            new("AtlasDeliriumSmall4_",    16491, "Grand Mirror Chance (Second Simulacrum Line)"),
+            new("AtlasDeliriumNotable13",  11083, "You thought you were free?"),
+            new("AtlasDeliriumNotable10",  21420, "Recurring Nightmares", preferredVariantGraphId: 14911, preferredVariantDatId: "AtlasDeliriumNotable10b")
+        };
+
+        private static readonly AtlasPlanNode[] BreachPlan =
+        {
+            new("AtlasBreachNotable6",  57514, "Shape the Chains", preferredVariantGraphId: 62701, preferredVariantDatId: "AtlasBreachNotable6a"),
+            new("AtlasBreachNotable13", 24620, "Sole Purpose", preferredVariantGraphId: 36937, preferredVariantDatId: "AtlasBreachNotable13a"),
+            new("AtlasBreachNotable5",  63846, "Tear Open the Rift", preferredVariantGraphId: 63198, preferredVariantDatId: "AtlasBreachNotable5a"),
+            new("AtlasBreachNotable14", 63809, "Reality Wound"),
+            new("AtlasBreachNotable16", 4871,  "Breeding Program", preferredVariantGraphId: 52600, preferredVariantDatId: "AtlasBreachNotable16a"),
+            new("AtlasBreachNotable2",  29245, "Growing Wealth"),
+            new("AtlasBreachNotable7",  63540, "Swelling Hives"),
+            new("AtlasBreachNotable1",  7110,  "Reactive Hiveseeding"),
+            new("AtlasBreachNotable8",  48183, "Frantic Invasion")
+        };
+
+        private static readonly AtlasPlanNode[] AbyssPlan =
+        {
+            new("AtlasAbyssNotable4_",  46056, "Sprawling Rupture"),
+            new("AtlasAbyssNotable12",  6847,  "From Below"),
+            new("AtlasAbyssNotable13",  53609, "Dark Depths"),
+            new("AtlasAbyssNotable14__",35469, "Lord of the Pit", preferredVariantGraphId: 4993, preferredVariantDatId: "AtlasAbyssNotable14a"),
+            new("AtlasAbyssNotable9",   25524, "Vile Treasures", preferredVariantGraphId: 40536, preferredVariantDatId: "AtlasAbyssNotable9b"),
+            new("AtlasAbyssNotable10",  48255, "Ghastly Relics"),
+            new("AtlasAbyssNotable17",  59874, "Armaments of Evil"),
+            new("AtlasAbyssNotable16",  41515, "Rotting Bones"),
+            new("AtlasAbyssNotable6",   26306, "Dark Bloodlines"),
+            new("AtlasAbyssNotable2",   64878, "Abyssal Ire")
+        };
+
+        private static readonly AtlasPlanNode[] RitualPlan =
+        {
+            new("AtlasRitualNotable6",   39561, "Traveller's Woe", preferredVariantGraphId: 19267, preferredVariantDatId: "AtlasRitualNotable6c"),
+            new("AtlasRitualNotable2",   20223, "Invigorated Sacrifices", preferredVariantGraphId: 44681, preferredVariantDatId: "AtlasRitualNotable2c"),
+            new("AtlasRitualNotable4",   62548, "Tempting Offers"),
+            new("AtlasRitualNotable16_", 50899, "Magnanimous Offerings"),
+            new("AtlasRitualNotable12",  50796, "Royal Tithe"),
+            new("AtlasRitualNotable1",   57558, "From the Mists"),
+            new("AtlasRitualNotable5_",  41045, "Reborn in Shadow"),
+            new("AtlasRitualNotable8",   15208, "Patient Devotion"),
+            new("AtlasRitualNotable7",   27588, "Between Two Worlds"),
+            new("AtlasRitualNotable9",   9044,  "Altered Faith"),
+            new("AtlasRitualNotable14",  62996, "Ongoing Chants"),
+            new("AtlasRitualNotable19",  58461, "Hour of the Nameless")
+        };
+
+        private static readonly AtlasPlanNode[] ExpeditionPlan =
+        {
+            new("AtlasExpeditionNotable9_", 12090, "Expanding Territory", preferredVariantGraphId: 6730, preferredVariantDatId: "AtlasExpeditionNotable9a"),
+            new("AtlasExpeditionNotable12", 2098,  "Gaining Traction"),
+            new("AtlasExpeditionNotable7_", 52933, "Steady Development", preferredVariantGraphId: 8574, preferredVariantDatId: "AtlasExpeditionNotable7a"),
+            new("AtlasExpeditionNotable8",  182,   "Strategic Advantage", preferredVariantGraphId: 19064, preferredVariantDatId: "AtlasExpeditionNotable8a"),
+            new("AtlasExpeditionNotable1",  379,   "Cultivate the Sea", preferredVariantGraphId: 16342, preferredVariantDatId: "AtlasExpeditionNotable1f"),
+            new("AtlasExpeditionNotable6",  51877, "Calculated Investment", preferredVariantGraphId: 21181, preferredVariantDatId: "AtlasExpeditionNotable6c"),
+            new("AtlasExpeditionNotable2_", 42673, "Double or Nothing", preferredVariantGraphId: 12321, preferredVariantDatId: "AtlasExpeditionNotable2a"),
+            new("AtlasExpeditionNotable10", 11918, "Sown Seeds"),
+            new("AtlasExpeditionNotable3_", 11295, "The Quest Continues"),
+            new("AtlasExpeditionNotable4",  33248, "Feeling Lucky?"),
+            new("AtlasExpeditionNotable11", 41292, "Face the Past")
+        };
+
+        private static readonly AtlasPlanNode[] TemplePlan =
+        {
+            new("AtlasIncursionNotable1",  63159, "Training and Preparation"),
+            new("AtlasIncursionNotable2",  50623, "Stolen Authority"),
+            new("AtlasIncursionNotable7",  40651, "Protected Treasures"),
+            new("AtlasIncursionNotable5_", 9471,  "Transcendent Progress"),
+            new("AtlasIncursionNotable6_", 32210, "Secrets of the Ancients"),
+            new("AtlasIncursionNotable9",  56804, "Expanded Designs"),
+            new("AtlasIncursionNotable16", 13222, "Riches of the Empire"),
+            new("AtlasIncursionNotable10", 6151,  "Atziri's Assets", preferredVariantGraphId: 18647, preferredVariantDatId: "AtlasIncursionNotable10c"),
+            new("AtlasIncursionNotable13", 18154, "Military Reinforcements"),
+            new("AtlasIncursionNotable4",  14731, "Power Relays")
+        };
+
+        public static IReadOnlyList<AtlasPlanNode> GetOrderedAtlasPlan(AtlasSubtreePool pool, string effectiveStrategy)
+        {
+            return pool switch
+            {
+                AtlasSubtreePool.Delirium => DeliriumSimulacrumPlan,
+                AtlasSubtreePool.Breach => BreachPlan,
+                AtlasSubtreePool.Abyss => AbyssPlan,
+                AtlasSubtreePool.Ritual => RitualPlan,
+                AtlasSubtreePool.Expedition => ExpeditionPlan,
+                AtlasSubtreePool.Temple => TemplePlan,
+                _ => string.Equals(effectiveStrategy, "AbyssAndCurrency", StringComparison.OrdinalIgnoreCase)
+                    ? GenericAbyssAndCurrencyPlan
+                    : GenericSustainAndDensityPlan
+            };
+        }
+
+        private static bool MatchesPlanNode(AtlasPassiveCandidateInput candidate, AtlasPlanNode target)
+        {
+            if (candidate == null)
+                return false;
+            if (!string.IsNullOrEmpty(target.DatId) &&
+                string.Equals(candidate.DatId, target.DatId, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return target.GraphId > 0 && candidate.NodeId == target.GraphId;
+        }
+
+        public static AtlasAllocationPick SelectNextAtlasPassiveCandidate(
+            AtlasSubtreePool pool,
+            IReadOnlyList<AtlasPassiveCandidateInput> allNodes,
+            string effectiveStrategy,
+            int playerLevel,
+            ISet<int> failedNodeIds = null)
+        {
+            if (allNodes == null || allNodes.Count == 0)
+                return null;
+
+            var poolNodes = allNodes
+                .Where(n => n != null && ClassifyAtlasSubtree(n.DatId, n.NodeId) == pool)
+                .ToList();
+            if (poolNodes.Count == 0)
+                return null;
+
+            var plan = GetOrderedAtlasPlan(pool, effectiveStrategy);
+            var allocatablePool = poolNodes
+                .Where(n => !n.IsAllocated &&
+                            n.CanBeAllocate &&
+                            (failedNodeIds == null || !failedNodeIds.Contains(n.NodeId)))
+                .ToList();
+            if (allocatablePool.Count == 0)
+                return null;
+
+            // Layer 1: Direct ordered plan target that is immediately CanBeAllocate
+            foreach (var step in plan)
+            {
+                if (step.MinLevelGate > 0 && playerLevel > 0 && playerLevel < step.MinLevelGate)
+                    continue;
+
+                var match = allocatablePool.FirstOrDefault(n => MatchesPlanNode(n, step));
+                if (match == null)
+                    continue;
+
+                bool unmappedVariant = match.HasVariantsOrMastery && step.PreferredVariantGraphId <= 0;
+                if (IsBlockedAtlasPassive(match.Name, match.DatId, match.NodeId, match.StatTexts, unmappedVariant))
+                    continue;
+
+                return new AtlasAllocationPick
+                {
+                    NodeId = match.NodeId,
+                    VariantMasteryId = step.PreferredVariantGraphId,
+                    Pool = pool,
+                    Name = string.IsNullOrWhiteSpace(match.Name) ? step.DisplayName : match.Name,
+                    Reason = "OrderedPlan"
+                };
+            }
+
+            // Layer 2: Geometric shortest Euclidean path step in AtlasSkillPanel.PasDict toward the next unallocated plan target
+            AtlasPassiveCandidateInput nextTarget = null;
+            foreach (var step in plan)
+            {
+                if (step.MinLevelGate > 0 && playerLevel > 0 && playerLevel < step.MinLevelGate)
+                    continue;
+
+                var cand = poolNodes.FirstOrDefault(n => MatchesPlanNode(n, step));
+                if (cand == null || cand.IsAllocated)
+                    continue;
+
+                bool unmappedVariant = cand.HasVariantsOrMastery && step.PreferredVariantGraphId <= 0;
+                if (IsBlockedAtlasPassive(cand.Name, cand.DatId, cand.NodeId, cand.StatTexts, unmappedVariant))
+                    continue;
+
+                if (cand.HasCoord)
+                {
+                    nextTarget = cand;
+                    break;
+                }
+            }
+
+            if (nextTarget != null)
+            {
+                AtlasPassiveCandidateInput bestStep = null;
+                double bestDist = double.MaxValue;
+                foreach (var n in allocatablePool)
+                {
+                    if (!n.HasCoord)
+                        continue;
+                    if (IsBlockedAtlasPassive(n.Name, n.DatId, n.NodeId, n.StatTexts, n.HasVariantsOrMastery))
+                        continue;
+
+                    double dx = n.X - nextTarget.X;
+                    double dy = n.Y - nextTarget.Y;
+                    double dist = (dx * dx) + (dy * dy);
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        bestStep = n;
+                    }
+                }
+
+                if (bestStep != null)
+                {
+                    return new AtlasAllocationPick
+                    {
+                        NodeId = bestStep.NodeId,
+                        VariantMasteryId = 0,
+                        Pool = pool,
+                        Name = string.IsNullOrWhiteSpace(bestStep.Name) ? $"AtlasNode_{bestStep.NodeId}" : bestStep.Name,
+                        Reason = $"GeoStep->{nextTarget.Name}"
+                    };
+                }
+            }
+
+            // Layer 3: Safe fallback to deterministic positive scorer (requires > 30.0 so blind travel nodes are skipped)
+            AtlasPassiveCandidateInput bestFallback = null;
+            double bestScore = 30.0;
+            foreach (var n in allocatablePool)
+            {
+                if (IsBlockedAtlasPassive(n.Name, n.DatId, n.NodeId, n.StatTexts, n.HasVariantsOrMastery))
+                    continue;
+
+                double sc = ScoreAtlasPassiveNode(n.Name, n.DatId, n.StatTexts, n.HasVariantsOrMastery);
+                if (sc > bestScore)
+                {
+                    bestScore = sc;
+                    bestFallback = n;
+                }
+            }
+
+            if (bestFallback != null)
+            {
+                return new AtlasAllocationPick
+                {
+                    NodeId = bestFallback.NodeId,
+                    VariantMasteryId = 0,
+                    Pool = pool,
+                    Name = string.IsNullOrWhiteSpace(bestFallback.Name) ? $"AtlasNode_{bestFallback.NodeId}" : bestFallback.Name,
+                    Reason = $"FallbackScore({bestScore:F0})"
+                };
+            }
+
+            return null;
+        }
+
+        private static Dictionary<AtlasSubtreePool, int> GetAvailableAtlasPools()
+        {
+            var pools = new Dictionary<AtlasSubtreePool, int>();
+            try
+            {
+                int generic = LokiPoe.InstanceInfo.GenericAtlasPassivePointsAvailable;
+                int delirium = LokiPoe.InstanceInfo.DeliriumAtlasPassivePointsAvailable;
+                int breach = LokiPoe.InstanceInfo.BreachAtlasPassivePointsAvailable;
+                int ritual = LokiPoe.InstanceInfo.RitualAtlasPassivePointsAvailable;
+                int expedition = LokiPoe.InstanceInfo.ExpeditionAtlasPassivePointsAvailable;
+                int abyss = LokiPoe.InstanceInfo.AbyssAtlasPassivePointsAvailable;
+                int temple = LokiPoe.InstanceInfo.TempleAtlasPassivePointsAvailable;
+
+                if (generic > 0) pools[AtlasSubtreePool.Generic] = generic;
+                if (delirium > 0) pools[AtlasSubtreePool.Delirium] = delirium;
+                if (breach > 0) pools[AtlasSubtreePool.Breach] = breach;
+                if (ritual > 0) pools[AtlasSubtreePool.Ritual] = ritual;
+                if (expedition > 0) pools[AtlasSubtreePool.Expedition] = expedition;
+                if (abyss > 0) pools[AtlasSubtreePool.Abyss] = abyss;
+                if (temple > 0) pools[AtlasSubtreePool.Temple] = temple;
+            }
+            catch { }
+            return pools;
+        }
+
+        private static bool IsSafeHubForAtlasAllocation()
+        {
+            var area = LokiPoe.CurrentWorldArea;
+            if (area == null)
+                return false;
+
+            if (!(area.IsHideoutArea || string.Equals(area.Id, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase)))
+                return false;
+
+            try
+            {
+                if (LokiPoe.InGameState.NpcDialogUi.IsOpened ||
+                    LokiPoe.InGameState.StashUi.IsOpened ||
+                    LokiPoe.InGameState.AtlasUi.IsOpened ||
+                    LokiPoe.InGameState.NPCBuyWindowUi.IsOpened ||
+                    LokiPoe.InGameState.DisenchantUi.IsOpened ||
+                    LokiPoe.InGameState.ReforgingBenchUi.IsOpened ||
+                    LokiPoe.InGameState.RewardUi.IsOpened ||
+                    LokiPoe.InGameState.WorldUi.IsOpened ||
+                    LokiPoe.InGameState.SkillsUi.IsOpened)
+                {
+                    return false;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static System.Reflection.MethodInfo _cachedAtlasChooseInternalMi;
+        private static bool _atlasChooseInternalSearched;
+
+        private static bool TryChooseLeagueAtlasPassiveFallback(int nodeId, long nodeAddr)
+        {
+            if (nodeAddr == 0)
+                return false;
+
+            try
+            {
+                if (!_atlasChooseInternalSearched)
+                {
+                    _atlasChooseInternalSearched = true;
+                    _cachedAtlasChooseInternalMi = typeof(LokiPoe.InGameState.AtlasSkillsUi)
+                        .GetMethods(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                        .FirstOrDefault(m =>
+                        {
+                            if (!m.ReturnType.IsEnum)
+                                return false;
+                            var ps = m.GetParameters();
+                            return ps.Length == 2 &&
+                                   ps[0].ParameterType == typeof(long) &&
+                                   ps[1].ParameterType == typeof(int);
+                        });
+                }
+
+                if (_cachedAtlasChooseInternalMi == null)
+                    return false;
+
+                object res = _cachedAtlasChooseInternalMi.Invoke(null, new object[] { nodeAddr, nodeId });
+                return res != null && (Convert.ToInt32(res) == 0 || string.Equals(res.ToString(), "None", StringComparison.OrdinalIgnoreCase));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private async Task<bool> TryAllocateAtlasPassivesInHubAsync()
+        {
+            var area = LokiPoe.CurrentWorldArea;
+            if (area == null)
+                return false;
+
+            bool inEndgameHub = area.IsHideoutArea ||
+                                string.Equals(area.Id, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase);
+            if (!inEndgameHub)
+                return false;
+
+            var availPools = GetAvailableAtlasPools();
+            int totalAvail = availPools.Values.Sum();
+
+            if (totalAvail <= 0)
+            {
+                if (LokiPoe.InGameState.AtlasSkillsUi.IsOpened)
+                {
+                    await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.AtlasSkillsUi.IsOpened, 250, 2, "AutoAllocatePassivesTask.AtlasNoPoints");
+                    return true;
+                }
+                return false;
+            }
+
+            if (!LokiPoe.InGameState.AtlasSkillsUi.IsOpened && !IsSafeHubForAtlasAllocation())
+                return false;
+
+            uint curHash = LokiPoe.LocalData.AreaHash;
+            if (_exhaustedAtlasAllocAreaHash == curHash && !LokiPoe.InGameState.AtlasSkillsUi.IsOpened)
+                return false;
+
+            try
+            {
+                var hwnd = LokiPoe.ClientWindowHandle;
+                if (hwnd != IntPtr.Zero && IsIconic(hwnd))
+                {
+                    if (!_loggedMinimizedAtlasSkip)
+                    {
+                        _loggedMinimizedAtlasSkip = true;
+                        Log.Warn("[AutoAllocatePassivesTask] PoE2 window is minimized — deferring Atlas passive allocation until unminimized.");
+                    }
+                    return false;
+                }
+                _loggedMinimizedAtlasSkip = false;
+            }
+            catch { }
+
+            if (!LokiPoe.InGameState.AtlasSkillsUi.IsOpened)
+            {
+                if (_atlasAllocSw.IsRunning && _atlasAllocSw.ElapsedMilliseconds < 2000)
+                    return false;
+                _atlasAllocSw.Restart();
+
+                if (LokiPoe.InGameState.SkillsUi.IsOpened || LokiPoe.InGameState.InventoryUi.IsOpened)
+                {
+                    await UiEscapeGuard.SafeCloseUiAsync(
+                        () => LokiPoe.InGameState.SkillsUi.IsOpened || LokiPoe.InGameState.InventoryUi.IsOpened,
+                        250, 2, "AutoAllocatePassivesTask.ClosePreAtlasSkills");
+                }
+
+                _atlasOpenAttemptsInArea++;
+                var modKey = _atlasOpenAttemptsInArea % 2 == 1 ? Keys.ControlKey : Keys.LControlKey;
+                string poolSummary = string.Join(", ", availPools.Select(kv => $"{kv.Key}={kv.Value}"));
+                Log.InfoFormat("[AutoAllocatePassivesTask] Atlas Passive points available ({0}) — opening AtlasSkillsUi (Ctrl+U, attempt {1})...",
+                    poolSummary, _atlasOpenAttemptsInArea);
+                LokiPoe.ProcessHookManager.ClearAllKeyStates();
+                LokiPoe.Input.SimulateKeyEvent(Keys.U, true, false, false, modKey);
+
+                for (int w = 0; w < 5; w++)
+                {
+                    await Coroutine.Sleep(180);
+                    if (LokiPoe.InGameState.AtlasSkillsUi.IsOpened)
+                        break;
+                }
+
+                if (!LokiPoe.InGameState.AtlasSkillsUi.IsOpened && _atlasOpenAttemptsInArea >= 2)
+                {
+                    Log.Warn("[AutoAllocatePassivesTask] AtlasSkillsUi did not open after 2 Ctrl+U attempts; suppressing until next hub visit.");
+                    _exhaustedAtlasAllocAreaHash = curHash;
+                    _atlasOpenAttemptsInArea = 0;
+                    return false;
+                }
+                return true;
+            }
+
+            _atlasOpenAttemptsInArea = 0;
+            int playerLevel = LokiPoe.Me?.Level ?? 0;
+            string effectiveStrategy = ResolveEffectiveAtlasStrategy(
+                ForbiddenRitesSettings.Instance.AtlasStrategyProfile,
+                ForbiddenRitesSettings.Instance.PrioritizeDeliriumDecanterUnlock);
+
+            int allocated = 0;
+            bool anyConfirmed = false;
+            var suppressedPoolsThisPass = new HashSet<AtlasSubtreePool>();
+
+            while (allocated < 20)
+            {
+                if (!LokiPoe.InGameState.AtlasSkillsUi.IsOpened)
+                    break;
+
+                var livePools = GetAvailableAtlasPools()
+                    .Where(kv => !suppressedPoolsThisPass.Contains(kv.Key))
+                    .ToList();
+                if (livePools.Count == 0)
+                    break;
+
+                var dict = LokiPoe.InGameState.AtlasSkillsUi.Dictionary_AtlasPassive;
+                if (dict == null || dict.Count == 0)
+                {
+                    await Coroutine.Sleep(250);
+                    dict = LokiPoe.InGameState.AtlasSkillsUi.Dictionary_AtlasPassive;
+                    if (dict == null || dict.Count == 0)
+                        break;
+                }
+
+                Dictionary<long, DatPassiveSkillWrapper> livePasByAddr = null;
+                Dictionary<int, DatPassiveSkillWrapper> livePasById = null;
+                var nodeCoordsById = new Dictionary<int, (float X, float Y)>();
+                try
+                {
+                    var pasDict = DreamPoeBot.Loki.Controllers.GameController.Instance?.Game?.IngameState?.IngameUi?.AtlasSkillPanel?.PasDict;
+                    if (pasDict != null && pasDict.Count > 0)
+                    {
+                        livePasByAddr = new Dictionary<long, DatPassiveSkillWrapper>(pasDict.Count);
+                        livePasById = new Dictionary<int, DatPassiveSkillWrapper>(pasDict.Count);
+                        var getClientRectMi = typeof(Element).GetMethod("GetClientRect", Type.EmptyTypes);
+                        var rectType = getClientRectMi?.ReturnType;
+                        var pX = rectType?.GetProperty("X");
+                        var pY = rectType?.GetProperty("Y");
+                        var pW = rectType?.GetProperty("Width");
+                        var pH = rectType?.GetProperty("Height");
+                        foreach (var pkv in pasDict)
+                        {
+                            if (pkv.Key == null) continue;
+                            long elAddr = pkv.Value?.Address ?? 0L;
+                            if (elAddr != 0 && !livePasByAddr.ContainsKey(elAddr))
+                                livePasByAddr[elAddr] = pkv.Key;
+                            if (pkv.Key.PassiveSkillGraphId > 0 && !livePasById.ContainsKey(pkv.Key.PassiveSkillGraphId))
+                                livePasById[pkv.Key.PassiveSkillGraphId] = pkv.Key;
+                            if (pkv.Key.PassiveId > 0 && !livePasById.ContainsKey(pkv.Key.PassiveId))
+                                livePasById[pkv.Key.PassiveId] = pkv.Key;
+                            if (pkv.Key.Index >= 0 && !livePasById.ContainsKey(pkv.Key.Index))
+                                livePasById[pkv.Key.Index] = pkv.Key;
+
+                            if (pkv.Value != null && pkv.Key.PassiveSkillGraphId > 0 &&
+                                getClientRectMi != null && pX != null && pY != null && pW != null && pH != null)
+                            {
+                                object rectObj = getClientRectMi.Invoke(pkv.Value, null);
+                                if (rectObj != null)
+                                {
+                                    float rx = Convert.ToSingle(pX.GetValue(rectObj));
+                                    float ry = Convert.ToSingle(pY.GetValue(rectObj));
+                                    float rw = Convert.ToSingle(pW.GetValue(rectObj));
+                                    float rh = Convert.ToSingle(pH.GetValue(rectObj));
+                                    float cx = rx + (rw * 0.5f);
+                                    float cy = ry + (rh * 0.5f);
+                                    if (Math.Abs(cx) > 0.1f || Math.Abs(cy) > 0.1f)
+                                        nodeCoordsById[pkv.Key.PassiveSkillGraphId] = (cx, cy);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                var allCandidates = new List<AtlasPassiveCandidateInput>(dict.Count);
+                foreach (var kvp in dict)
+                {
+                    int nodeId = kvp.Key;
+                    bool isAllocated = false;
+                    bool canAlloc = false;
+                    try
+                    {
+                        isAllocated = LokiPoe.InGameState.AtlasSkillsUi.IsAllocated(nodeId);
+                        canAlloc = !isAllocated && LokiPoe.InGameState.AtlasSkillsUi.CanBeAllocate(nodeId);
+                    }
+                    catch { continue; }
+
+                    var wrapper = LookupAtlasPassiveWrapper(nodeId, kvp.Value, livePasByAddr, livePasById);
+                    string pName = wrapper?.Name ?? $"AtlasNode_{nodeId}";
+                    string pIdStr = wrapper?.Id ?? string.Empty;
+                    bool hasVariantsOrMastery = wrapper?.PassiveSkillMasteryGroup != null ||
+                                                (wrapper?.PassiveSkillVariants != null && wrapper.PassiveSkillVariants.Count > 0);
+                    var statLines = new List<string>();
+                    if (wrapper?.Stats != null)
+                    {
+                        foreach (var st in wrapper.Stats)
+                        {
+                            if (st.Key == null) continue;
+                            if (!string.IsNullOrEmpty(st.Key.Description)) statLines.Add(st.Key.Description);
+                            else if (!string.IsNullOrEmpty(st.Key.Name)) statLines.Add(st.Key.Name);
+                            else if (!string.IsNullOrEmpty(st.Key.Id)) statLines.Add(st.Key.Id);
+                        }
+                    }
+
+                    bool hasCoord = nodeCoordsById.TryGetValue(nodeId, out var xy);
+                    allCandidates.Add(new AtlasPassiveCandidateInput
+                    {
+                        NodeId = nodeId,
+                        DatId = pIdStr,
+                        Name = pName,
+                        StatTexts = statLines,
+                        IsAllocated = isAllocated,
+                        CanBeAllocate = canAlloc,
+                        HasVariantsOrMastery = hasVariantsOrMastery,
+                        HasCoord = hasCoord,
+                        X = hasCoord ? xy.X : 0f,
+                        Y = hasCoord ? xy.Y : 0f
+                    });
+                }
+
+                AtlasAllocationPick nextPick = null;
+                foreach (var poolKvp in livePools)
+                {
+                    nextPick = SelectNextAtlasPassiveCandidate(
+                        poolKvp.Key,
+                        allCandidates,
+                        effectiveStrategy,
+                        playerLevel,
+                        _failedAtlasNodeIds);
+                    if (nextPick != null)
+                        break;
+
+                    Log.InfoFormat("[AutoAllocatePassivesTask] No eligible planned/safe node found for {0} pool ({1} pts avail, strategy={2}); skipping {0} this visit.",
+                        poolKvp.Key, poolKvp.Value, effectiveStrategy);
+                    suppressedPoolsThisPass.Add(poolKvp.Key);
+                }
+
+                if (nextPick == null)
+                {
+                    _exhaustedAtlasAllocAreaHash = curHash;
+                    break;
+                }
+
+                Log.InfoFormat("[AutoAllocatePassivesTask] [{0}] Allocating Atlas Passive '{1}' (Id={2}, Variant={3}, Reason={4}, Strategy={5})...",
+                    nextPick.Pool, nextPick.Name, nextPick.NodeId, nextPick.VariantMasteryId, nextPick.Reason, effectiveStrategy);
+
+                var chErr = nextPick.VariantMasteryId > 0
+                    ? LokiPoe.InGameState.AtlasSkillsUi.ChoosePassiveMastery(nextPick.NodeId, nextPick.VariantMasteryId)
+                    : LokiPoe.InGameState.AtlasSkillsUi.ChoosePassive(nextPick.NodeId);
+                await Coroutine.Sleep(220);
+
+                // DreamPoeBot.dll 0.4.5.104 ChoosePassive() checks GenericAtlasPassivePointsAvailable and returns NoPassivesToUse
+                // even when a League subtree (Delirium/Breach/Ritual/Expedition/Abyss/Temple) has available points.
+                if (chErr == LokiPoe.InGameState.ChoosePassiveError.NoPassivesToUse &&
+                    nextPick.Pool != AtlasSubtreePool.Generic &&
+                    nextPick.VariantMasteryId <= 0 &&
+                    dict.TryGetValue(nextPick.NodeId, out long fallbackNodeAddr) &&
+                    TryChooseLeagueAtlasPassiveFallback(nextPick.NodeId, fallbackNodeAddr))
+                {
+                    Log.InfoFormat("[AutoAllocatePassivesTask] League-wheel fallback selected '{0}' (Id={1}, Pool={2}).",
+                        nextPick.Name, nextPick.NodeId, nextPick.Pool);
+                    chErr = LokiPoe.InGameState.ChoosePassiveError.None;
+                    await Coroutine.Sleep(220);
+                }
+
+                if (chErr == LokiPoe.InGameState.ChoosePassiveError.None)
+                {
+                    if (LokiPoe.InGameState.AtlasSkillsUi.IsApplyEnabled || LokiPoe.InGameState.AtlasSkillsUi.IsApplyVisible)
+                    {
+                        var confRes = LokiPoe.InGameState.AtlasSkillsUi.ConfirmOperation();
+                        Log.InfoFormat("[AutoAllocatePassivesTask] AtlasSkillsUi.ConfirmOperation() -> {0} for '{1}' (Id={2}).",
+                            confRes, nextPick.Name, nextPick.NodeId);
+                        await Coroutine.Sleep(260);
+                    }
+                    allocated++;
+                    anyConfirmed = true;
+                }
+                else
+                {
+                    Log.WarnFormat("[AutoAllocatePassivesTask] ChoosePassive({0}, variant={1}) returned {2}; blacklisting node for this session.",
+                        nextPick.NodeId, nextPick.VariantMasteryId, chErr);
+                    _failedAtlasNodeIds.Add(nextPick.NodeId);
+                }
+            }
+
+            if (!anyConfirmed && (LokiPoe.InGameState.AtlasSkillsUi.IsApplyEnabled || LokiPoe.InGameState.AtlasSkillsUi.IsApplyVisible))
+            {
+                var confRes = LokiPoe.InGameState.AtlasSkillsUi.ConfirmOperation();
+                Log.InfoFormat("[AutoAllocatePassivesTask] Final AtlasSkillsUi.ConfirmOperation() -> {0}.", confRes);
+                await Coroutine.Sleep(260);
+            }
+
+            if (LokiPoe.InGameState.AtlasSkillsUi.IsOpened)
+            {
+                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.AtlasSkillsUi.IsOpened, 250, 2, "AutoAllocatePassivesTask.AtlasPostAllocClose");
+            }
+            _atlasAllocSw.Restart();
+            return true;
+        }
+
+        private static string GetRespecStateFilePath()
+        {
+            string settingsFile = ForbiddenRitesSettings.Instance?.FilePath
+                ?? JsonSettings.GetSettingsFilePath("Default", "ForbiddenRitesBot.json");
+            string settingsDir = Path.GetDirectoryName(settingsFile) ?? AppDomain.CurrentDomain.BaseDirectory;
+            return Path.Combine(settingsDir, "ForbiddenRites_RespecState.json");
+        }
+
+        private static int GetPersistedRespecLevel(string charName)
+        {
+            if (string.IsNullOrEmpty(charName))
+                return -1;
+            if (string.Equals(_persistedRespecCharName, charName, StringComparison.OrdinalIgnoreCase) && _persistedRespecLevel >= 0)
+                return _persistedRespecLevel;
+
+            _persistedRespecCharName = charName;
+            _persistedRespecLevel = -1;
+            try
+            {
+                string path = GetRespecStateFilePath();
+                if (File.Exists(path))
+                {
+                    var map = JsonSerializer.Deserialize<Dictionary<string, int>>(File.ReadAllText(path));
+                    if (map != null && map.TryGetValue(charName, out int lvl))
+                        _persistedRespecLevel = lvl;
+                }
+            }
+            catch { }
+            return _persistedRespecLevel;
+        }
+
+        private static void SavePersistedRespecLevel(string charName, int level)
+        {
+            if (string.IsNullOrEmpty(charName) || level < 1)
+                return;
+            _persistedRespecCharName = charName;
+            _persistedRespecLevel = level;
+            try
+            {
+                string path = GetRespecStateFilePath();
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    Directory.CreateDirectory(dir);
+                var map = File.Exists(path)
+                    ? (JsonSerializer.Deserialize<Dictionary<string, int>>(File.ReadAllText(path)) ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase))
+                    : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                map[charName] = level;
+                File.WriteAllText(path, JsonSerializer.Serialize(map));
+            }
+            catch { }
+        }
+
+        public string Name => "AutoAllocatePassivesTask";
+        public string Description => "Allocates passive skill points along the active BuildProfile's ordered target notables and performs cost-effective Hooded One respecs in town.";
+        public string Author => "Antigravity";
+        public string Version => "2.1.0";
+
+        public void Start()
+        {
+            _runSw.Restart();
+            _respecCheckSw.Restart();
+            _loggedPathComplete = false;
+            _lastRespecAreaHash = 0;
+            _respecAttemptsInArea = 0;
+            _exhaustedAtlasAllocAreaHash = 0;
+            _atlasOpenAttemptsInArea = 0;
+            _failedAtlasNodeIds.Clear();
+            _loggedMinimizedAtlasSkip = false;
+            _atlasAllocSw.Reset();
+        }
+        public void Tick() { }
+        public void Stop() { }
+        public MessageResult Message(Message message) => MessageResult.Unprocessed;
+        public async Task<LogicResult> Logic(Logic logic) => LogicResult.Unprovided;
+
+        // Fallback ordered target notables for Witch ED/Contagion Lich when profile omits PassiveTargetNotables
+        private static readonly string[] DefaultWitchTargetNotables = new[]
+        {
+            "Raw Destruction",
+            "Raw Power",
+            "Practiced Signs",
+            "Pure Energy",
+            "Dampening Shield",
+            "Rapid Recharge",
+            "Spiral into Insanity",
+            "Spiral into Mania",
+            "Lingering Horror",
+            "Chronomancy",
+            "Lasting Incantations",
+            "Melding",
+            "Void",
+            "Event Horizon",
+            "Dark Entries",
+            "Wither Away",
+            "Spaghettification",
+            "Chaos Inoculation"
+        };
+
+        private sealed class PassiveTreeGraphJson
+        {
+            public Dictionary<string, List<ushort>> Edges { get; set; }
+            public Dictionary<string, ushort> WitchToBase { get; set; }
+            public Dictionary<string, ushort> BaseToWitch { get; set; }
+        }
+
+        private static readonly object TreeGraphLock = new object();
+        private static bool _treeGraphLoaded;
+        private static Dictionary<ushort, List<ushort>> _treeEdges;
+        private static Dictionary<ushort, ushort> _witchToBase;
+        private static Dictionary<ushort, ushort> _baseToWitch;
+
+        private static void EnsurePassiveTreeGraphLoaded()
+        {
+            if (_treeGraphLoaded)
+                return;
+            lock (TreeGraphLock)
+            {
+                if (_treeGraphLoaded)
+                    return;
+                _treeGraphLoaded = true;
+                try
+                {
+                    string asmDir = Path.GetDirectoryName(typeof(AutoAllocatePassivesTask).Assembly.Location) ?? string.Empty;
+                    string candidate = Path.Combine(asmDir, "PassiveTreeGraph.json");
+                    if (!File.Exists(candidate))
+                    {
+                        string fallback = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", "ForbiddenRitesBot", "PassiveTreeGraph.json");
+                        if (File.Exists(fallback))
+                            candidate = fallback;
+                    }
+                    if (!File.Exists(candidate))
+                        return;
+
+                    var parsed = Newtonsoft.Json.JsonConvert.DeserializeObject<PassiveTreeGraphJson>(File.ReadAllText(candidate));
+                    if (parsed?.Edges == null)
+                        return;
+
+                    _treeEdges = new Dictionary<ushort, List<ushort>>(parsed.Edges.Count);
+                    foreach (var kvp in parsed.Edges)
+                    {
+                        if (ushort.TryParse(kvp.Key, out ushort id) && kvp.Value != null)
+                            _treeEdges[id] = kvp.Value;
+                    }
+                    _witchToBase = new Dictionary<ushort, ushort>();
+                    if (parsed.WitchToBase != null)
+                    {
+                        foreach (var kvp in parsed.WitchToBase)
+                        {
+                            if (ushort.TryParse(kvp.Key, out ushort wid))
+                                _witchToBase[wid] = kvp.Value;
+                        }
+                    }
+                    _baseToWitch = new Dictionary<ushort, ushort>();
+                    if (parsed.BaseToWitch != null)
+                    {
+                        foreach (var kvp in parsed.BaseToWitch)
+                        {
+                            if (ushort.TryParse(kvp.Key, out ushort bid))
+                                _baseToWitch[bid] = kvp.Value;
+                        }
+                    }
+                    Log.InfoFormat("[AutoAllocatePassivesTask] Loaded PassiveTreeGraph.json ({0} nodes, {1} Witch overrides).",
+                        _treeEdges.Count, _baseToWitch.Count);
+                }
+                catch (Exception ex)
+                {
+                    Log.WarnFormat("[AutoAllocatePassivesTask] Failed to load PassiveTreeGraph.json: {0}", ex.Message);
+                }
+            }
+        }
+
+        private static IEnumerable<DreamPoeBot.Loki.RemoteMemoryObjects.ServerData.PassiveSkillGraphNode> GetLinkedPassiveNodes(
+            ushort nodeId,
+            System.Collections.Generic.Dictionary<ushort, DreamPoeBot.Loki.RemoteMemoryObjects.ServerData.PassiveSkillGraphNode> graph)
+        {
+            EnsurePassiveTreeGraphLoaded();
+            if (_treeEdges != null && _treeEdges.Count > 0)
+            {
+                bool isWitch = LokiPoe.Me != null && LokiPoe.Me.Class == CharacterClass.Witch;
+                ushort baseId = nodeId;
+                if (isWitch && _witchToBase != null && _witchToBase.TryGetValue(nodeId, out ushort mappedBase))
+                    baseId = mappedBase;
+
+                if (_treeEdges.TryGetValue(baseId, out var neighbors))
+                {
+                    var result = new List<DreamPoeBot.Loki.RemoteMemoryObjects.ServerData.PassiveSkillGraphNode>(neighbors.Count);
+                    foreach (ushort nBaseId in neighbors)
+                    {
+                        ushort resolvedId = nBaseId;
+                        if (isWitch && _baseToWitch != null && _baseToWitch.TryGetValue(nBaseId, out ushort witchId) && graph.ContainsKey(witchId))
+                            resolvedId = witchId;
+
+                        if (graph.TryGetValue(resolvedId, out var nNode) && nNode != null)
+                            result.Add(nNode);
+                    }
+                    return result;
+                }
+            }
+
+            if (graph.TryGetValue(nodeId, out var rawNode) && rawNode?.LinkedPassiveNode != null)
+                return rawNode.LinkedPassiveNode;
+
+            return Array.Empty<DreamPoeBot.Loki.RemoteMemoryObjects.ServerData.PassiveSkillGraphNode>();
+        }
+
+        private static LokiPoe.InGameState.SkillsUi.AttributeEnum ChooseDynamicAttribute()
+        {
+            var pc = LokiPoe.Me?.Components?.PlayerComponent;
+            if (pc == null)
+                return LokiPoe.InGameState.SkillsUi.AttributeEnum.Intelligence;
+
+            // Keep off-attributes high enough for support gems & hybrid bases before dumping into Int
+            const int minSupportStr = 35;
+            const int minSupportDex = 35;
+            if (pc.Intelligence >= 90)
+            {
+                if (pc.Strength < minSupportStr && pc.Strength <= pc.Dexterity)
+                    return LokiPoe.InGameState.SkillsUi.AttributeEnum.Strength;
+                if (pc.Dexterity < minSupportDex)
+                    return LokiPoe.InGameState.SkillsUi.AttributeEnum.Dexterity;
+            }
+
+            return LokiPoe.InGameState.SkillsUi.AttributeEnum.Intelligence;
+        }
+
+        private static ushort FindNextNodeTowardTargetNotables(
+            System.Collections.Generic.IReadOnlyList<string> targetNotables,
+            int minEsForCi,
+            out string matchedTargetName)
+        {
+            matchedTargetName = string.Empty;
+            var graph = LokiPoe.InstanceInfo.PassiveSkillGraph;
+            if (graph == null || graph.Count == 0)
+                return 0;
+
+            var allocatedNodes = new System.Collections.Generic.List<DreamPoeBot.Loki.RemoteMemoryObjects.ServerData.PassiveSkillGraphNode>();
+            var allocatedIds = new System.Collections.Generic.HashSet<ushort>();
+            foreach (var kvp in graph)
+            {
+                var node = kvp.Value;
+                if (node == null) continue;
+                ushort id = node.PassiveSkillGraphId;
+                if (LokiPoe.InGameState.SkillsUi.IsAllocated(id))
+                {
+                    allocatedNodes.Add(node);
+                    allocatedIds.Add(id);
+                }
+            }
+
+            if (allocatedNodes.Count == 0)
+                return 0;
+
+            bool allowCi = LokiPoe.Me != null && LokiPoe.Me.EnergyShieldMax >= minEsForCi;
+
+            foreach (var targetName in targetNotables)
+            {
+                if (string.IsNullOrWhiteSpace(targetName))
+                    continue;
+
+                bool isCiTarget = string.Equals(targetName, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase);
+                if (isCiTarget && !allowCi)
+                    continue;
+
+                var matchingTargets = graph.Values
+                    .Where(n => n != null &&
+                                !LokiPoe.InGameState.SkillsUi.IsAscendPassive(n.PassiveSkillGraphId) &&
+                                string.Equals(n.Name, targetName, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (matchingTargets.Count == 0)
+                    continue;
+
+                // If any instance of this notable is already allocated, move to the next milestone
+                if (matchingTargets.Any(t => allocatedIds.Contains(t.PassiveSkillGraphId)))
+                    continue;
+
+                var targetIdSet = new System.Collections.Generic.HashSet<ushort>(
+                    matchingTargets.Select(t => t.PassiveSkillGraphId));
+
+                // BFS from all currently allocated nodes to find shortest path to this notable
+                var queue = new System.Collections.Generic.Queue<DreamPoeBot.Loki.RemoteMemoryObjects.ServerData.PassiveSkillGraphNode>();
+                var parent = new System.Collections.Generic.Dictionary<ushort, ushort>();
+                var visited = new System.Collections.Generic.HashSet<ushort>(allocatedIds);
+
+                foreach (var startNode in allocatedNodes)
+                {
+                    foreach (var next in GetLinkedPassiveNodes(startNode.PassiveSkillGraphId, graph))
+                    {
+                        if (next == null) continue;
+                        ushort nextId = next.PassiveSkillGraphId;
+                        if (visited.Contains(nextId) || LokiPoe.InGameState.SkillsUi.IsAscendPassive(nextId))
+                            continue;
+                        if (!allowCi && string.Equals(next.Name, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        visited.Add(nextId);
+                        parent[nextId] = startNode.PassiveSkillGraphId;
+                        queue.Enqueue(next);
+                    }
+                }
+
+                ushort foundTargetId = 0;
+                while (queue.Count > 0)
+                {
+                    var cur = queue.Dequeue();
+                    ushort curId = cur.PassiveSkillGraphId;
+                    if (targetIdSet.Contains(curId))
+                    {
+                        foundTargetId = curId;
+                        break;
+                    }
+
+                    foreach (var next in GetLinkedPassiveNodes(curId, graph))
+                    {
+                        if (next == null) continue;
+                        ushort nextId = next.PassiveSkillGraphId;
+                        if (visited.Contains(nextId) || LokiPoe.InGameState.SkillsUi.IsAscendPassive(nextId))
+                            continue;
+                        if (!allowCi && string.Equals(next.Name, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        visited.Add(nextId);
+                        parent[nextId] = curId;
+                        queue.Enqueue(next);
+                    }
+                }
+
+                if (foundTargetId == 0)
+                    continue;
+
+                // Walk backwards from foundTargetId to the first unallocated step adjacent to allocatedIds
+                ushort step = foundTargetId;
+                while (parent.TryGetValue(step, out ushort prev) && !allocatedIds.Contains(prev))
+                {
+                    step = prev;
+                }
+
+                if (LokiPoe.InGameState.SkillsUi.CanBeAllocate(step))
+                {
+                    matchedTargetName = targetName;
+                    return step;
+                }
+            }
+
+            return 0;
+        }
+
+        private static System.Collections.Generic.HashSet<ushort> ComputeOffPathAllocatedNodes(
+            System.Collections.Generic.IReadOnlyList<string> targetNotables,
+            int minEsForCi)
+        {
+            var offPath = new System.Collections.Generic.HashSet<ushort>();
+            var graph = LokiPoe.InstanceInfo.PassiveSkillGraph;
+            if (graph == null || graph.Count == 0)
+                return offPath;
+
+            var allocatedIds = new System.Collections.Generic.HashSet<ushort>();
+            try
+            {
+                var rawAlloc = LokiPoe.InstanceInfo.PassiveSkillIds;
+                if (rawAlloc != null)
+                {
+                    foreach (var rawId in rawAlloc)
+                        allocatedIds.Add((ushort)rawId);
+                }
+            }
+            catch (Exception)
+            {
+                if (LokiPoe.InGameState.SkillsUi.IsOpened)
+                {
+                    foreach (ushort id in graph.Keys)
+                    {
+                        if (LokiPoe.InGameState.SkillsUi.IsAllocated(id))
+                            allocatedIds.Add(id);
+                    }
+                }
+            }
+
+            if (allocatedIds.Count == 0)
+                return offPath;
+
+            // Find Witch/Sorceress start node (54447) or fall back to any allocated root node
+            var desiredIds = new System.Collections.Generic.HashSet<ushort>();
+            if (graph.ContainsKey(54447))
+            {
+                desiredIds.Add(54447);
+            }
+            else
+            {
+                foreach (var n in graph.Values)
+                {
+                    if (n != null && string.Equals(n.Id, "witch", StringComparison.OrdinalIgnoreCase))
+                    {
+                        desiredIds.Add(n.PassiveSkillGraphId);
+                        break;
+                    }
+                }
+            }
+
+            if (desiredIds.Count == 0)
+                return offPath;
+
+            bool allowCi = LokiPoe.Me != null && LokiPoe.Me.EnergyShieldMax >= minEsForCi;
+            int totalPointBudget = allocatedIds.Count + Math.Max(0, LokiPoe.InstanceInfo.PassiveSkillPointsAvailable);
+
+            // Build the minimal on-path spine from root through targetNotables up to our total point budget
+            foreach (var targetName in targetNotables)
+            {
+                if (string.IsNullOrWhiteSpace(targetName))
+                    continue;
+                if (!allowCi && string.Equals(targetName, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var matchingTargets = graph.Values
+                    .Where(n => n != null &&
+                                (n.Id == null || !n.Id.Contains("ascendancy", StringComparison.OrdinalIgnoreCase)) &&
+                                string.Equals(n.Name, targetName, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (matchingTargets.Count == 0)
+                    continue;
+
+                if (matchingTargets.Any(t => desiredIds.Contains(t.PassiveSkillGraphId)))
+                    continue;
+
+                var targetIdSet = new System.Collections.Generic.HashSet<ushort>(
+                    matchingTargets.Select(t => t.PassiveSkillGraphId));
+
+                var queue = new System.Collections.Generic.Queue<DreamPoeBot.Loki.RemoteMemoryObjects.ServerData.PassiveSkillGraphNode>();
+                var parent = new System.Collections.Generic.Dictionary<ushort, ushort>();
+                var visited = new System.Collections.Generic.HashSet<ushort>(desiredIds);
+
+                foreach (ushort startId in desiredIds)
+                {
+                    foreach (var next in GetLinkedPassiveNodes(startId, graph))
+                    {
+                        if (next == null) continue;
+                        ushort nextId = next.PassiveSkillGraphId;
+                        if (visited.Contains(nextId)) continue;
+                        if (next.Id != null && next.Id.Contains("ascendancy", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!allowCi && string.Equals(next.Name, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase)) continue;
+
+                        visited.Add(nextId);
+                        parent[nextId] = startId;
+                        queue.Enqueue(next);
+                    }
+                }
+
+                ushort foundTargetId = 0;
+                while (queue.Count > 0)
+                {
+                    var cur = queue.Dequeue();
+                    ushort curId = cur.PassiveSkillGraphId;
+                    if (targetIdSet.Contains(curId))
+                    {
+                        foundTargetId = curId;
+                        break;
+                    }
+
+                    foreach (var next in GetLinkedPassiveNodes(curId, graph))
+                    {
+                        if (next == null) continue;
+                        ushort nextId = next.PassiveSkillGraphId;
+                        if (visited.Contains(nextId)) continue;
+                        if (next.Id != null && next.Id.Contains("ascendancy", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!allowCi && string.Equals(next.Name, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase)) continue;
+
+                        visited.Add(nextId);
+                        parent[nextId] = curId;
+                        queue.Enqueue(next);
+                    }
+                }
+
+                if (foundTargetId == 0)
+                    continue;
+
+                // Trace path and add to desiredIds
+                var pathNodes = new System.Collections.Generic.List<ushort>();
+                ushort step = foundTargetId;
+                while (!desiredIds.Contains(step))
+                {
+                    pathNodes.Add(step);
+                    if (!parent.TryGetValue(step, out ushort prev))
+                        break;
+                    step = prev;
+                }
+
+                foreach (ushort pId in pathNodes)
+                    desiredIds.Add(pId);
+
+                if (desiredIds.Count >= totalPointBudget + 4)
+                    break;
+            }
+
+            foreach (ushort allocId in allocatedIds)
+            {
+                if (!desiredIds.Contains(allocId))
+                    offPath.Add(allocId);
+            }
+
+            return offPath;
+        }
+
+        private async Task<bool> TryRespecOffPathNodesInTown(
+            System.Collections.Generic.IReadOnlyList<string> targetNotables,
+            int minEsForCi)
+        {
+            var wa = LokiPoe.LocalData.WorldArea;
+            if (wa == null || (!wa.IsTown && !wa.IsHideoutArea))
+                return false;
+
+            // Yield to TownVendorAndStashTask while town vendor chores are still pending (especially Doryani in Refuge)
+            if (ForbiddenRitesSettings.Instance.AutoStashAndVendorInTown && TownVendorAndStashTask.NeedsVendorVisit &&
+                !(LokiPoe.InGameState.SkillsUi.IsOpened && LokiPoe.InGameState.SkillsUi.IsRefundPassivesEnabled))
+            {
+                return false;
+            }
+
+            uint areaHash = LokiPoe.LocalData.AreaHash;
+            if (_lastRespecAreaHash != areaHash)
+            {
+                _lastRespecAreaHash = areaHash;
+                _respecAttemptsInArea = 0;
+            }
+
+            // If we are already inside Hooded One's Refund Passives UI, finish the refund pass
+            if (LokiPoe.InGameState.SkillsUi.IsOpened && LokiPoe.InGameState.SkillsUi.IsRefundPassivesEnabled)
+            {
+                var offPathActive = ComputeOffPathAllocatedNodes(targetNotables, minEsForCi);
+                int queued = 0;
+                bool progress = true;
+                while (progress && queued < 15)
+                {
+                    progress = false;
+                    foreach (ushort id in offPathActive.ToList())
+                    {
+                        if (LokiPoe.InGameState.SkillsUi.IsAscendPassive(id))
+                            continue;
+                        if (LokiPoe.InGameState.SkillsUi.IsAllocated(id) &&
+                            LokiPoe.InGameState.SkillsUi.CanBeRemoved(id))
+                        {
+                            var refErr = LokiPoe.InGameState.SkillsUi.RefundPassive(id);
+                            await Coroutine.Sleep(180);
+                            if (refErr == LokiPoe.InGameState.RefundPassiveError.None)
+                            {
+                                queued++;
+                                progress = true;
+                                break;
+                            }
+                            else
+                            {
+                                Log.WarnFormat("[AutoAllocatePassivesTask] RefundPassive({0}) returned {1}; stopping batch.", id, refErr);
+                                progress = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (queued > 0)
+                {
+                    var confErr = LokiPoe.InGameState.SkillsUi.ConfirmOperation();
+                    Log.InfoFormat("[AutoAllocatePassivesTask] Refunded {0} off-path node(s) via The Hooded One (ConfirmOperation={1}).", queued, confErr);
+                    await Coroutine.Sleep(400);
+                }
+                else
+                {
+                    int doneLevel = Math.Max(1, LokiPoe.Me.Level);
+                    _lastRespecLevel = doneLevel;
+                    _respecGlobalCooldownSw.Restart();
+                    SavePersistedRespecLevel(LokiPoe.Me.Name, doneLevel);
+                    Log.Info("[AutoAllocatePassivesTask] No nodes could be refunded; suppressing respec checks for 10m (or until level-up).");
+                }
+
+                // Close Refund mode so normal allocation can run cleanly
+                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.SkillsUi.IsOpened, 300, 1, "AutoAllocatePassivesTask.RefundClose");
+                _respecAttemptsInArea++;
+                _loggedPathComplete = false;
+                return true;
+            }
+
+            if (_respecAttemptsInArea >= 2)
+                return false;
+
+            int level = Math.Max(1, LokiPoe.Me.Level);
+            string charName = LokiPoe.Me?.Name ?? string.Empty;
+            int persistedLevel = GetPersistedRespecLevel(charName);
+            if (LokiPoe.InstanceInfo.PassiveSkillPointsAvailable <= 0 && persistedLevel >= level)
+            {
+                return false;
+            }
+
+            if (_respecGlobalCooldownSw.IsRunning &&
+                _respecGlobalCooldownSw.Elapsed.TotalMinutes < 10.0 &&
+                _lastRespecLevel == level)
+            {
+                return false;
+            }
+
+            var offPathIds = ComputeOffPathAllocatedNodes(targetNotables, minEsForCi);
+            if (offPathIds.Count < 3)
+            {
+                SavePersistedRespecLevel(charName, level);
+                return false;
+            }
+
+            // Cost-effective Gold reserve check (approx. 35g * level per node, min 200g/node)
+            uint estCostPerNode = (uint)Math.Max(200, level * 35);
+            uint goldReserve = (uint)(level >= 65 ? 30000 : (level >= 35 ? 3000 : 500));
+            if (LokiPoe.InstanceInfo.PlayerGolds < goldReserve + estCostPerNode)
+                return false;
+
+            // If NpcDialogUi is already open on The Hooded One, click Refund Passives
+            if (LokiPoe.InGameState.NpcDialogUi.IsOpened)
+            {
+                var refundEntry = LokiPoe.InGameState.NpcDialogUi.DialogEntries?
+                    .FirstOrDefault(e => e != null && !string.IsNullOrEmpty(e.Text) &&
+                                         e.Text.Contains("Refund", StringComparison.OrdinalIgnoreCase));
+                if (refundEntry != null)
+                {
+                    _respecCheckSw.Restart();
+                    _respecAttemptsInArea++;
+                    Log.InfoFormat("[AutoAllocatePassivesTask] Selecting '{0}' for cost-effective respec ({1} off-path nodes)...", refundEntry.Text, offPathIds.Count);
+                    LokiPoe.InGameState.NpcDialogUi.Converse(refundEntry.Text);
+                    for (int w = 0; w < 8; w++)
+                    {
+                        await Coroutine.Sleep(150);
+                        if (LokiPoe.InGameState.SkillsUi.IsOpened && LokiPoe.InGameState.SkillsUi.IsRefundPassivesEnabled)
+                            break;
+                    }
+                    return true;
+                }
+                return false;
+            }
+
+            // Throttle starting a new walk only if we recently failed/aborted
+            if (_respecCheckSw.ElapsedMilliseconds < 2500)
+                return false;
+
+            bool inEndgameHubForRespec = LokiPoe.CurrentWorldArea?.IsHideoutArea == true ||
+                string.Equals(LokiPoe.CurrentWorldArea?.Id, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase);
+            var hooded = LokiPoe.ObjectManager.GetObjectsByType<Npc>()
+                .FirstOrDefault(n => n != null && n.IsValid && n.IsTargetable &&
+                                     (n.Name.Contains("Hooded", StringComparison.OrdinalIgnoreCase) ||
+                                      n.Name.Contains("Sin", StringComparison.OrdinalIgnoreCase) ||
+                                      (inEndgameHubForRespec && n.Name.Contains("Doryani", StringComparison.OrdinalIgnoreCase))));
+            if (hooded == null)
+            {
+                string curAreaId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
+                if (curAreaId.Equals("G2_town", StringComparison.OrdinalIgnoreCase))
+                {
+                    var hoodedHintPos = new Vector2i(277, 264);
+                    if (LokiPoe.MyPosition.Distance(hoodedHintPos) > 20f)
+                    {
+                        Log.InfoFormat("[AutoAllocatePassivesTask] The Hooded One out of perception range; moving toward {0} (dist={1:F1})...",
+                            hoodedHintPos, LokiPoe.MyPosition.Distance(hoodedHintPos));
+                        PlayerMoverManager.Current?.MoveTowards(hoodedHintPos);
+                        await Coroutine.Sleep(50);
+                        return true;
+                    }
+                }
+                _respecCheckSw.Restart();
+                return false;
+            }
+
+            if (LokiPoe.MyPosition.Distance(hooded.Position) > 18f)
+            {
+                PlayerMoverManager.Current?.MoveTowards(hooded.Position);
+                await Coroutine.Sleep(50);
+                return true;
+            }
+
+            _respecCheckSw.Restart();
+            Log.InfoFormat("[AutoAllocatePassivesTask] Interacting with '{0}' to refund {1} off-path passive node(s)...", hooded.Name, offPathIds.Count);
+            await Coroutines.InteractWith(hooded, false);
+            await Coroutine.Sleep(500);
+            return true;
+        }
+
+        public async Task<bool> Run()
+        {
+            if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+                return false;
+
+            try
+            {
+                return await RunInternalAsync();
+            }
+            catch (Exception ex) when (!BotManager.IsRunning || !LokiPoe.IsInGame || !LokiPoe.ProcessHookManager.IsEnabled ||
+                                       (ex.Message != null && ex.Message.Contains("SoftMagic", StringComparison.OrdinalIgnoreCase)))
+            {
+                Log.DebugFormat("[ZoneExplorerTask] Suppressing shutdown/auth exception: {0}", ex.Message);
+                return false;
+            }
+        }
+
+        private async Task<bool> RunInternalAsync()
+        {
+            if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+                return false;
+
+            // Never run while Stash, Atlas, Shop, Disenchant, Reforging, Merchant, or Cursor Item UIs are active
+            if (LokiPoe.InGameState.RewardUi.IsOpened ||
+                LokiPoe.InGameState.StashUi.IsOpened ||
+                LokiPoe.InGameState.AtlasUi.IsOpened ||
+                LokiPoe.InGameState.NPCBuyWindowUi.IsOpened ||
+                LokiPoe.InGameState.DisenchantUi.IsOpened ||
+                LokiPoe.InGameState.MerchantUI.IsOpened ||
+                LokiPoe.InGameState.CurrencyExchangeUi.IsOpened ||
+                LokiPoe.InGameState.ReforgingBenchUi.IsOpened ||
+                LokiPoe.InGameState.InstillingUi.IsOpened ||
+                LokiPoe.InGameState.CursorItemOverlay.IsOpened ||
+                LokiPoe.InGameState.CursorItemOverlay.Item != null)
+            {
+                return false;
+            }
+
+            if (LokiPoe.InGameState.NpcDialogUi.IsOpened &&
+                (LokiPoe.InGameState.NpcDialogUi.DialogDepth != 1 ||
+                 (!(LokiPoe.InGameState.NpcDialogUi.Title ?? string.Empty).Contains("Renly", StringComparison.OrdinalIgnoreCase) &&
+                  !(LokiPoe.InGameState.NpcDialogUi.Title ?? string.Empty).Contains("Hooded", StringComparison.OrdinalIgnoreCase) &&
+                  !(LokiPoe.InGameState.NpcDialogUi.Title ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase))))
+                return false;
+
+            if (!ForbiddenRitesSettings.Instance.AutoAllocatePassives)
+                return false;
+
+            // Never open fullscreen SkillsUi / AtlasSkillsUi inside Endgame Maps / League Sub-Areas (defer passive allocation strictly to Town/Hideout)
+            if (LokiPoe.CurrentWorldArea?.IsMap == true || AtlasProgressionService.IsEndgameLeagueSubArea(LokiPoe.CurrentWorldArea))
+            {
+                if (LokiPoe.InGameState.SkillsUi.IsOpened || LokiPoe.InGameState.AtlasSkillsUi.IsOpened)
+                {
+                    await UiEscapeGuard.SafeCloseUiAsync(
+                        () => LokiPoe.InGameState.SkillsUi.IsOpened || LokiPoe.InGameState.AtlasSkillsUi.IsOpened,
+                        250, 2, "AutoAllocatePassivesTask.DeferInMap");
+                    return true;
+                }
+                return false;
+            }
+
+            // Auto-allocate Generic Atlas Passive points in G_Endgame_Town / Hideout via Ctrl+U (AtlasSkillsUi)
+            if (!LokiPoe.InGameState.NpcDialogUi.IsOpened && await TryAllocateAtlasPassivesInHubAsync())
+                return true;
+
+            if (LokiPoe.InGameState.AtlasSkillsUi.IsOpened)
+                return false;
+
+            // Never auto-respec or overwrite the player's custom Endgame passive tree (Level >= 70);
+            // Atlas passive allocation above still runs normally.
+            if (LokiPoe.Me.Level >= 70)
+                return false;
+
+            var profile = Poe2BuildProfileEngine.GetActiveProfile(ForbiddenRitesSettings.Instance);
+            var targetNotables = (profile?.PassiveTargetNotables != null && profile.PassiveTargetNotables.Count > 0)
+                ? (System.Collections.Generic.IReadOnlyList<string>)profile.PassiveTargetNotables
+                : DefaultWitchTargetNotables;
+
+            int minEsForCi = profile?.Stages?.Where(s => s.TargetMinEnergyShieldForCI > 0)
+                .Select(s => s.TargetMinEnergyShieldForCI)
+                .DefaultIfEmpty(5500)
+                .Min() ?? 5500;
+
+            // Cost-effective Hooded One respec in town (only refunds off-path leaf nodes, keeps on-path spine)
+            if (await TryRespecOffPathNodesInTown(targetNotables, minEsForCi))
+                return true;
+
+            // Never interfere while user or another task has Refund Passives mode open
+            if (LokiPoe.InGameState.SkillsUi.IsOpened && LokiPoe.InGameState.SkillsUi.IsRefundPassivesEnabled)
+                return false;
+
+            int availablePoints = LokiPoe.InstanceInfo.PassiveSkillPointsAvailable;
+            if (availablePoints <= 0)
+            {
+                if (LokiPoe.InGameState.SkillsUi.IsOpened)
+                {
+                    Log.Info("[AutoAllocatePassivesTask] No unassigned points. Closing SkillsUi via Escape.");
+                    await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.SkillsUi.IsOpened, 250, 1, "AutoAllocatePassivesTask.NoPointsClose");
+                    return true;
+                }
+                return false;
+            }
+
+            // Do not allocate in the middle of combat or if hostiles are nearby
+            bool monstersNearby = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                .Any(m => m != null && m.IsValid && m.IsAliveHostile && m.Distance <= 40f && !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m));
+            if (monstersNearby)
+                return false;
+
+            if (LokiPoe.InGameState.NpcDialogUi.IsOpened ||
+                LokiPoe.InGameState.RewardUi.IsOpened ||
+                LokiPoe.InGameState.CheckPointUi.IsOpened)
+            {
+                return false;
+            }
+
+            // 1. Ensure SkillsUi is open before querying IsAllocated/CanBeAllocate
+            if (!LokiPoe.InGameState.SkillsUi.IsOpened)
+            {
+                if (_loggedPathComplete)
+                    return false;
+                if (_runSw.ElapsedMilliseconds < 1200)
+                    return false;
+                _runSw.Restart();
+
+                Log.InfoFormat("[AutoAllocatePassivesTask] {0} unassigned passive point(s) available. Opening SkillsUi (P)...", availablePoints);
+                LokiPoe.ProcessHookManager.ClearAllKeyStates();
+                LokiPoe.Input.SimulateKeyEvent(Keys.P, true, false, false);
+                await Coroutine.Sleep(400);
+                return true;
+            }
+
+            // 2. Allocate all reachable nodes along active BuildProfile's ordered target notables in one pass
+            int allocatedThisPass = 0;
+            ushort lastTargetNode = 0;
+            while (LokiPoe.InstanceInfo.PassiveSkillPointsAvailable > 0 && allocatedThisPass < 25)
+            {
+                if (!LokiPoe.InGameState.SkillsUi.IsOpened || LokiPoe.InGameState.SkillsUi.IsRefundPassivesEnabled)
+                    break;
+
+                ushort targetNode = FindNextNodeTowardTargetNotables(targetNotables, minEsForCi, out string targetNotableName);
+                lastTargetNode = targetNode;
+
+                if (targetNode == 0)
+                {
+                    if (!_loggedPathComplete)
+                    {
+                        _loggedPathComplete = true;
+                        Log.Info("[AutoAllocatePassivesTask] All reachable build-guide notables are allocated (or gated, e.g. CI). Stopping auto-allocation without random fallback.");
+                    }
+                    break;
+                }
+
+                _loggedPathComplete = false;
+                var attrChoice = ChooseDynamicAttribute();
+                Log.InfoFormat("[AutoAllocatePassivesTask] Allocating node {0} toward '{1}' (attr={2})...", targetNode, targetNotableName, attrChoice);
+                var err = LokiPoe.InGameState.SkillsUi.ChoosePassive(targetNode, attrChoice);
+                await Coroutine.Sleep(180);
+
+                if (err == LokiPoe.InGameState.ChoosePassiveError.None)
+                {
+                    var confirmErr = LokiPoe.InGameState.SkillsUi.ConfirmOperation();
+                    Log.InfoFormat("[AutoAllocatePassivesTask] ConfirmOperation result: {0} for node {1}.", confirmErr, targetNode);
+                    await Coroutine.Sleep(220);
+                    allocatedThisPass++;
+                }
+                else
+                {
+                    Log.WarnFormat("[AutoAllocatePassivesTask] ChoosePassive returned: {0} for node {1}.", err, targetNode);
+                    break;
+                }
+            }
+
+            if (LokiPoe.InGameState.SkillsUi.IsOpened)
+            {
+                Log.Info("[AutoAllocatePassivesTask] Closing SkillsUi via Escape.");
+                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.SkillsUi.IsOpened, 250, 1, "AutoAllocatePassivesTask.PostAllocClose");
+            }
+
+            _runSw.Restart();
+            return true;
+        }
+    }
+
+    // =========================================================================
+    // TASK: EngraveUncutGemTask â€” Auto-Engrave Uncut Skill Gems & Socket into G
+    // =========================================================================
+}

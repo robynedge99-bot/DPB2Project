@@ -1,0 +1,43 @@
+name: Bug Report
+description: Report a bug in ForbiddenRitesSuite, Dpb2Supervisor, or ForbiddenRitesMarketApp
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue!
+        **Privacy reminder:** Never paste your `POESESSID`, DPB2 auth keys, character/account names, or personal Windows paths.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - ForbiddenRitesBot
+        - ForbiddenRitesRoutine
+        - ForbiddenRitesMover
+        - Dpb2Supervisor
+        - ForbiddenRitesMarketApp
+        - BuildProfiles / Skills / Docs
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: DPB2 & PoE2 Version
+      placeholder: "e.g., DPB2 0.4.5.106, PoE2 0.4.x"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug, zone/area, and BuildProfile used.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Log Snippet (optional)
+      description: Paste only relevant error lines (strip any account/character/path info).
+      render: text

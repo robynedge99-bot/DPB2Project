@@ -1,0 +1,28 @@
+# DPB2Project — LLM & AI Agent Index
+
+> Machine-readable map of DPB2Project for AI coding assistants (Antigravity, Claude, Cursor, Copilot, ChatGPT, Gemini).
+
+## Core Entrypoints
+- [README.md](README.md): Project overview, architecture, configuration checklist, and quick-start build/deploy commands.
+- [AI_ONBOARDING.md](AI_ONBOARDING.md): Copy-pasteable prompts and instructions for AI assistants to configure, customize, and extend this repo on a new user's machine.
+- [AGENTS.md](AGENTS.md): Mandatory Path of Exile 2 & DreamPoeBot2 C# engineering rules, coroutine safety, input hook guards, and item/equip invariants.
+
+## C# Projects
+- [ForbiddenRitesSuite/Directory.Build.props](ForbiddenRitesSuite/Directory.Build.props): MSBuild configuration (`net10.0-windows`, `x64`, `$(DpbDirectory)` property, auto-deploy target to `DPB2_Live\Plugins\`).
+- [ForbiddenRitesSuite/ForbiddenRitesBot/ForbiddenRitesBot.cs](ForbiddenRitesSuite/ForbiddenRitesBot/ForbiddenRitesBot.cs): Master `IBot` orchestrator and `ITask` pipeline.
+- [ForbiddenRitesSuite/ForbiddenRitesBot/WorkspacePathResolver.cs](ForbiddenRitesSuite/ForbiddenRitesBot/WorkspacePathResolver.cs): Portable workspace/data path resolver (`DPB2_WORKSPACE` env var or parent directory walk).
+- [ForbiddenRitesSuite/ForbiddenRitesRoutine/ForbiddenRitesRoutine.cs](ForbiddenRitesSuite/ForbiddenRitesRoutine/ForbiddenRitesRoutine.cs): Combat `IRoutine` with PoE2 daemon filtering, ThreatSense evasion, and skill rotation.
+- [ForbiddenRitesSuite/ForbiddenRitesMover/ForbiddenRitesMover.cs](ForbiddenRitesSuite/ForbiddenRitesMover/ForbiddenRitesMover.cs): `IPlayerMover` navigation, dodge roll, and stuck recovery.
+- [Dpb2Supervisor/Dpb2Supervisor.App/appsettings.example.json](Dpb2Supervisor/Dpb2Supervisor.App/appsettings.example.json): Supervisor configuration template (PoE2 path, DPB2 path, stall thresholds, HTTP API port 5150).
+- [ForbiddenRitesMarketApp/ForbiddenRitesMarketApp.csproj](ForbiddenRitesMarketApp/ForbiddenRitesMarketApp.csproj): Trade2 Instant Buyout scanner, flip scanner, and PoB Redux MCP bridge WPF app.
+- [dpb2-academy-starter/README.md](dpb2-academy-starter/README.md): 8 minimal starter C# extensions for learning DPB2 development.
+
+## Build Profiles & Scripts
+- [BuildProfiles/](BuildProfiles/): Stage-aware JSON build profiles (`Sorceress_Spark_CoC_Stormweaver.json`, `Witch_ED_Contagion_Lich.json`, `Witch_Minion_Varashta.json`).
+- [scripts/Watch-Dpb2Session.ps1](scripts/Watch-Dpb2Session.ps1): Zero-token live session watcher (polls McpEval port 5100 + tails DPB2 logs).
+- [scripts/Launch-DPB2.ps1](scripts/Launch-DPB2.ps1): Launches DreamPoeBot.exe with `--autostart` against a running PathOfExile.exe.
+
+## AI Skills, Rules & Knowledgebase
+- [.agents/skills/](.agents/skills/): 15 modular skills covering DPB2 extension dev, SDK navigation, crafting, Trade2 flipping, PoB Redux, Trial of the Sekhemas, and patch diffing.
+- [.agents/rules/](.agents/rules/): Conditional safety guardrails for campaign questing, stash/market, skill gemcutting, and live sessions.
+- [knowledgebase/README.md](knowledgebase/README.md): Deep-dive PoE2 & DPB2 SDK reference guides, UI inventories, and memory offset documentation.

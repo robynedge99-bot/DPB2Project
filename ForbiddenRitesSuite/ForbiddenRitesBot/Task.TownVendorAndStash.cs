@@ -1,0 +1,4238 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using DreamPoeBot.BotFramework;
+using DreamPoeBot.Common;
+using DreamPoeBot.Loki.Bot;
+using DreamPoeBot.Loki.Bot.Pathfinding;
+using DreamPoeBot.Loki.Common;
+using DreamPoeBot.Loki.Coroutine;
+using DreamPoeBot.Loki.Game;
+using DreamPoeBot.Loki.Game.GameData;
+using DreamPoeBot.Loki.Game.Objects;
+using DreamPoeBot.Loki.RemoteMemoryObjects;
+using log4net;
+using CheckBox = System.Windows.Controls.CheckBox;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using Label = System.Windows.Controls.Label;
+using Message = DreamPoeBot.Loki.Bot.Message;
+using Orientation = System.Windows.Controls.Orientation;
+using TextBox = System.Windows.Controls.TextBox;
+using UserControl = System.Windows.Controls.UserControl;
+using Keys = System.Windows.Forms.Keys;
+using ConverseResult = DreamPoeBot.Loki.Game.LokiPoe.InGameState.ConverseResult;
+using Element = DreamPoeBot.Loki.Element;
+using ForbiddenRitesSuite.Routine;
+using ForbiddenRitesBot;
+
+namespace ForbiddenRitesSuite.Bot
+{
+    public sealed class TownVendorAndStashTask : ITask
+    {
+        private static readonly ILog Log = Logger.GetLoggerInstanceForType();
+        private int _vendorDialogOpenAttempts;
+        private static readonly Regex TownVendorExclusionRegex = new Regex(
+            @"\b(Bench|Salvage|Salvaging|Stash|Waypoint|Reforging|Disenchant|Disenchanting|Well|Altar|Portal|Journal|Map|Makoru|Kanu|Hooded)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        private static readonly Regex TownVendorNameRegex = new Regex(
+            @"\b(Renly|Una|Finn|Shambrin|Zarka|Risu|Oswald|Servi|Alva|Rog|Tujen|Dannig|Ange|Hilda|Delwyn|Doryani|Trader|Faustus|Vendor|Blacksmith|Jeweller|Armourer|Weaponsmith|Shop)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        internal static bool IsTownVendorNpcName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            if (TownVendorExclusionRegex.IsMatch(name))
+                return false;
+            return TownVendorNameRegex.IsMatch(name);
+        }
+        private readonly Stopwatch _runSw = Stopwatch.StartNew();
+        private readonly Stopwatch _portalSw = Stopwatch.StartNew();
+        private static uint _suppressedFieldPortalAreaHash;
+        private static uint _preSubAreaDumpRequestedHash;
+        private static uint _preSubAreaDumpCompletedHash;
+        public const int PreSubAreaDumpMinUsedCells = 30;
+        public const int PreSubAreaDumpMinDumpableCells = 12;
+        public static bool IsTownChoresDoneThisVisit { get; private set; }
+        private bool _identifiedAtHoodedOneThisVisit;
+        private bool _stashedThisVisit;
+        private bool _pulledUncutGemsThisVisit;
+        private bool _replenishedEndgameSuppliesThisVisit;
+        private bool _auditedSimulacrumThisVisit;
+        private bool _reforgedEndgameThisVisit;
+        private bool _didReforgeAnyThisVisit;
+        private bool _postReforgeStashCleanupDoneThisVisit;
+        private bool _boughtDoryaniWaystonesThisVisit;
+        private bool _needEmergencyDoryaniWaystones;
+        private int _reforgeBenchOpenAttempts;
+        private static bool _protectReforgeIngredientsInStash;
+        private int _uncutGemPullCountThisVisit;
+        private bool _didStartupSkillSyncPortal;
+        private bool _vendoredThisVisit;
+        private int _fastMoveItemCounter;
+        private int _nextScanPauseAt = Random.Shared.Next(5, 9);
+
+        private async Task HumanFastMoveDelayAsync()
+        {
+            await Humanizer.SleepRangeAsync(70, 170);
+            _fastMoveItemCounter++;
+            if (_fastMoveItemCounter >= _nextScanPauseAt)
+            {
+                _fastMoveItemCounter = 0;
+                _nextScanPauseAt = Random.Shared.Next(5, 9);
+                await Humanizer.SleepRangeAsync(250, 450);
+            }
+        }
+        private static bool _lastVendorWasUna;
+        private static bool _needsVendorVisit;
+        public static bool NeedsVendorVisit => _needsVendorVisit;
+        private bool _switchedToDumpTabThisVisit;
+        private bool _cleanedDumpThisVisit;
+        private int _cleanupPassesThisVisit;
+        private bool _ranZeroRngCraftThisVisit;
+        private bool _stashedDeliriumItemThisVisit;
+        private static bool _normalQuadTabsCheckedForTabletsSinceDeposit;
+        private static readonly Stopwatch _fallbackSupplyScanCooldownSw = new Stopwatch();
+        private static readonly Stopwatch _simulacrumAuditCooldownSw = new Stopwatch();
+        private static readonly Stopwatch _dumpCleanupCooldownSw = new Stopwatch();
+        public static bool SkipNextReturnPortal { get; set; }
+        private bool _loggedSkipReturnPortal;
+
+        private static bool _pendingEndgameSustainRequest;
+        private static string _pendingEndgameSustainReason;
+        private static uint _sustainPassAreaHash;
+        private static int _sustainPassesInArea;
+        public const int MaxExtraSustainPassesPerArea = 2;
+
+        public static bool HasExhaustedSustainPassesForCurrentArea()
+        {
+            uint h = 0;
+            try { if (LokiPoe.IsInGame) h = LokiPoe.LocalData.AreaHash; } catch { }
+            return h != 0 && _sustainPassAreaHash == h && _sustainPassesInArea >= MaxExtraSustainPassesPerArea && !_pendingEndgameSustainRequest;
+        }
+
+        public static void ResetEndgameSustainPasses()
+        {
+            _pendingEndgameSustainRequest = false;
+            _pendingEndgameSustainReason = null;
+            _sustainPassAreaHash = 0;
+            _sustainPassesInArea = 0;
+            _normalQuadTabsCheckedForTabletsSinceDeposit = false;
+        }
+
+        public static bool RequestEndgameSustainPass(string reason, uint areaHashOverride = 0)
+        {
+            uint curHash = areaHashOverride;
+            if (curHash == 0)
+            {
+                try { if (LokiPoe.IsInGame) curHash = LokiPoe.LocalData.AreaHash; } catch { }
+            }
+
+            if (curHash != 0 && _sustainPassAreaHash != curHash)
+            {
+                _sustainPassAreaHash = curHash;
+                _sustainPassesInArea = 0;
+                _pendingEndgameSustainRequest = false;
+            }
+
+            if (_pendingEndgameSustainRequest)
+                return true;
+
+            if (_sustainPassesInArea >= MaxExtraSustainPassesPerArea)
+            {
+                Log.DebugFormat("[TownVendorAndStashTask] Suppressing RequestEndgameSustainPass('{0}') — already ran {1}/{2} sustain passes in AreaHash={3}.",
+                    reason ?? "Unknown", _sustainPassesInArea, MaxExtraSustainPassesPerArea, curHash);
+                return false;
+            }
+
+            _sustainPassesInArea++;
+            _pendingEndgameSustainRequest = true;
+            _pendingEndgameSustainReason = reason ?? "EndgameSustain";
+            IsTownChoresDoneThisVisit = false;
+            Log.InfoFormat("[TownVendorAndStashTask] Queued Endgame sustain pass #{0}/{1} (reason='{2}', AreaHash={3}).",
+                _sustainPassesInArea, MaxExtraSustainPassesPerArea, _pendingEndgameSustainReason, curHash);
+            return true;
+        }
+
+        public static bool ShouldDumpBackpackBeforeSubArea(
+            uint areaHash,
+            out int usedCells,
+            out int dumpableCells,
+            out int dumpableCount)
+        {
+            usedCells = 0;
+            dumpableCells = 0;
+            dumpableCount = 0;
+
+            if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead)
+                return false;
+
+            if (areaHash == 0 ||
+                _preSubAreaDumpCompletedHash == areaHash ||
+                _suppressedFieldPortalAreaHash == areaHash)
+            {
+                return false;
+            }
+
+            var area = LokiPoe.CurrentWorldArea;
+            if (area?.IsMap != true || AtlasProgressionService.IsEndgameLeagueSubArea(area))
+                return false;
+
+            if (!LokiPoe.InGameState.CanOpenTownPortal || LokiPoe.Me.HealthPercent < 85f)
+                return false;
+
+            bool ritualActive = false;
+            try { ritualActive = LokiPoe.InstanceInfo.Ritual.IsRitualActive; } catch { }
+            bool inTimedEncounter =
+                AtlasProgressionService.IsTimedDeliriumMirrorSprintActive() ||
+                LootAndInteractTask.HasActiveBreachEncounter(areaHash, LokiPoe.MyPosition, out _) ||
+                ExpeditionRuneshapeTask.HasActiveRuneshapeEncounter(areaHash, LokiPoe.MyPosition) ||
+                ritualActive;
+            if (inTimedEncounter)
+                return false;
+
+            bool hasNearbyHostiles = LokiPoe.ObjectManager.Objects.Any(o =>
+                o is Monster m &&
+                m.IsValid &&
+                !m.IsDead &&
+                m.IsHostile &&
+                m.IsTargetable &&
+                m.Distance < 70f &&
+                !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m));
+            if (hasNearbyHostiles)
+                return false;
+
+            var fieldItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                          ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+            if (fieldItems == null)
+                return false;
+
+            usedCells = fieldItems
+                .Where(i => i != null && i.IsValid)
+                .Sum(i => Math.Max(1, i.Size.X) * Math.Max(1, i.Size.Y));
+
+            var dumpable = fieldItems
+                .Where(i => i != null && i.IsValid && (ShouldVendorItem(i) || ShouldStashItem(i)))
+                .ToList();
+
+            dumpableCount = dumpable.Count;
+            dumpableCells = dumpable.Sum(i => Math.Max(1, i.Size.X) * Math.Max(1, i.Size.Y));
+
+            return usedCells >= PreSubAreaDumpMinUsedCells &&
+                   dumpableCells >= PreSubAreaDumpMinDumpableCells &&
+                   dumpableCount >= 1;
+        }
+
+        public static void RequestPreSubAreaTownDump(uint areaHash, int usedCells, int dumpableCells, int dumpableCount)
+        {
+            if (areaHash == 0 || _preSubAreaDumpCompletedHash == areaHash)
+                return;
+
+            _preSubAreaDumpRequestedHash = areaHash;
+            Log.InfoFormat(
+                "[TownVendorAndStashTask] Backpack nearly full before Abyssal Depths ({0}/60 cells used, {1} dumpable cells across {2} items) — requesting Town Portal beside entrance to empty first!",
+                usedCells, dumpableCells, dumpableCount);
+        }
+        private readonly HashSet<int> _failedStashItemIds = new HashSet<int>();
+        private readonly HashSet<int> _failedVendorItemIds = new HashSet<int>();
+        private readonly HashSet<int> _failedVendorNpcIds = new HashSet<int>();
+        private int _lastInteractedVendorNpcId;
+        private int _pendingVendorDialogNpcId;
+        private int _stashOpenFailAttempts;
+        private readonly Stopwatch _vendorHubWalkSw = new Stopwatch();
+        private int _fallbackStashTabIdx;
+        private readonly HashSet<int> _triedFallbackStashTabIndices = new HashSet<int>();
+        private static bool _auditedStashAffinities;
+        private uint _lastAreaHash;
+
+        public enum TownInteractionContext
+        {
+            GeneralChores,
+            HoodedIdentify,
+            TownVendor,
+            Stash,
+            ReforgingBench,
+            ReturnPortal
+        }
+
+        public readonly struct BlockingTownUiState
+        {
+            public bool SkillGemPanelOpen { get; init; }
+            public bool WorldOpen { get; init; }
+            public bool InstanceManagerOpen { get; init; }
+            public bool CheckPointOpen { get; init; }
+            public bool AtlasOpen { get; init; }
+            public bool AtlasMapDeviceOpen { get; init; }
+            public bool AtlasSkillsOpen { get; init; }
+            public bool SkillGemcuttingOpen { get; init; }
+            public bool SupportGemcuttingOpen { get; init; }
+            public bool SpiritGemcuttingOpen { get; init; }
+            public bool SkillsOpen { get; init; }
+            public bool NpcDialogOpen { get; init; }
+            public bool RewardOpen { get; init; }
+            public bool StashOpen { get; init; }
+            public bool GuildStashOpen { get; init; }
+            public bool InventoryOpen { get; init; }
+            public bool NpcBuyWindowOpen { get; init; }
+            public bool DisenchantOpen { get; init; }
+            public bool ReforgingBenchOpen { get; init; }
+            public bool MerchantOpen { get; init; }
+            public bool CurrencyExchangeOpen { get; init; }
+            public bool OtherBlockingOpen { get; init; }
+            public string OtherBlockingLabel { get; init; }
+        }
+
+        private static bool SafeIsUiOpen(Func<bool> reader)
+        {
+            try { return reader != null && reader(); }
+            catch { return false; }
+        }
+
+        public static BlockingTownUiState CaptureBlockingTownUiState()
+        {
+            if (!LokiPoe.IsInGame)
+                return default;
+
+            var otherNames = new List<string>();
+            void CheckOther(string label, Func<bool> reader)
+            {
+                if (SafeIsUiOpen(reader))
+                    otherNames.Add(label);
+            }
+
+            CheckOther("InstillingUi", () => LokiPoe.InGameState.InstillingUi.IsOpened);
+            CheckOther("RelicAltarUi", () => LokiPoe.InGameState.RelicAltarUi.IsOpened);
+            CheckOther("RelicLockerUi", () => LokiPoe.InGameState.RelicLockerUi.IsOpened);
+            CheckOther("RuneshapeConbinationsUi", () => LokiPoe.InGameState.RuneshapeConbinationsUi.IsOpened);
+            CheckOther("TempleOfferingUi", () => LokiPoe.InGameState.TempleOfferingUi.IsOpened);
+            CheckOther("TheGenesisTreeUi", () => LokiPoe.InGameState.TheGenesisTreeUi.IsOpened);
+            CheckOther("VaalTempleConsoleUi", () => LokiPoe.InGameState.VaalTempleConsoleUi.IsOpened);
+            CheckOther("TrialOfSeckhemasMapUi", () => LokiPoe.InGameState.TrialOfSeckhemasMapUi.IsOpened);
+            CheckOther("AscendancyUi", () => LokiPoe.InGameState.AscendancyUi.IsOpened);
+            CheckOther("TradeUi", () => LokiPoe.InGameState.TradeUi.IsOpened);
+            CheckOther("PremiumStashSettingsUi", () => LokiPoe.InGameState.PremiumStashSettingsUi.IsOpened);
+            CheckOther("SplitStackUi", () => LokiPoe.InGameState.SplitStackUi.IsOpened);
+            // Note: Do NOT check ShopUi.IsOpened here — in PoE2 it reports true when NPCBuyWindowUi opens, causing CloseBlockingTownUisAsync to close the vendor shop.
+            // Note: Do NOT check HideoutEditorUi.IsOpened here — in Hideouts / The Ziggurat Refuge it reports true even when no modal is open, causing Escape -> Pause Menu loops.
+            CheckOther("HideoutSelectionUi", () => LokiPoe.InGameState.HideoutSelectionUi.IsOpened);
+            CheckOther("HideoutUnlockedUi", () => LokiPoe.InGameState.HideoutUnlockedUi.IsOpened);
+            CheckOther("DisplayNoteUi", () => LokiPoe.InGameState.DisplayNoteUi.IsOpened);
+            CheckOther("TutorialUi", () => LokiPoe.InGameState.TutorialUi.IsOpened);
+            CheckOther("SkillSelector", () => LokiPoe.InGameState.SkillBarHud.IsSkillSelectorOpen);
+
+            return new BlockingTownUiState
+            {
+                SkillGemPanelOpen = SafeIsUiOpen(() => LokiPoe.InGameState.SkillGemPanelUi.IsOpened),
+                WorldOpen = SafeIsUiOpen(() => LokiPoe.InGameState.WorldUi.IsOpened),
+                InstanceManagerOpen = SafeIsUiOpen(() => LokiPoe.InGameState.InstanceManagerUi.IsOpened),
+                CheckPointOpen = SafeIsUiOpen(() => LokiPoe.InGameState.CheckPointUi.IsOpened),
+                AtlasOpen = SafeIsUiOpen(() => LokiPoe.InGameState.AtlasUi.IsOpened),
+                AtlasMapDeviceOpen = SafeIsUiOpen(() => LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsOpened),
+                AtlasSkillsOpen = SafeIsUiOpen(() => LokiPoe.InGameState.AtlasSkillsUi.IsOpened),
+                SkillGemcuttingOpen = SafeIsUiOpen(() => LokiPoe.InGameState.Gemcutting.SkillGemcuttingUi.IsOpened),
+                SupportGemcuttingOpen = SafeIsUiOpen(() => LokiPoe.InGameState.Gemcutting.SupportGemcuttingUi.IsOpened),
+                SpiritGemcuttingOpen = SafeIsUiOpen(() => LokiPoe.InGameState.Gemcutting.SpiritGemcuttingUi.IsOpened),
+                SkillsOpen = SafeIsUiOpen(() => LokiPoe.InGameState.SkillsUi.IsOpened),
+                NpcDialogOpen = SafeIsUiOpen(() => LokiPoe.InGameState.NpcDialogUi.IsOpened),
+                RewardOpen = SafeIsUiOpen(() => LokiPoe.InGameState.RewardUi.IsOpened),
+                StashOpen = SafeIsUiOpen(() => LokiPoe.InGameState.StashUi.IsOpened),
+                GuildStashOpen = SafeIsUiOpen(() => LokiPoe.InGameState.GuildStashUi.IsOpened),
+                InventoryOpen = SafeIsUiOpen(() => LokiPoe.InGameState.InventoryUi.IsOpened),
+                NpcBuyWindowOpen = SafeIsUiOpen(() => LokiPoe.InGameState.NPCBuyWindowUi.IsOpened),
+                DisenchantOpen = SafeIsUiOpen(() => LokiPoe.InGameState.DisenchantUi.IsOpened),
+                ReforgingBenchOpen = SafeIsUiOpen(() => LokiPoe.InGameState.ReforgingBenchUi.IsOpened),
+                MerchantOpen = SafeIsUiOpen(() => LokiPoe.InGameState.MerchantUI.IsOpened),
+                CurrencyExchangeOpen = SafeIsUiOpen(() => LokiPoe.InGameState.CurrencyExchangeUi.IsOpened),
+                OtherBlockingOpen = otherNames.Count > 0,
+                OtherBlockingLabel = otherNames.Count > 0 ? string.Join(", ", otherNames) : string.Empty
+            };
+        }
+
+        public static List<string> GetBlockingUiNamesForContext(
+            BlockingTownUiState ui,
+            TownInteractionContext context,
+            bool allowWorldUiYield = false,
+            bool allowVendorOrHoodedNpcDialog = false,
+            bool allowMarketUis = false,
+            bool allowStashInGeneral = true,
+            bool allowVendorInGeneral = true,
+            bool allowReforgeInGeneral = true)
+        {
+            var blocking = new List<string>();
+
+            if (ui.SkillGemPanelOpen) blocking.Add("SkillGemPanelUi");
+            if (ui.InstanceManagerOpen) blocking.Add("InstanceManagerUi");
+            if (ui.CheckPointOpen) blocking.Add("CheckPointUi");
+            if (ui.SkillGemcuttingOpen) blocking.Add("SkillGemcuttingUi");
+            if (ui.SupportGemcuttingOpen) blocking.Add("SupportGemcuttingUi");
+            if (ui.SpiritGemcuttingOpen) blocking.Add("SpiritGemcuttingUi");
+            if (ui.SkillsOpen) blocking.Add("SkillsUi");
+            if (ui.GuildStashOpen) blocking.Add("GuildStashUi");
+
+            if (ui.WorldOpen && !(context == TownInteractionContext.GeneralChores && allowWorldUiYield && !ui.InstanceManagerOpen && !ui.SkillGemPanelOpen))
+                blocking.Add("WorldUi");
+
+            if (context == TownInteractionContext.GeneralChores)
+            {
+                if (ui.AtlasMapDeviceOpen && !ui.AtlasOpen)
+                    blocking.Add("AtlasMapDeviceUi");
+            }
+            else
+            {
+                if (ui.AtlasOpen) blocking.Add("AtlasUi");
+                if (ui.AtlasMapDeviceOpen) blocking.Add("AtlasMapDeviceUi");
+                if (ui.AtlasSkillsOpen) blocking.Add("AtlasSkillsUi");
+                if (ui.RewardOpen) blocking.Add("RewardUi");
+            }
+
+            if (ui.NpcDialogOpen)
+            {
+                bool npcAllowed = (context == TownInteractionContext.GeneralChores ||
+                                   context == TownInteractionContext.HoodedIdentify ||
+                                   context == TownInteractionContext.TownVendor) &&
+                                  allowVendorOrHoodedNpcDialog;
+                if (!npcAllowed)
+                    blocking.Add("NpcDialogUi");
+            }
+
+            bool stashAllowed = context == TownInteractionContext.Stash ||
+                                (context == TownInteractionContext.GeneralChores && allowStashInGeneral);
+            if (ui.StashOpen && !stashAllowed)
+                blocking.Add("StashUi");
+
+            bool vendorAllowed = context == TownInteractionContext.TownVendor ||
+                                 (context == TownInteractionContext.GeneralChores && allowVendorInGeneral);
+            if (!vendorAllowed)
+            {
+                if (ui.NpcBuyWindowOpen) blocking.Add("NPCBuyWindowUi");
+                if (ui.DisenchantOpen) blocking.Add("DisenchantUi");
+            }
+
+            bool reforgeAllowed = context == TownInteractionContext.ReforgingBench ||
+                                  (context == TownInteractionContext.GeneralChores && allowReforgeInGeneral);
+            if (ui.ReforgingBenchOpen && !reforgeAllowed)
+                blocking.Add("ReforgingBenchUi");
+
+            if (!allowMarketUis)
+            {
+                if (ui.MerchantOpen) blocking.Add("MerchantUI");
+                if (ui.CurrencyExchangeOpen) blocking.Add("CurrencyExchangeUi");
+            }
+
+            if (ui.InventoryOpen)
+            {
+                bool inventoryAllowed =
+                    (context == TownInteractionContext.Stash && ui.StashOpen) ||
+                    (context == TownInteractionContext.TownVendor && (ui.NpcBuyWindowOpen || ui.DisenchantOpen)) ||
+                    (context == TownInteractionContext.ReforgingBench && ui.ReforgingBenchOpen) ||
+                    (context == TownInteractionContext.GeneralChores &&
+                     (ui.StashOpen || ui.NpcBuyWindowOpen || ui.DisenchantOpen || ui.ReforgingBenchOpen ||
+                      (allowMarketUis && (ui.MerchantOpen || ui.CurrencyExchangeOpen))));
+                if (!inventoryAllowed)
+                    blocking.Add("InventoryUi");
+            }
+
+            if (ui.OtherBlockingOpen)
+                blocking.Add(string.IsNullOrWhiteSpace(ui.OtherBlockingLabel) ? "OtherBlockingUi" : ui.OtherBlockingLabel);
+
+            return blocking;
+        }
+
+        private static bool HasOpenAllowedContainerUi(TownInteractionContext context, BlockingTownUiState ui, bool allowMarketUis)
+        {
+            return (context == TownInteractionContext.Stash && ui.StashOpen) ||
+                   (context == TownInteractionContext.TownVendor && (ui.NpcBuyWindowOpen || ui.DisenchantOpen)) ||
+                   (context == TownInteractionContext.ReforgingBench && ui.ReforgingBenchOpen) ||
+                   (context == TownInteractionContext.GeneralChores &&
+                    (ui.StashOpen || ui.NpcBuyWindowOpen || ui.DisenchantOpen || ui.ReforgingBenchOpen ||
+                     (allowMarketUis && (ui.MerchantOpen || ui.CurrencyExchangeOpen))));
+        }
+
+        private static async Task<bool> CloseBlockingTownUisAsync(
+            TownInteractionContext context,
+            string reason,
+            bool allowWorldUiYield = false,
+            bool allowVendorOrHoodedNpcDialog = false,
+            bool allowMarketUis = false,
+            bool allowStashInGeneral = true,
+            bool allowVendorInGeneral = true,
+            bool allowReforgeInGeneral = true,
+            bool forceCloseAllFallback = false)
+        {
+            if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+                return false;
+
+            if (LokiPoe.StateManager.IsEscapeStateActive)
+            {
+                await UiEscapeGuard.DismissEscapeMenuAsync(250, reason);
+                return true;
+            }
+
+            var ui = CaptureBlockingTownUiState();
+            var blocking = GetBlockingUiNamesForContext(
+                ui, context, allowWorldUiYield, allowVendorOrHoodedNpcDialog, allowMarketUis,
+                allowStashInGeneral, allowVendorInGeneral, allowReforgeInGeneral);
+
+            if (blocking.Count == 0 && !forceCloseAllFallback)
+                return false;
+
+            if (blocking.Count > 0)
+            {
+                Log.InfoFormat("[TownVendorAndStashTask] Closing blocking UI(s) [{0}] ({1}).",
+                    string.Join(", ", blocking), reason);
+                await UiEscapeGuard.SafeCloseUiAsync(
+                    () => GetBlockingUiNamesForContext(
+                        CaptureBlockingTownUiState(),
+                        context,
+                        allowWorldUiYield,
+                        allowVendorOrHoodedNpcDialog,
+                        allowMarketUis,
+                        allowStashInGeneral,
+                        allowVendorInGeneral,
+                        allowReforgeInGeneral).Count > 0,
+                    250,
+                    2,
+                    reason);
+            }
+
+            ui = CaptureBlockingTownUiState();
+            blocking = GetBlockingUiNamesForContext(
+                ui, context, allowWorldUiYield, allowVendorOrHoodedNpcDialog, allowMarketUis,
+                allowStashInGeneral, allowVendorInGeneral, allowReforgeInGeneral);
+
+            if ((blocking.Count > 0 || forceCloseAllFallback) &&
+                !HasOpenAllowedContainerUi(context, ui, allowMarketUis) &&
+                !LokiPoe.StateManager.IsEscapeStateActive)
+            {
+                Log.InfoFormat("[TownVendorAndStashTask] Running CloseBlockingWindows fallback ({0}).", reason);
+                await Coroutines.CloseBlockingWindows();
+                await Coroutine.Sleep(180);
+                if (LokiPoe.StateManager.IsEscapeStateActive)
+                    await UiEscapeGuard.DismissEscapeMenuAsync(200, reason + ".PostFallback");
+            }
+
+            if (LokiPoe.IsInGame && LokiPoe.Me != null && !LokiPoe.Me.IsDead &&
+                LokiPoe.ProcessHookManager.IsEnabled &&
+                !LokiPoe.StateManager.IsEscapeStateActive &&
+                LokiPoe.InGameState.SkillGemPanelUi.IsOpened)
+            {
+                Log.InfoFormat("[TownVendorAndStashTask] SkillGemPanelUi still open after Escape/CloseBlockingWindows ({0}); toggling Keys.G.", reason);
+                LokiPoe.Input.SimulateKeyEvent(Keys.G, true, false, false);
+                await Coroutine.Sleep(250);
+            }
+
+            return true;
+        }
+
+        public string Name => "TownVendorAndStashTask";
+        public string Description => "Deposits currency/materials into the personal Stash and sells unwanted gear to Renly/vendors in town.";
+        public string Author => "Antigravity";
+        public string Version => "1.0.0";
+
+        public void Start()
+        {
+            _identifiedAtHoodedOneThisVisit = false;
+            _stashedThisVisit = false;
+            _pulledUncutGemsThisVisit = false;
+            _replenishedEndgameSuppliesThisVisit = false;
+            _auditedSimulacrumThisVisit = false;
+            _reforgedEndgameThisVisit = false;
+            _didReforgeAnyThisVisit = false;
+            _postReforgeStashCleanupDoneThisVisit = false;
+            _boughtDoryaniWaystonesThisVisit = false;
+            _needEmergencyDoryaniWaystones = false;
+            _reforgeBenchOpenAttempts = 0;
+            _protectReforgeIngredientsInStash = false;
+            _uncutGemPullCountThisVisit = 0;
+            _didStartupSkillSyncPortal = false;
+            _vendoredThisVisit = false;
+            _switchedToDumpTabThisVisit = false;
+            _stashedDeliriumItemThisVisit = false;
+            _loggedSkipReturnPortal = false;
+            SkipNextReturnPortal = false;
+            _preSubAreaDumpRequestedHash = 0;
+            _preSubAreaDumpCompletedHash = 0;
+            _failedStashItemIds.Clear();
+            _failedVendorItemIds.Clear();
+            _failedVendorNpcIds.Clear();
+            _lastInteractedVendorNpcId = 0;
+            _pendingVendorDialogNpcId = 0;
+            _stashOpenFailAttempts = 0;
+            _vendorHubWalkSw.Reset();
+            _fallbackStashTabIdx = 0;
+            _triedFallbackStashTabIndices.Clear();
+            _auditedStashAffinities = false;
+            IsTownChoresDoneThisVisit = false;
+        }
+
+        public void Tick() { }
+        public void Stop() { }
+        public MessageResult Message(Message message) => MessageResult.Unprocessed;
+        public async Task<LogicResult> Logic(Logic logic) => LogicResult.Unprovided;
+
+        public async Task<bool> Run()
+        {
+            if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+                return false;
+
+            try
+            {
+                return await RunInternalAsync();
+            }
+            catch (Exception ex) when (!BotManager.IsRunning || !LokiPoe.IsInGame || !LokiPoe.ProcessHookManager.IsEnabled ||
+                                       (ex.Message != null && ex.Message.Contains("SoftMagic", StringComparison.OrdinalIgnoreCase)))
+            {
+                Log.DebugFormat("[ZoneExplorerTask] Suppressing shutdown/auth exception: {0}", ex.Message);
+                return false;
+            }
+        }
+
+        private async Task<bool> RunInternalAsync()
+        {
+            if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+                return false;
+
+            if (TradeSellerTask.HasActiveTrade)
+                return false;
+
+            // Yield to NpcDialogTask if RewardUi is open, if AtlasUi / AtlasSkillsUi is open, or if NpcDialogUi has any pending quest/reward/buff dialog
+            if (LokiPoe.InGameState.RewardUi.IsOpened ||
+                LokiPoe.InGameState.AtlasUi.IsOpened ||
+                LokiPoe.InGameState.AtlasSkillsUi.IsOpened ||
+                NpcDialogTask.HasPendingQuestOrRewardDialog())
+                return false;
+            if (LokiPoe.InGameState.NpcDialogUi.IsOpened)
+            {
+                string npcDlgTitle = LokiPoe.InGameState.NpcDialogUi.Title ?? string.Empty;
+                bool isVendorOrHoodedDialog =
+                    IsTownVendorNpcName(npcDlgTitle) ||
+                    (_pendingVendorDialogNpcId != 0 && !_vendoredThisVisit) ||
+                    (!_identifiedAtHoodedOneThisVisit && npcDlgTitle.Contains("Hooded", StringComparison.OrdinalIgnoreCase));
+                if (LokiPoe.InGameState.NpcDialogUi.DialogDepth != 1 || !isVendorOrHoodedDialog)
+                    return false;
+            }
+
+            uint currentHash = LokiPoe.LocalData.AreaHash;
+
+            if (!ForbiddenRitesSettings.Instance.AutoStashAndVendorInTown)
+                return false;
+
+            bool isTown = LokiPoe.CurrentWorldArea?.IsTown == true || LokiPoe.CurrentWorldArea?.IsHideoutArea == true;
+            bool allTownChoresComplete = _identifiedAtHoodedOneThisVisit && _stashedThisVisit && _reforgedEndgameThisVisit && _vendoredThisVisit;
+            if (isTown)
+            {
+                bool allowWorldUiYield = false;
+                if (LokiPoe.InGameState.WorldUi.IsOpened && !LokiPoe.InGameState.InstanceManagerUi.IsOpened)
+                {
+                    if (allTownChoresComplete)
+                    {
+                        allowWorldUiYield = true;
+                    }
+                    else
+                    {
+                        var townInvItems = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                        bool hasPendingInventoryChores = townInvItems != null && townInvItems.Any(i => i != null &&
+                            (!_failedVendorItemIds.Contains(i.LocalId) && ShouldVendorItem(i) ||
+                             !_failedStashItemIds.Contains(i.LocalId) && ShouldStashItem(i)));
+                        allowWorldUiYield = !hasPendingInventoryChores;
+                    }
+                }
+
+                bool allowVendorOrHoodedDialog = !_identifiedAtHoodedOneThisVisit || !_vendoredThisVisit;
+                bool allowMarketUis = ForbiddenRitesSettings.Instance.EnableMarketAndMerchantAutomation;
+                var townUiState = CaptureBlockingTownUiState();
+                var blockingTownUis = GetBlockingUiNamesForContext(
+                    townUiState,
+                    TownInteractionContext.GeneralChores,
+                    allowWorldUiYield: allowWorldUiYield,
+                    allowVendorOrHoodedNpcDialog: allowVendorOrHoodedDialog,
+                    allowMarketUis: allowMarketUis,
+                    allowStashInGeneral: !_stashedThisVisit,
+                    allowVendorInGeneral: !_vendoredThisVisit,
+                    allowReforgeInGeneral: !_reforgedEndgameThisVisit);
+
+                if (blockingTownUis.Count > 0)
+                {
+                    await CloseBlockingTownUisAsync(
+                        TownInteractionContext.GeneralChores,
+                        "TownVendorAndStashTask.BlockingTownUi",
+                        allowWorldUiYield: allowWorldUiYield,
+                        allowVendorOrHoodedNpcDialog: allowVendorOrHoodedDialog,
+                        allowMarketUis: allowMarketUis,
+                        allowStashInGeneral: !_stashedThisVisit,
+                        allowVendorInGeneral: !_vendoredThisVisit,
+                        allowReforgeInGeneral: !_reforgedEndgameThisVisit);
+                    return true;
+                }
+
+                if (!allTownChoresComplete && LokiPoe.InGameState.WorldUi.IsOpened && !LokiPoe.InGameState.InstanceManagerUi.IsOpened && allowWorldUiYield)
+                {
+                    // Inventory is already clean; yield so TownQuestTask can use its open WorldUi (Makoru Charter Map / Desert Map / Waypoint)!
+                    return false;
+                }
+            }
+            if (!isTown)
+            {
+                if (_lastAreaHash != currentHash)
+                {
+                    _lastAreaHash = currentHash;
+                    _failedStashItemIds.Clear();
+                    _failedVendorItemIds.Clear();
+                    _failedVendorNpcIds.Clear();
+                    ResetEndgameSustainPasses();
+                }
+                _identifiedAtHoodedOneThisVisit = false;
+                _stashedThisVisit = false;
+                _cleanedDumpThisVisit = false;
+                _pulledUncutGemsThisVisit = false;
+                _replenishedEndgameSuppliesThisVisit = false;
+                _auditedSimulacrumThisVisit = false;
+                _reforgedEndgameThisVisit = false;
+                _didReforgeAnyThisVisit = false;
+                _postReforgeStashCleanupDoneThisVisit = false;
+                _boughtDoryaniWaystonesThisVisit = false;
+                _reforgeBenchOpenAttempts = 0;
+                _protectReforgeIngredientsInStash = false;
+                _vendoredThisVisit = false;
+                _switchedToDumpTabThisVisit = false;
+                _fallbackStashTabIdx = 0;
+                _triedFallbackStashTabIndices.Clear();
+                _ranZeroRngCraftThisVisit = false;
+                _loggedSkipReturnPortal = false;
+                SkipNextReturnPortal = false;
+                _pendingVendorDialogNpcId = 0;
+                _stashOpenFailAttempts = 0;
+                IsTownChoresDoneThisVisit = false;
+
+                // In the field: check if backpack is full of junk / valuable currencies that warrant a town trip
+                var fieldItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items;
+                if (fieldItems != null)
+                {
+                    int junkCount = fieldItems.Count(i => i != null && ShouldVendorItem(i));
+                    int stashCount = fieldItems.Count(i => i != null && ShouldStashItem(i));
+                    int usedCells = Poe2LootTriageEngine.ComputeBackpackUsedCells(fieldItems);
+                    // Decision 3: Zero mid-zone junk portals â€” only portal mid-zone when inventory reaches >= 50/60 cells
+                    bool inventoryTight = usedCells >= 50;
+                    bool needsStartupSkillSync = false;
+                    if (!_didStartupSkillSyncPortal)
+                    {
+                        bool hasUncutInInv = fieldItems.Any(i => i != null && i.IsValid &&
+                            (i.Name ?? string.Empty).Contains("Uncut", StringComparison.OrdinalIgnoreCase));
+                        EngraveUncutGemTask.HasMissingUnlockedCoreSkills(out bool needAct, out bool needSpir);
+                        bool hasOffBuildBound = false;
+                        try
+                        {
+                            var skills = LokiPoe.InGameState.SkillBarHud.Skills;
+                            if (skills != null)
+                            {
+                                foreach (var s in skills)
+                                {
+                                    try
+                                    {
+                                        if (s != null && s.CanUse() &&
+                                            ((s.Name ?? string.Empty).Contains("Entangle", StringComparison.OrdinalIgnoreCase) ||
+                                             (s.Name ?? string.Empty).Contains("Flame Wall", StringComparison.OrdinalIgnoreCase) ||
+                                             (s.Name ?? string.Empty).Contains("Spark", StringComparison.OrdinalIgnoreCase) ||
+                                             (s.Name ?? string.Empty).Contains("Fireball", StringComparison.OrdinalIgnoreCase)))
+                                        {
+                                            hasOffBuildBound = true;
+                                            break;
+                                        }
+                                    }
+                                    catch (InvalidDataException) { continue; }
+                                }
+                            }
+                        }
+                        catch (InvalidDataException) { }
+                        needsStartupSkillSync = hasOffBuildBound || ((needAct || needSpir) && hasUncutInInv);
+                    }
+
+                    // Portal to town when inventory is tight OR once per session if skills/gems need sorting in town, safely out of combat.
+                    // Never open a field Town Portal during active timed Delirium Mirror, Breach, Runeshape, or Ritual encounters,
+                    // or in G3_1 while G3_town (Ziggurat Encampment) is not yet unlocked (it warps back to start of G3_1).
+                    bool ritualActive = false;
+                    try { ritualActive = LokiPoe.InstanceInfo.Ritual.IsRitualActive; } catch { }
+                    bool inTimedEncounter =
+                        AtlasProgressionService.IsTimedDeliriumMirrorSprintActive() ||
+                        LootAndInteractTask.HasActiveBreachEncounter(currentHash, LokiPoe.MyPosition, out _) ||
+                        ExpeditionRuneshapeTask.HasActiveRuneshapeEncounter(currentHash, LokiPoe.MyPosition) ||
+                        ritualActive;
+                    bool isEndgameSubArea = AtlasProgressionService.IsEndgameLeagueSubArea(LokiPoe.CurrentWorldArea);
+                    bool preSubAreaDumpRequested =
+                        _preSubAreaDumpRequestedHash == currentHash &&
+                        _preSubAreaDumpCompletedHash != currentHash &&
+                        !isEndgameSubArea;
+                    bool isPreTownG3_1 = string.Equals(LokiPoe.CurrentWorldArea?.Id, "G3_1", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget()?.AreaId, "G3_town", StringComparison.OrdinalIgnoreCase);
+                    bool isLowPortalMap = false;
+                    if (LokiPoe.CurrentWorldArea?.IsMap == true)
+                    {
+                        try
+                        {
+                            var mapMods = LokiPoe.LocalData.MapMods;
+                            if (mapMods != null &&
+                                mapMods.TryGetValue(StatTypeGGG.MapContainsPosPortals, out int portalDelta) &&
+                                (6 + portalDelta) <= 3)
+                            {
+                                isLowPortalMap = true;
+                            }
+                        }
+                        catch { }
+                    }
+                    if ((inventoryTight || preSubAreaDumpRequested) &&
+                        !isLowPortalMap &&
+                        !inTimedEncounter &&
+                        !isEndgameSubArea &&
+                        !isPreTownG3_1 &&
+                        _suppressedFieldPortalAreaHash != currentHash &&
+                        LokiPoe.InGameState.CanOpenTownPortal &&
+                        LokiPoe.Me.HealthPercent >= 85f &&
+                        !LokiPoe.ObjectManager.Objects.Any(o => o is Monster m && m.IsValid && !m.IsDead && m.IsHostile && m.IsTargetable && m.Distance < 70f && !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m)))
+                    {
+                        if (preSubAreaDumpRequested || _portalSw.ElapsedMilliseconds > 60000) // throttle to at most once per 60s
+                        {
+                            _portalSw.Restart();
+                            if (preSubAreaDumpRequested)
+                            {
+                                _preSubAreaDumpCompletedHash = currentHash;
+                                _preSubAreaDumpRequestedHash = 0;
+                            }
+                            string portalReason = preSubAreaDumpRequested
+                                ? "Backpack nearly full before Abyssal Depths"
+                                : (needsStartupSkillSync && !inventoryTight ? "Sorting skills/gems in Town" : "Backpack full");
+                            Log.InfoFormat("[TownVendorAndStashTask] {0} ({1} junk, {2} stash, {3} total). Creating Town Portal to Town!",
+                                portalReason, junkCount, stashCount, fieldItems.Count);
+                            LokiPoe.InGameState.OpenPortal();
+
+                            // Wait up to 3 seconds for the portal entity to materialize and become targetable
+                            NetworkObject portal = null;
+                            for (int i = 0; i < 15; i++)
+                            {
+                                await Coroutine.Sleep(200);
+                                portal = LokiPoe.ObjectManager.Portals.FirstOrDefault(p => p != null && p.IsValid && p.Distance < 45f && p.IsTargetable) ??
+                                         LokiPoe.ObjectManager.TownPortal(LokiPoe.Me.Name) ??
+                                         LokiPoe.ObjectManager.Objects.FirstOrDefault(o => o != null && o.IsValid && o.IsTargetable && o.Distance < 45f &&
+                                             (o.Name.Contains("Portal", StringComparison.OrdinalIgnoreCase) ||
+                                              (o.Metadata != null && o.Metadata.Contains("TownPortal", StringComparison.OrdinalIgnoreCase))));
+                                if (portal != null)
+                                    break;
+                            }
+
+                            if (portal != null)
+                            {
+                                if (needsStartupSkillSync)
+                                    _didStartupSkillSyncPortal = true;
+                                Log.InfoFormat("[TownVendorAndStashTask] Town portal materialized at dist={0:F1}. Approaching and taking portal...", portal.Distance);
+
+                                for (int step = 0; step < 20 && LokiPoe.IsInGame && LokiPoe.Me != null && !LokiPoe.Me.IsDead && LokiPoe.ProcessHookManager.IsEnabled && portal.IsValid && portal.Distance > 14f; step++)
+                                {
+                                    if (LokiPoe.StateManager.IsEscapeStateActive)
+                                    {
+                                        await UiEscapeGuard.DismissEscapeMenuAsync(250, "TownVendorAndStashTask.PortalLoop");
+                                        if (LokiPoe.StateManager.IsEscapeStateActive)
+                                            break;
+                                    }
+                                    PlayerMoverManager.Current?.MoveTowards(portal.Position);
+                                    await Coroutine.Sleep(80);
+                                }
+
+                                var prePortalPos = LokiPoe.Me.Position;
+                                for (int click = 0; click < 3; click++)
+                                {
+                                    if (!LokiPoe.IsInGame || LokiPoe.LocalData.AreaHash != currentHash)
+                                    {
+                                        Log.Info("[TownVendorAndStashTask] Successfully traveled through Town Portal!");
+                                        return true;
+                                    }
+
+                                    if (LokiPoe.Me.Position.Distance(prePortalPos) > 80f)
+                                    {
+                                        Log.Warn("[TownVendorAndStashTask] Town Portal warped within same zone instead of Town (e.g., Act 2 intro); suppressing field portal for this area instance.");
+                                        _suppressedFieldPortalAreaHash = currentHash;
+                                        break;
+                                    }
+
+                                    if (portal == null || !portal.IsValid || !portal.IsTargetable)
+                                    {
+                                        portal = LokiPoe.ObjectManager.GetObjectsByType<Portal>()
+                                            .Where(p => p != null && p.IsValid && p.IsTargetable && p.Distance <= 60f)
+                                            .OrderBy(p => p.Distance)
+                                            .FirstOrDefault();
+                                        if (portal == null)
+                                            break;
+                                    }
+
+                                    Log.InfoFormat("[TownVendorAndStashTask] Entering Town Portal '{0}' (attempt {1}/3).", portal.Name, click + 1);
+                                    try
+                                    {
+                                        await Coroutines.InteractWith(portal, false);
+                                    }
+                                    catch (Exception ex) when (ex is System.IO.InvalidDataException || ex is ArgumentOutOfRangeException)
+                                    {
+                                        // Portal entity despawned or zone terrain grid changed mid-click as zone transition began
+                                        await Coroutine.Sleep(500);
+                                        if (!LokiPoe.IsInGame || LokiPoe.LocalData.AreaHash != currentHash)
+                                        {
+                                            Log.Info("[TownVendorAndStashTask] Successfully traveled through Town Portal!");
+                                            return true;
+                                        }
+                                        portal = null;
+                                        continue;
+                                    }
+
+                                    await Coroutine.Sleep(1200);
+
+                                    if (!LokiPoe.IsInGame || LokiPoe.LocalData.AreaHash != currentHash)
+                                    {
+                                        Log.Info("[TownVendorAndStashTask] Successfully traveled through Town Portal!");
+                                        return true;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                Log.Warn("[TownVendorAndStashTask] OpenPortal was called, but no targetable Town Portal appeared within 3.0s.");
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+
+            currentHash = LokiPoe.LocalData.AreaHash;
+            if (currentHash != _lastAreaHash)
+            {
+                _lastAreaHash = currentHash;
+                _identifiedAtHoodedOneThisVisit = false;
+                _stashedThisVisit = false;
+                _cleanedDumpThisVisit = false;
+                _pulledUncutGemsThisVisit = false;
+                _replenishedEndgameSuppliesThisVisit = false;
+                _auditedSimulacrumThisVisit = false;
+                _reforgedEndgameThisVisit = false;
+                _didReforgeAnyThisVisit = false;
+                _postReforgeStashCleanupDoneThisVisit = false;
+                _boughtDoryaniWaystonesThisVisit = false;
+                _reforgeBenchOpenAttempts = 0;
+                _protectReforgeIngredientsInStash = false;
+                _vendoredThisVisit = false;
+                _failedStashItemIds.Clear();
+                _failedVendorItemIds.Clear();
+                _failedVendorNpcIds.Clear();
+                _lastInteractedVendorNpcId = 0;
+                _pendingVendorDialogNpcId = 0;
+                _stashOpenFailAttempts = 0;
+                _vendorHubWalkSw.Reset();
+                if (_sustainPassAreaHash != currentHash)
+                {
+                    _sustainPassAreaHash = currentHash;
+                    _sustainPassesInArea = 0;
+                    _pendingEndgameSustainRequest = false;
+                }
+            }
+
+            if (_pendingEndgameSustainRequest)
+            {
+                string sustainReason = _pendingEndgameSustainReason ?? "EndgameSustain";
+                _pendingEndgameSustainRequest = false;
+                _identifiedAtHoodedOneThisVisit = false;
+                _stashedThisVisit = false;
+                _cleanedDumpThisVisit = false;
+                _replenishedEndgameSuppliesThisVisit = false;
+                _auditedSimulacrumThisVisit = false;
+                _reforgedEndgameThisVisit = false;
+                _didReforgeAnyThisVisit = false;
+                _postReforgeStashCleanupDoneThisVisit = false;
+                _boughtDoryaniWaystonesThisVisit = false;
+                _reforgeBenchOpenAttempts = 0;
+                _protectReforgeIngredientsInStash = false;
+                _vendoredThisVisit = false;
+                _switchedToDumpTabThisVisit = false;
+                _fallbackStashTabIdx = 0;
+                _triedFallbackStashTabIndices.Clear();
+                _ranZeroRngCraftThisVisit = false;
+                IsTownChoresDoneThisVisit = false;
+                Log.InfoFormat("[TownVendorAndStashTask] Executing Endgame sustain pass #{0}/{1} (reason='{2}')...",
+                    _sustainPassesInArea, MaxExtraSustainPassesPerArea, sustainReason);
+            }
+            _needsVendorVisit = !_vendoredThisVisit;
+
+            // 0. SELLER HIDEOUT INSTANT BUYOUT PICKUP:
+            // If we traveled to another player's Hideout via "Travel to Hideout" (Instant Buyout / securable),
+            // verify and purchase the violet-highlighted item in NPCBuyWindowUi.HighlightedItems and call LeaveHideout()!
+            if (ForbiddenRitesSettings.Instance.EnableMarketAndMerchantAutomation &&
+                LokiPoe.InGameState.IsLeaveHideoutButtonShowing)
+            {
+                if (await Poe2MarketAndMerchantEngine.HandleSellerHideoutInstantBuyoutAsync(ForbiddenRitesSettings.Instance))
+                    return true;
+                return false;
+            }
+
+            // 0a. MARKET BRIDGE PENDING BUY QUEUE:
+            // If the standalone ForbiddenRitesMarketApp queued an Instant Buyout order,
+            // dispatch its hideout_token while safely in Town/Hideout between maps!
+            if (ForbiddenRitesSettings.Instance.EnableMarketAndMerchantAutomation &&
+                !LokiPoe.InGameState.IsLeaveHideoutButtonShowing)
+            {
+                if (await MarketBridgeService.ProcessNextPendingBuyOrderAsync(ForbiddenRitesSettings.Instance))
+                    return true;
+            }
+
+            // 0b. ANGE MERCHANT UI ("Instant Buyout" Selling & Earnings Collection):
+            // When in our own Hideout or Act 4 Kingsmarch (Ange is present), list sellable Uniques/Rares in MerchantUI
+            // and collect any completed sales currency from MerchantUI.Earnings before stashing!
+            if (ForbiddenRitesSettings.Instance.EnableMarketAndMerchantAutomation && !_stashedThisVisit)
+            {
+                if (await Poe2MarketAndMerchantEngine.ProcessAngeMerchantUiAsync(ForbiddenRitesSettings.Instance))
+                    return true;
+            }
+
+            // 0c. FAUSTUS CURRENCY EXCHANGE ARBITRAGE (Maker-side limit orders):
+            // Execute any queued CurrencyArbitrageOrders when safely in personal Hideout/Town.
+            if (ForbiddenRitesSettings.Instance.EnableMarketAndMerchantAutomation &&
+                !LokiPoe.InGameState.IsLeaveHideoutButtonShowing)
+            {
+                if (await Poe2MarketAndMerchantEngine.HandleFaustusArbitrageAsync(ForbiddenRitesSettings.Instance))
+                    return true;
+            }
+
+            // 0d. READ-ONLY LIVE MARKET RATIOS SCAN:
+            // Allow explicit /api/scan-market-ratios requests in personal Hideout/Town even if trade automation is off.
+            if (!LokiPoe.InGameState.IsLeaveHideoutButtonShowing)
+            {
+                if (await Poe2MarketAndMerchantEngine.HandleLiveMarketScanAsync(ForbiddenRitesSettings.Instance))
+                    return true;
+            }
+
+            if (_identifiedAtHoodedOneThisVisit && _stashedThisVisit && _reforgedEndgameThisVisit && _vendoredThisVisit)
+            {
+                _protectReforgeIngredientsInStash = false;
+                IsTownChoresDoneThisVisit = true;
+
+                // In Endgame Town (The Ziggurat Refuge) or Hideout, MultiplexPortal Map Device portals are owned exclusively by MapDeviceTask
+                // (including "<ActiveMap> (Completed)" portals when returning from a mid-map backpack-full stash dump!).
+                string preTownAreaId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
+                bool preInEndgameHub = LokiPoe.CurrentWorldArea?.IsHideoutArea == true ||
+                                       string.Equals(preTownAreaId, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase);
+                if (preInEndgameHub && MapDeviceTask.IsMapOpenedAndUnfinished && !SkipNextReturnPortal)
+                {
+                    return false;
+                }
+
+                // If we came to town via our own Town Portal, take the return portal back to continue exploring!
+                var returnPortal = LokiPoe.ObjectManager.TownPortal(LokiPoe.Me.Name) ??
+                                   LokiPoe.ObjectManager.InTownPortals.FirstOrDefault(p => p != null && p.IsValid && p.IsTargetable && p.Distance < 60f);
+
+                if (returnPortal != null &&
+                    !(returnPortal.Name != null && returnPortal.Name.Contains("(Completed)", StringComparison.OrdinalIgnoreCase)))
+                {
+                    // In Endgame Town (The Ziggurat Refuge) or Hideout, MultiplexPortal Map Device portals are owned exclusively by MapDeviceTask.
+                    string curTownAreaId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
+                    bool inEndgameHub = LokiPoe.CurrentWorldArea?.IsHideoutArea == true ||
+                                        string.Equals(curTownAreaId, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase);
+                    if (inEndgameHub && (returnPortal.Metadata ?? string.Empty).Contains("MultiplexPortal", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                    bool endgameSkipCampaignPortal = AtlasProgressionService.IsEndgameUnlocked() && !inEndgameHub;
+                    var speedTarget = Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget();
+                    var portalNode = Poe2CampaignSpeedrunRouter.FindNodeByAreaNameOrId(returnPortal.Name);
+                    bool farmSkipPortal = FarmFallbackCoordinator.IsFarmModeActive &&
+                        (FarmFallbackCoordinator.NeedFreshInstanceReset ||
+                         portalNode == null ||
+                         !string.Equals(portalNode.AreaId, FarmFallbackCoordinator.FarmTargetAreaId, StringComparison.OrdinalIgnoreCase));
+                    string portalAreaId = portalNode?.AreaId
+                        ?? (!string.IsNullOrEmpty(returnPortal.Name) && returnPortal.Name.Contains("Temple of Chaos", StringComparison.OrdinalIgnoreCase)
+                            ? "G3_10_Airlock"
+                            : !string.IsNullOrEmpty(returnPortal.Name) && returnPortal.Name.Contains("Trial of the Sekhemas", StringComparison.OrdinalIgnoreCase)
+                                ? "G2_13"
+                                : null);
+                    bool portalShouldSkipForWp = !string.IsNullOrEmpty(portalAreaId) &&
+                        Poe2CampaignSpeedrunRouter.ShouldPortalToTownForWaypointSkip(portalAreaId, out _, out _);
+                    bool portalMismatchWithTownTarget = speedTarget != null && speedTarget.IsTown &&
+                        (portalNode == null || !string.Equals(portalNode.AreaId, speedTarget.AreaId, StringComparison.OrdinalIgnoreCase)) &&
+                        !(string.Equals(speedTarget.AreaId, "G4_town", StringComparison.OrdinalIgnoreCase) &&
+                          portalNode != null && portalNode.Act == 4 &&
+                          !Poe2CampaignSpeedrunRouter.GetActiveQuestTrackerTexts().Any(q =>
+                              q.Contains("Return to Kingsmarch", StringComparison.OrdinalIgnoreCase) ||
+                              q.Contains("offered you a reward", StringComparison.OrdinalIgnoreCase)));
+                    bool portalIsBehindTarget = !string.IsNullOrEmpty(returnPortal.Name) &&
+                        Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(returnPortal.Name);
+                    bool portalIsCompletedZone = !farmSkipPortal &&
+                        (portalShouldSkipForWp || portalMismatchWithTownTarget || portalIsBehindTarget);
+
+                    if ((FarmFallbackCoordinator.IsFarmModeActive || ForbiddenRitesSettings.Instance.EnableDedicatedFarm) &&
+                        !string.Equals(returnPortal.Name, "Arastas", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(returnPortal.Name, "The Excavation", StringComparison.OrdinalIgnoreCase))
+                    {
+                        farmSkipPortal = true;
+                    }
+
+                    if (SkipNextReturnPortal || endgameSkipCampaignPortal || farmSkipPortal || portalIsCompletedZone)
+                    {
+                        if (!_loggedSkipReturnPortal)
+                        {
+                            _loggedSkipReturnPortal = true;
+                            Log.InfoFormat("[TownVendorAndStashTask] Skipping return portal '{0}' — active target is now '{1}'.",
+                                returnPortal.Name,
+                                endgameSkipCampaignPortal
+                                    ? "The Ziggurat Refuge (Endgame)"
+                                    : (SkipNextReturnPortal ? "Town Gate Re-entry" : (farmSkipPortal ? FarmFallbackCoordinator.FarmTargetAreaId : (speedTarget?.AreaName ?? "The Ziggurat Refuge"))));
+                        }
+                        return false;
+                    }
+
+                    if (await CloseBlockingTownUisAsync(TownInteractionContext.ReturnPortal, "TownVendorAndStashTask.ReturnPortalPreInteract"))
+                    {
+                        return true;
+                    }
+
+                    if (returnPortal.Distance > 16f)
+                    {
+                        PlayerMoverManager.Current?.MoveTowards(returnPortal.Position);
+                        await Coroutine.Sleep(60);
+                        return true;
+                    }
+
+                    Log.InfoFormat("[TownVendorAndStashTask] Town chores complete! Taking return portal '{0}' back to field (dist={1:F1}).", returnPortal.Name, returnPortal.Distance);
+                    await Coroutines.InteractWith(returnPortal, false);
+                    await Coroutine.Sleep(1000);
+                    if (LokiPoe.IsInGame && LokiPoe.LocalData.AreaHash == currentHash &&
+                        GetBlockingUiNamesForContext(CaptureBlockingTownUiState(), TownInteractionContext.ReturnPortal).Count > 0)
+                    {
+                        await CloseBlockingTownUisAsync(TownInteractionContext.ReturnPortal, "TownVendorAndStashTask.ReturnPortalPostInteract", forceCloseAllFallback: true);
+                    }
+                    return true;
+                }
+
+                return false;
+            }
+
+            bool inEndgameHubActive = LokiPoe.CurrentWorldArea?.IsHideoutArea == true ||
+                string.Equals(LokiPoe.CurrentWorldArea?.Id, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase);
+
+            // 0c. FREE TOWN IDENTIFICATION: Use The Hooded One (or Doryani in Endgame Refuge) if we have unidentified Witch gear, Waystones, or Tablets
+            if (!_identifiedAtHoodedOneThisVisit)
+            {
+                var mainItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                    ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                bool hasUnidWitchCandidate = mainItems != null && mainItems.Any(i =>
+                    i != null && i.IsValid && !i.IsIdentified && !i.IsCorrupted && !i.IsMirrored &&
+                    (AutoIdentifyAndEquipTask.IsWitchIdentifyCandidate(i) ||
+                     WaystoneManager.IsWaystone(i) ||
+                     TabletManager.IsTablet(i)));
+                if (!hasUnidWitchCandidate)
+                {
+                    _identifiedAtHoodedOneThisVisit = true;
+                }
+                else
+                {
+                    var hooded = LokiPoe.ObjectManager.Objects
+                        .FirstOrDefault(o => o != null && o.IsValid && o.IsTargetable &&
+                                             ((o.Name ?? string.Empty).Contains("Hooded One", StringComparison.OrdinalIgnoreCase) ||
+                                              (o.Metadata ?? string.Empty).Contains("Hooded", StringComparison.OrdinalIgnoreCase) ||
+                                              (inEndgameHubActive && o is Npc && (o.Name ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase))));
+                    if (hooded == null)
+                    {
+                        _identifiedAtHoodedOneThisVisit = true;
+                    }
+                    else if (LokiPoe.InGameState.NpcDialogUi.IsOpened &&
+                             ((LokiPoe.InGameState.NpcDialogUi.Title ?? string.Empty).Contains("Hooded", StringComparison.OrdinalIgnoreCase) ||
+                              (inEndgameHubActive && (LokiPoe.InGameState.NpcDialogUi.Title ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase))))
+                    {
+                        var idTopic = LokiPoe.InGameState.NpcDialogUi.DialogEntries?
+                            .FirstOrDefault(t => t != null && !string.IsNullOrEmpty(t.Text) &&
+                                                 t.Text.Contains("Identify", StringComparison.OrdinalIgnoreCase));
+                        if (idTopic != null)
+                        {
+                            Log.InfoFormat("[TownVendorAndStashTask] Using free town identification at '{0}' ('{1}')...", hooded.Name, idTopic.Text);
+                            LokiPoe.InGameState.NpcDialogUi.Converse(idTopic.Text, true);
+                            await Coroutine.Sleep(350);
+                        }
+                        _identifiedAtHoodedOneThisVisit = true;
+
+                        // SINGLE-STOP DORYANI FLOW: If we are standing at Doryani with sellable unwanted items,
+                        // transition directly into his Buy/Sell shop from the already-open dialog without closing!
+                        bool isDoryaniVendor = inEndgameHubActive &&
+                            (LokiPoe.InGameState.NpcDialogUi.Title ?? hooded.Name ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase);
+                        var postIdItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                            ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                        bool hasSellableAfterId = postIdItems != null &&
+                            postIdItems.Any(i => i != null && !_failedVendorItemIds.Contains(i.LocalId) && ShouldVendorItem(i));
+
+                        if (isDoryaniVendor && !_vendoredThisVisit && hasSellableAfterId && LokiPoe.InGameState.NpcDialogUi.IsOpened)
+                        {
+                            _lastInteractedVendorNpcId = hooded.Id;
+                            _pendingVendorDialogNpcId = hooded.Id;
+                            _vendorDialogOpenAttempts = 0;
+                            Log.Info("[TownVendorAndStashTask] Chaining Doryani 'Identify Items' -> Buy/Sell shop in a single stop...");
+                        }
+                        else
+                        {
+                            await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.NpcDialogUi.IsOpened, 200, 1, "TownVendorAndStashTask.HoodedOneId");
+                            return true;
+                        }
+                    }
+                    else
+                    {
+                        if (await CloseBlockingTownUisAsync(TownInteractionContext.HoodedIdentify, "TownVendorAndStashTask.HoodedPreInteract", allowVendorOrHoodedNpcDialog: false))
+                        {
+                            return true;
+                        }
+                        if (LokiPoe.MyPosition.Distance(hooded.Position) > 16f)
+                        {
+                            PlayerMoverManager.Current?.MoveTowards(hooded.Position);
+                            await Coroutine.Sleep(50);
+                            return true;
+                        }
+                        Log.InfoFormat("[TownVendorAndStashTask] Interacting with '{0}' for free item identification...", hooded.Name);
+                        await Coroutines.InteractWith(hooded, false);
+                        await Coroutine.Sleep(500);
+                        if (!LokiPoe.InGameState.NpcDialogUi.IsOpened)
+                        {
+                            await CloseBlockingTownUisAsync(TownInteractionContext.HoodedIdentify, "TownVendorAndStashTask.HoodedPostInteractFail", allowVendorOrHoodedNpcDialog: false);
+                        }
+                        return true;
+                    }
+                }
+            }
+
+            // 1. VENDORING PHASE (Identify -> Sell -> Stash): Sell unwanted gear immediately (single Doryani stop before walking to Stash!)
+            if (LokiPoe.InGameState.CursorItemOverlay.IsOpened)
+            {
+                Log.Warn("[TownVendorAndStashTask] Clearing stray cursor item before vendor/stash actions...");
+                await EngraveUncutGemTask.ClearCursorItemHelper();
+                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.InventoryUi.IsOpened, 200, 1, "TownVendorAndStashTask.ClearCursorInv");
+                return true;
+            }
+
+            _needsVendorVisit = !_vendoredThisVisit;
+            if (!_vendoredThisVisit)
+            {
+                if (LokiPoe.InGameState.StashUi.IsOpened)
+                {
+                    await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.StashUi.IsOpened, 300, 1, "TownVendorAndStashTask.CloseLingeringStash");
+                    return true;
+                }
+
+                bool isBuySellOpen = LokiPoe.InGameState.NPCBuyWindowUi.IsOpened;
+                bool isDisenchantOpen = LokiPoe.InGameState.DisenchantUi.IsOpened;
+
+                // In Endgame hub, skip opening Doryani's shop if backpack has 0 sellable unwanted items and emergency Waystones aren't needed
+                if (!isBuySellOpen && !isDisenchantOpen && inEndgameHubActive && !_needEmergencyDoryaniWaystones)
+                {
+                    var preVendorItems = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items
+                        ?? LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items;
+                    bool hasSellableItems = preVendorItems != null &&
+                        preVendorItems.Any(i => i != null && !_failedVendorItemIds.Contains(i.LocalId) && ShouldVendorItem(i));
+                    if (!hasSellableItems)
+                    {
+                        if (LokiPoe.InGameState.NpcDialogUi.IsOpened)
+                            await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.NpcDialogUi.IsOpened, 200, 1, "TownVendorAndStashTask.SkipEmptyVendorDialog");
+                        Log.Debug("[TownVendorAndStashTask] Skipping vendor shop in Endgame hub (0 sellable unwanted items in backpack).");
+                        _vendoredThisVisit = true;
+                        _needsVendorVisit = false;
+                        _pendingVendorDialogNpcId = 0;
+                    }
+                }
+
+                if (!_vendoredThisVisit && (isBuySellOpen || isDisenchantOpen))
+                {
+                    _vendorDialogOpenAttempts = 0;
+                    _pendingVendorDialogNpcId = 0;
+                    var mainCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
+                    var sellableItems = mainCtrl?.Inventory?.Items
+                        .Where(i => i != null && !_failedVendorItemIds.Contains(i.LocalId) && ShouldVendorItem(i))
+                        .ToList();
+
+                    if (sellableItems != null && sellableItems.Count > 0)
+                    {
+                        var itemToSell = sellableItems[0];
+                        int targetSellId = itemToSell.LocalId;
+                        Log.InfoFormat("[TownVendorAndStashTask] Selling/Disenchanting '{0}' ({1})...", itemToSell.FullName ?? itemToSell.Name, itemToSell.Class);
+                        var moveRes = mainCtrl.FastMove(targetSellId);
+                        await HumanFastMoveDelayAsync();
+                        bool stillPresent = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                            ?.Any(i => i != null && i.LocalId == targetSellId) ?? false;
+                        if (moveRes != FastMoveResult.None || stillPresent)
+                        {
+                            _failedVendorItemIds.Add(targetSellId);
+                            Log.DebugFormat("[TownVendorAndStashTask] Vendor/Disenchant rejected '{0}' (res={1}); skipping for this visit.", itemToSell.FullName ?? itemToSell.Name, moveRes);
+                        }
+                        return true;
+                    }
+
+                    if (isDisenchantOpen)
+                    {
+                        var tradeCtrl = LokiPoe.InGameState.DisenchantUi.TradeControl;
+                        if (tradeCtrl != null && tradeCtrl.IsAcceptButtonEnabled)
+                        {
+                            Log.Info("[TownVendorAndStashTask] Accepting Disenchant offer.");
+                            tradeCtrl.Accept(true);
+                            await Coroutine.Sleep(300);
+                        }
+                    }
+
+                    // ENDGAME SUSTAIN BACKUP: Only buy Waystones from Doryani when Stash + Reforge still left 0 runnable Waystones!
+                    if (isBuySellOpen && _needEmergencyDoryaniWaystones && !_boughtDoryaniWaystonesThisVisit && inEndgameHubActive)
+                    {
+                        _boughtDoryaniWaystonesThisVisit = true;
+                        _needEmergencyDoryaniWaystones = false;
+                        int boughtWs = await TryBuyBackupWaystonesFromVendorAsync(maxToBuy: 3, minGoldReserve: 5_000);
+                        if (boughtWs > 0)
+                        {
+                            var postBuyItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                                ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                            bool hasWisdomNow = WaystoneManager.HasWisdomScroll(postBuyItems);
+                            if (!hasWisdomNow && (postBuyItems?.Any(w => WaystoneManager.IsWaystone(w) && !w.IsIdentified && !w.IsCorrupted) ?? false))
+                            {
+                                _identifiedAtHoodedOneThisVisit = false;
+                            }
+                            if (boughtWs > 2 && !_postReforgeStashCleanupDoneThisVisit)
+                            {
+                                _postReforgeStashCleanupDoneThisVisit = true;
+                                _stashedThisVisit = false;
+                _cleanedDumpThisVisit = false;
+                                _switchedToDumpTabThisVisit = false;
+                            }
+                        }
+                    }
+
+                    // INSPECT VENDOR WARES (Campaign leveling flask/gear check)
+                    if (isBuySellOpen && !inEndgameHubActive)
+                    {
+                        try
+                        {
+                            var vendorCtrl = LokiPoe.InGameState.NPCBuyWindowUi.InventoryControl;
+                            var vendorItems = vendorCtrl?.Inventory?.Items;
+                            if (vendorItems != null)
+                            {
+                                foreach (var vItem in vendorItems)
+                                {
+                                    if (vItem == null || !vItem.IsValid) continue;
+                                    string vName = vItem.FullName ?? vItem.Name ?? string.Empty;
+                                    string vCls = vItem.Class ?? string.Empty;
+
+                                    bool isLifeFlask = vCls.Contains("LifeFlask", StringComparison.OrdinalIgnoreCase) ||
+                                                       vCls.Contains("Life Flask", StringComparison.OrdinalIgnoreCase);
+                                    bool isManaFlask = vCls.Contains("ManaFlask", StringComparison.OrdinalIgnoreCase) ||
+                                                       vCls.Contains("Mana Flask", StringComparison.OrdinalIgnoreCase);
+                                    if ((isLifeFlask || isManaFlask) && vItem.FitsEquipRequirements)
+                                    {
+                                        var equippedFlasks = LokiPoe.InGameState.QuickFlaskHud.InventoryControl?.Inventory?.Items;
+                                        var matchingEquipped = equippedFlasks?
+                                            .Where(f => f != null && f.IsValid &&
+                                                        ((isLifeFlask && ((f.Class ?? string.Empty).Contains("LifeFlask", StringComparison.OrdinalIgnoreCase) || (f.Class ?? string.Empty).Contains("Life Flask", StringComparison.OrdinalIgnoreCase))) ||
+                                                         (isManaFlask && ((f.Class ?? string.Empty).Contains("ManaFlask", StringComparison.OrdinalIgnoreCase) || (f.Class ?? string.Empty).Contains("Mana Flask", StringComparison.OrdinalIgnoreCase)))))
+                                            .OrderBy(f => f.RequiredLevel)
+                                            .FirstOrDefault();
+
+                                        int equippedReqLvl = matchingEquipped?.RequiredLevel ?? 0;
+                                        if (vItem.RequiredLevel >= equippedReqLvl + 4)
+                                        {
+                                            Log.InfoFormat("[TownVendorAndStashTask] Vendor sells higher-tier Flask UPGRADE: '{0}' (ReqLv={1} vs equipped ReqLv={2})! Purchasing...",
+                                                vName, vItem.RequiredLevel, equippedReqLvl);
+                                            vendorCtrl.FastMove(vItem.LocalId);
+                                            await Coroutine.Sleep(300);
+                                            break;
+                                        }
+                                    }
+
+                                    bool isInteresting = vCls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
+                                                         vCls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
+                                                         vCls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
+                                                         vCls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
+                                                         vCls.Contains("Body", StringComparison.OrdinalIgnoreCase) ||
+                                                         vCls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
+                                                         vCls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
+                                                         vCls.Contains("Belt", StringComparison.OrdinalIgnoreCase) ||
+                                                         vCls.Contains("Ring", StringComparison.OrdinalIgnoreCase) ||
+                                                         vCls.Contains("Amulet", StringComparison.OrdinalIgnoreCase);
+
+                                    if (isInteresting && vItem.FitsEquipRequirements)
+                                    {
+                                        var targetControl = AutoIdentifyAndEquipTask.GetTargetEquipmentControl(vItem, out string slotName);
+                                        var equippedItems = targetControl?.Inventory?.Items;
+                                        bool isSlotEmpty = equippedItems == null || equippedItems.Count == 0;
+                                        Item equipped = !isSlotEmpty ? equippedItems.FirstOrDefault() : null;
+
+                                        var check = Poe2LootTriageEngine.EvaluateUpgradeWithConstraints(vItem, equipped, slotName);
+                                        if (check.IsValidUpgrade && check.CandidateScore > check.EquippedScore + 10.0)
+                                        {
+                                            Log.InfoFormat("[TownVendorAndStashTask] Vendor sells UPGRADE: '{0}' for {1} (Score={2:F1} vs equipped={3:F1})! Purchasing...",
+                                                vName, slotName, check.CandidateScore, check.EquippedScore);
+                                            vendorCtrl.FastMove(vItem.LocalId);
+                                            await Coroutine.Sleep(300);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.DebugFormat("[TownVendorAndStashTask] Vendor stock inspection note: {0}", ex.Message);
+                        }
+                    }
+
+                    Log.Info("[TownVendorAndStashTask] Vendoring complete. Closing vendor window.");
+                    _vendoredThisVisit = true;
+                    _needsVendorVisit = false;
+                    _needEmergencyDoryaniWaystones = false;
+                    _pendingVendorDialogNpcId = 0;
+                    _lastVendorWasUna = !_lastVendorWasUna;
+                    await UiEscapeGuard.SafeCloseUiAsync(
+                        () => LokiPoe.InGameState.NPCBuyWindowUi.IsOpened ||
+                              LokiPoe.InGameState.DisenchantUi.IsOpened ||
+                              LokiPoe.InGameState.NpcDialogUi.IsOpened,
+                        250, 2, "TownVendorAndStashTask.VendorDone");
+                    return true;
+                }
+
+                if (!_vendoredThisVisit)
+                {
+                    if (LokiPoe.InGameState.NpcDialogUi.IsOpened)
+                    {
+                        _vendorDialogOpenAttempts++;
+                        if (_vendorDialogOpenAttempts > 3)
+                        {
+                            Log.Warn("[TownVendorAndStashTask] Vendor Buy/Sell shop did not open after 3 attempts; closing dialog and switching/skipping vendor.");
+                            _vendorDialogOpenAttempts = 0;
+                            _lastVendorWasUna = !_lastVendorWasUna;
+                            if (_lastInteractedVendorNpcId != 0)
+                                _failedVendorNpcIds.Add(_lastInteractedVendorNpcId);
+                            else
+                            {
+                                _vendoredThisVisit = true;
+                                _needsVendorVisit = false;
+                            }
+                            _pendingVendorDialogNpcId = 0;
+                            _lastInteractedVendorNpcId = 0;
+                            await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.NpcDialogUi.IsOpened, 300, 1, "TownVendorAndStashTask.VendorDialogTimeout");
+                            return true;
+                        }
+
+                        var topics = LokiPoe.InGameState.NpcDialogUi.DialogEntries;
+                        var sellTopic = topics?.FirstOrDefault(t =>
+                            t.Text.Contains("Sell", StringComparison.OrdinalIgnoreCase) ||
+                            t.Text.Contains("Disenchant", StringComparison.OrdinalIgnoreCase) ||
+                            t.Text.Contains("Purchase", StringComparison.OrdinalIgnoreCase) ||
+                            t.Text.Contains("Buy", StringComparison.OrdinalIgnoreCase));
+
+                        if (_vendorDialogOpenAttempts <= 2)
+                        {
+                            Log.InfoFormat("[TownVendorAndStashTask] NpcDialogUi open at vendor (attempt {0}/3). Opening Buy/Sell shop...", _vendorDialogOpenAttempts);
+                            var converseRes = LokiPoe.InGameState.NpcDialogUi.BuyorSellItems();
+                            if (converseRes == LokiPoe.InGameState.ConverseResult.None)
+                            {
+                                await Coroutine.Sleep(500);
+                                return true;
+                            }
+                        }
+
+                        if (sellTopic != null)
+                        {
+                            Log.InfoFormat("[TownVendorAndStashTask] Selecting NPC trade topic '{0}'...", sellTopic.Text);
+                            LokiPoe.InGameState.NpcDialogUi.Converse(sellTopic.Text, true);
+                            await Coroutine.Sleep(500);
+                            return true;
+                        }
+
+                        if (_lastInteractedVendorNpcId != 0)
+                            _failedVendorNpcIds.Add(_lastInteractedVendorNpcId);
+                        _pendingVendorDialogNpcId = 0;
+                        _lastInteractedVendorNpcId = 0;
+                        _vendorDialogOpenAttempts = 0;
+                        await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.NpcDialogUi.IsOpened, 300, 1, "TownVendorAndStashTask.NonTradeDialog");
+                        return true;
+                    }
+
+                    string townId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
+                    bool inAct1Town = string.Equals(townId, "G1_town", StringComparison.OrdinalIgnoreCase);
+                    bool inAct2Town = string.Equals(townId, "G2_town", StringComparison.OrdinalIgnoreCase);
+                    NetworkObject vendor = null;
+
+                    if (inAct1Town)
+                    {
+                        if (!_lastVendorWasUna)
+                        {
+                            vendor = LokiPoe.ObjectManager.GetObjectsByType<Npc>()
+                                .FirstOrDefault(o => o != null && o.IsValid && o.IsTargetable && !_failedVendorNpcIds.Contains(o.Id) &&
+                                                     o.Name != null && o.Name.Contains("Una", StringComparison.OrdinalIgnoreCase));
+                        }
+                        if (vendor == null)
+                        {
+                            vendor = LokiPoe.ObjectManager.GetObjectsByType<Npc>()
+                                .FirstOrDefault(o => o != null && o.IsValid && o.IsTargetable && !_failedVendorNpcIds.Contains(o.Id) &&
+                                                     o.Name != null && o.Name.Contains("Renly", StringComparison.OrdinalIgnoreCase));
+                        }
+                    }
+                    else if (inAct2Town)
+                    {
+                        string[] act2Vendors = _lastVendorWasUna
+                            ? new[] { "Zarka", "Shambrin" }
+                            : new[] { "Shambrin", "Zarka" };
+                        foreach (string vName in act2Vendors)
+                        {
+                            vendor = LokiPoe.ObjectManager.GetObjectsByType<Npc>()
+                                .FirstOrDefault(o => o != null && o.IsValid && o.IsTargetable && !_failedVendorNpcIds.Contains(o.Id) &&
+                                                     o.Name != null && o.Name.Contains(vName, StringComparison.OrdinalIgnoreCase));
+                            if (vendor != null)
+                                break;
+                        }
+                    }
+
+                    if (vendor == null)
+                    {
+                        vendor = Poe2CampaignSpeedrunRouter.FindTownVendor(townId, _failedVendorNpcIds);
+                    }
+
+                    if (vendor == null)
+                    {
+                        var hubPos = Poe2CampaignSpeedrunRouter.GetTownVendorDefaultPosition(townId);
+                        if (hubPos != Vector2i.Zero && LokiPoe.MyPosition.Distance(hubPos) > 28f &&
+                            (!_vendorHubWalkSw.IsRunning || _vendorHubWalkSw.ElapsedMilliseconds < 5000))
+                        {
+                            if (!_vendorHubWalkSw.IsRunning)
+                                _vendorHubWalkSw.Start();
+
+                            if (_runSw.ElapsedMilliseconds >= 3000)
+                            {
+                                _runSw.Restart();
+                                Log.InfoFormat("[TownVendorAndStashTask] Vendor out of perception range in '{0}'; moving toward town hub {1} (dist={2:F1})...",
+                                    townId, hubPos, LokiPoe.MyPosition.Distance(hubPos));
+                            }
+                            PlayerMoverManager.Current?.MoveTowards(hubPos);
+                            await Coroutine.Sleep(50);
+                            return true;
+                        }
+
+                        if (string.Equals(townId, "G3_town", StringComparison.OrdinalIgnoreCase) &&
+                            LokiPoe.MyPosition.X > 1500 &&
+                            await TryCrossPastZigguratGatewayForChoresAsync())
+                        {
+                            return true;
+                        }
+
+                        Log.WarnFormat("[TownVendorAndStashTask] No targetable vendor found in '{0}'; skipping vendor step.", townId);
+                        _vendoredThisVisit = true;
+                        _needsVendorVisit = false;
+                        _needEmergencyDoryaniWaystones = false;
+                        _pendingVendorDialogNpcId = 0;
+                        return false;
+                    }
+
+                    if (await CloseBlockingTownUisAsync(TownInteractionContext.TownVendor, "TownVendorAndStashTask.VendorPreInteract", allowVendorOrHoodedNpcDialog: false))
+                    {
+                        return true;
+                    }
+
+                    _vendorHubWalkSw.Reset();
+                    Vector2i vendorPos = vendor.Position;
+                    float vDist = LokiPoe.MyPosition.Distance(vendorPos);
+                    if (vDist > 16f)
+                    {
+                        if (_runSw.ElapsedMilliseconds >= 3000)
+                        {
+                            _runSw.Restart();
+                            Log.InfoFormat("[TownVendorAndStashTask] Moving to vendor '{0}' at {1} (dist={2:F1})...",
+                                vendor?.Name ?? "Renly", vendorPos, vDist);
+                        }
+                        bool moved = PlayerMoverManager.Current?.MoveTowards(vendorPos) ?? false;
+                        if (!moved)
+                            await Coroutines.FinishCurrentAction(true);
+                        await Coroutine.Sleep(50);
+                        return true;
+                    }
+
+                    _lastInteractedVendorNpcId = vendor.Id;
+                    _pendingVendorDialogNpcId = vendor.Id;
+                    _vendorDialogOpenAttempts = 0;
+                    Log.InfoFormat("[TownVendorAndStashTask] Interacting with vendor '{0}' to trade & inspect stock...", vendor.Name);
+                    await Coroutines.InteractWith(vendor, false);
+                    await Coroutine.Sleep(500);
+                    if (!LokiPoe.InGameState.NpcDialogUi.IsOpened &&
+                        !LokiPoe.InGameState.NPCBuyWindowUi.IsOpened &&
+                        !LokiPoe.InGameState.DisenchantUi.IsOpened)
+                    {
+                        await CloseBlockingTownUisAsync(TownInteractionContext.TownVendor, "TownVendorAndStashTask.VendorPostInteractFail", allowVendorOrHoodedNpcDialog: false);
+                    }
+                    return true;
+                }
+            }
+
+            // 2. STASHING PHASE: Walk ONCE to Stash after Identify + Sell to deposit Currency, Gems, Uniques, & Rare Keepers
+            _protectReforgeIngredientsInStash = inEndgameHubActive && !_reforgedEndgameThisVisit;
+
+            if (!_stashedThisVisit)
+            {
+                if (!LokiPoe.InGameState.StashUi.IsOpened)
+                {
+                    var preMainItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                        ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                    bool hasStashableItems = preMainItems != null &&
+                        preMainItems.Any(i => i != null && !_failedStashItemIds.Contains(i.LocalId) && ShouldStashItem(i));
+                    bool needsGemScan = !_pulledUncutGemsThisVisit &&
+                        _uncutGemPullCountThisVisit < 6 &&
+                        ShouldScanStashForUncutGems();
+                    bool needsEndgameSupply = !_replenishedEndgameSuppliesThisVisit &&
+                        ShouldReplenishEndgameSuppliesFromStash(preMainItems);
+                    bool needsStashCleanup = inEndgameHubActive && !_cleanedDumpThisVisit;
+
+                    if (!hasStashableItems && !needsGemScan && !needsEndgameSupply && !needsStashCleanup)
+                    {
+                        Log.Debug("[TownVendorAndStashTask] Skipping Stash visit (no stashable items, gem scan, or endgame supply needed).");
+                        _stashedThisVisit = true;
+                        return false;
+                    }
+
+                    var stashObj = LokiPoe.ObjectManager.Objects
+                        .FirstOrDefault(o => o != null && o.IsValid && o.IsTargetable && o.Distance < 300f &&
+                                            (o.Name.Contains("Stash", StringComparison.OrdinalIgnoreCase) ||
+                                             (o.Metadata != null && o.Metadata.Contains("Stash", StringComparison.OrdinalIgnoreCase))));
+
+                    if (stashObj != null)
+                    {
+                        if (await CloseBlockingTownUisAsync(TownInteractionContext.Stash, "TownVendorAndStashTask.StashPreInteract"))
+                        {
+                            return true;
+                        }
+
+                        if (stashObj.Distance > 16f)
+                        {
+                            PlayerMoverManager.Current?.MoveTowards(stashObj.Position);
+                            await Coroutine.Sleep(60);
+                            return true;
+                        }
+
+                        Log.InfoFormat("[TownVendorAndStashTask] Interacting with Stash object '{0}' at {1}...", stashObj.Name, stashObj.Position);
+                        await Coroutines.InteractWith(stashObj, false);
+                        await Coroutine.Sleep(600);
+
+                        if (!LokiPoe.InGameState.StashUi.IsOpened)
+                        {
+                            _stashOpenFailAttempts++;
+                            var postUi = CaptureBlockingTownUiState();
+                            var postBlocking = GetBlockingUiNamesForContext(postUi, TownInteractionContext.Stash);
+                            if (postBlocking.Count > 0 || LokiPoe.StateManager.IsEscapeStateActive || _stashOpenFailAttempts >= 2)
+                            {
+                                Log.WarnFormat("[TownVendorAndStashTask] StashUi did not open after InteractWith (attempt={0}, blocking=[{1}], escape={2}); closing blocking UI(s) cleanly.",
+                                    _stashOpenFailAttempts,
+                                    postBlocking.Count > 0 ? string.Join(", ", postBlocking) : "None",
+                                    LokiPoe.StateManager.IsEscapeStateActive);
+                                await CloseBlockingTownUisAsync(
+                                    TownInteractionContext.Stash,
+                                    "TownVendorAndStashTask.PostStashInteractFail",
+                                    forceCloseAllFallback: _stashOpenFailAttempts >= 2);
+                            }
+
+                            if (_stashOpenFailAttempts >= 5)
+                            {
+                                Log.WarnFormat("[TownVendorAndStashTask] StashUi failed to open after {0} attempts; skipping Stash phase this visit to avoid blocking town/map tasks.", _stashOpenFailAttempts);
+                                _stashOpenFailAttempts = 0;
+                                _stashedThisVisit = true;
+                                return false;
+                            }
+                        }
+                        else
+                        {
+                            _stashOpenFailAttempts = 0;
+                        }
+                        return true;
+                    }
+                    else
+                    {
+                        if (string.Equals(LokiPoe.CurrentWorldArea?.Id, "G3_town", StringComparison.OrdinalIgnoreCase) &&
+                            LokiPoe.MyPosition.X > 1500 &&
+                            await TryCrossPastZigguratGatewayForChoresAsync())
+                        {
+                            return true;
+                        }
+                        _stashedThisVisit = true;
+                        return false;
+                    }
+                }
+
+                // StashUi is open! Audit affinities once, run <3s 0-RNG rescues, and select CRAFT or Quad DUMP tab before FastMove
+                _stashOpenFailAttempts = 0;
+                AuditStashAffinitiesOnce();
+                if (!_ranZeroRngCraftThisVisit)
+                {
+                    _ranZeroRngCraftThisVisit = true;
+                    if (await Poe2AutoCraftingEngine.TryExecuteImmediateZeroRngStashPassAsync(ForbiddenRitesSettings.Instance))
+                    {
+                        _switchedToDumpTabThisVisit = false;
+                        return true;
+                    }
+                }
+
+                var mainCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
+                var stashableItems = mainCtrl?.Inventory?.Items
+                    ?.Where(i => i != null && !_failedStashItemIds.Contains(i.LocalId) && ShouldStashItem(i))
+                    .ToList();
+
+                bool IsCraftStashCandidate(Item item) =>
+                    item != null && item.IsValid &&
+                    (Poe2AutoCraftingEngine.IsHighIlvlChaseCraftingBase(item, ForbiddenRitesSettings.Instance) ||
+                     Poe2LootTriageEngine.ClassifyBackpackItem(item, ForbiddenRitesSettings.Instance) == ItemTriageDisposition.CraftableCandidate);
+
+                var craftItems = stashableItems?.Where(IsCraftStashCandidate).ToList() ?? new List<Item>();
+                var preferredCraftTab = craftItems.Count > 0
+                    ? Poe2AutoCraftingEngine.ResolveCraftOrDumpStashTab(LokiPoe.InstanceInfo.StashTabs)
+                    : null;
+
+                List<Item> batchSourceItems;
+                bool stashingCraftBatch = false;
+                if (craftItems.Count > 0 && preferredCraftTab != null && !string.IsNullOrEmpty(preferredCraftTab.DisplayName))
+                {
+                    if (LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayIndex != preferredCraftTab.DisplayIndex)
+                    {
+                        Log.InfoFormat("[TownVendorAndStashTask] Switching to Craft tab '{0}' (Index={1}) to deposit {2} crafting candidate(s).",
+                            preferredCraftTab.DisplayName, preferredCraftTab.DisplayIndex, craftItems.Count);
+                        LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(preferredCraftTab.DisplayIndex);
+                        await Coroutine.Sleep(250);
+                        return true;
+                    }
+                    batchSourceItems = craftItems;
+                    stashingCraftBatch = true;
+                }
+                else
+                {
+                    if (!_switchedToDumpTabThisVisit)
+                    {
+                        _switchedToDumpTabThisVisit = true;
+                        _fallbackStashTabIdx = 0;
+                        _triedFallbackStashTabIndices.Clear();
+
+                        var quadDumpTab = Poe2AutoCraftingEngine.GetTopLevelStashTabs(LokiPoe.InstanceInfo.StashTabs)
+                            .Where(t => t != null && t.TabType == InventoryTabType.Quad && !IsProtectedFromDump(t.DisplayName))
+                            .OrderByDescending(t => string.Equals(t.DisplayName?.Trim(), "DUMP", StringComparison.OrdinalIgnoreCase))
+                            .FirstOrDefault();
+
+                        var curTab = LokiPoe.InGameState.StashUi.StashTabInfo;
+                        bool alreadyOnBestDump = curTab != null && curTab.TabType == InventoryTabType.Quad &&
+                            (quadDumpTab == null || curTab.DisplayIndex == quadDumpTab.DisplayIndex);
+
+                        if (!alreadyOnBestDump && quadDumpTab != null && !string.IsNullOrEmpty(quadDumpTab.DisplayName))
+                        {
+                            Log.InfoFormat("[TownVendorAndStashTask] Switching to Quad dump tab '{0}' (Index={1}) before stashing.",
+                                quadDumpTab.DisplayName, quadDumpTab.DisplayIndex);
+                            LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(quadDumpTab.DisplayIndex);
+                            await Coroutine.Sleep(250);
+                            return true;
+                        }
+                    }
+                    batchSourceItems = stashableItems;
+                }
+
+                // Batch FastMove items into Stash (up to 12 per tick; on Affinity-full FastMove failure, place directly into open Quad/Normal tab)
+                if (batchSourceItems != null && batchSourceItems.Count > 0)
+                {
+                    int batchLimit = Math.Min(12, batchSourceItems.Count);
+                    for (int idx = 0; idx < batchLimit; idx++)
+                    {
+                        var itemToStash = batchSourceItems[idx];
+                        if (itemToStash == null || !itemToStash.IsValid)
+                            continue;
+
+                        int targetLocalId = itemToStash.LocalId;
+                        string itemLabel = itemToStash.FullName ?? itemToStash.Name ?? string.Empty;
+                        string itemCls = itemToStash.Class ?? string.Empty;
+                        if (itemLabel.Contains("Simulacrum", StringComparison.OrdinalIgnoreCase) ||
+                            itemLabel.Contains("Delirium", StringComparison.OrdinalIgnoreCase) ||
+                            itemLabel.Contains("Distilled", StringComparison.OrdinalIgnoreCase) ||
+                            itemLabel.Contains("Emotion", StringComparison.OrdinalIgnoreCase) ||
+                            itemCls.Contains("Delirium", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _stashedDeliriumItemThisVisit = true;
+                        }
+
+                        Log.InfoFormat("[TownVendorAndStashTask] Stashing '{0}' ({1})...", itemLabel, itemCls);
+                        mainCtrl.FastMove(targetLocalId);
+                        await HumanFastMoveDelayAsync();
+
+                        bool stillInBackpack = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                            ?.Any(i => i != null && i.LocalId == targetLocalId) ?? false;
+
+                        if (stillInBackpack)
+                        {
+                            // PoE2 FastMove routes affinity-matched items to their Affinity tab even when Quad/DUMP is open.
+                            // If the open tab is a grid tab (Quad/Normal/Premium) and has room, place directly via Pickup -> PlaceCursorInto!
+                            var curTabInfo = LokiPoe.InGameState.StashUi.StashTabInfo;
+                            bool onGridTab = curTabInfo != null &&
+                                (curTabInfo.TabType == InventoryTabType.Quad ||
+                                 curTabInfo.TabType == InventoryTabType.Normal ||
+                                 curTabInfo.TabType == InventoryTabType.Premium);
+                            var stashCtrl = LokiPoe.InGameState.StashUi.InventoryControl;
+                            var liveBpItem = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                                ?.FirstOrDefault(i => i != null && i.IsValid && i.LocalId == targetLocalId);
+
+                            if (onGridTab && liveBpItem != null && stashCtrl?.Inventory != null &&
+                                stashCtrl.Inventory.CanFitItem(liveBpItem.Size, out int fitCol, out int fitRow))
+                            {
+                                if (LokiPoe.InGameState.CursorItemOverlay.Item != null)
+                                {
+                                    mainCtrl.PlaceCursorInto();
+                                    await Coroutine.Sleep(140);
+                                }
+                                if (LokiPoe.InGameState.CursorItemOverlay.Item == null)
+                                {
+                                    mainCtrl.Pickup(targetLocalId);
+                                    await Coroutine.Sleep(150);
+                                    if (LokiPoe.InGameState.CursorItemOverlay.Item != null)
+                                    {
+                                        stashCtrl.PlaceCursorInto(fitCol, fitRow);
+                                        await Coroutine.Sleep(180);
+                                        if (LokiPoe.InGameState.CursorItemOverlay.Item != null)
+                                        {
+                                            mainCtrl.PlaceCursorInto();
+                                            await Coroutine.Sleep(150);
+                                        }
+                                    }
+                                }
+
+                                stillInBackpack = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                                    ?.Any(i => i != null && i.LocalId == targetLocalId) ?? false;
+                                if (!stillInBackpack)
+                                {
+                                    Log.InfoFormat("[TownVendorAndStashTask] Placed '{0}' directly into '{1}' ({2},{3}) via Affinity-full fallback.",
+                                        itemLabel, curTabInfo.DisplayName, fitCol, fitRow);
+                                    _normalQuadTabsCheckedForTabletsSinceDeposit = false;
+                                    continue;
+                                }
+                            }
+
+                            if (curTabInfo != null)
+                                _triedFallbackStashTabIndices.Add(curTabInfo.DisplayIndex);
+
+                            var fallbackTabs = Poe2AutoCraftingEngine.GetTopLevelStashTabs(LokiPoe.InstanceInfo.StashTabs)
+                                .Where(t => t != null && !string.IsNullOrEmpty(t.DisplayName) &&
+                                            (t.TabType == InventoryTabType.Quad ||
+                                             t.TabType == InventoryTabType.Normal ||
+                                             t.TabType == InventoryTabType.Premium) &&
+                                            (stashingCraftBatch || (!IsProtectedFromDump(t.DisplayName) &&
+                                             t.DisplayName.IndexOf("CRAFT", StringComparison.OrdinalIgnoreCase) < 0)) &&
+                                            !_triedFallbackStashTabIndices.Contains(t.DisplayIndex))
+                                .OrderByDescending(t => stashingCraftBatch && string.Equals(t.DisplayName.Trim(), "CRAFT", StringComparison.OrdinalIgnoreCase) ? 2 : 0)
+                                .ThenByDescending(t => !stashingCraftBatch && string.Equals(t.DisplayName.Trim(), "DUMP", StringComparison.OrdinalIgnoreCase) ? 2 : 0)
+                                .ThenByDescending(t => t.TabType == InventoryTabType.Quad ? 1 : 0)
+                                .ToList();
+
+                            if (fallbackTabs.Count > 0)
+                            {
+                                var nextTab = fallbackTabs[0];
+                                _fallbackStashTabIdx++;
+                                _triedFallbackStashTabIndices.Add(nextTab.DisplayIndex);
+                                Log.WarnFormat("[TownVendorAndStashTask] Stash tab '{0}' full/affinity-blocked for '{1}'. Switching to fallback tab '{2}'.",
+                                    curTabInfo?.DisplayName ?? "Unknown", itemLabel, nextTab.DisplayName);
+                                LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(nextTab.DisplayIndex);
+                                await Coroutine.Sleep(220);
+                            }
+                            else
+                            {
+                                Log.WarnFormat("[TownVendorAndStashTask] Could not stash '{0}' (all fallback tabs full); skipping for this visit.",
+                                    itemLabel);
+                                _failedStashItemIds.Add(targetLocalId);
+                            }
+                            break;
+                        }
+                        else
+                        {
+                            _normalQuadTabsCheckedForTabletsSinceDeposit = false;
+                        }
+                    }
+                    return true;
+                }
+                else
+                {
+                    if (!_pulledUncutGemsThisVisit && _uncutGemPullCountThisVisit < 6)
+                    {
+                        _pulledUncutGemsThisVisit = true;
+                        int pulled = await TryWithdrawNeededUncutGemsFromStashAsync();
+                        if (pulled > 0)
+                        {
+                            _uncutGemPullCountThisVisit += pulled;
+                            _pulledUncutGemsThisVisit = false;
+                            await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.StashUi.IsOpened, 250, 1, "TownVendorAndStashTask.PostGemPullStash");
+                            return true;
+                        }
+                    }
+
+                    if (!_replenishedEndgameSuppliesThisVisit)
+                    {
+                        _replenishedEndgameSuppliesThisVisit = true;
+                        await TryReplenishEndgameSuppliesFromStashAsync();
+                    }
+
+                    if (inEndgameHubActive && !_auditedSimulacrumThisVisit && _stashedDeliriumItemThisVisit)
+                    {
+                        _auditedSimulacrumThisVisit = true;
+                        _simulacrumAuditCooldownSw.Restart();
+                        await AuditSimulacrumProgressInStashAsync();
+                    }
+
+                    if (ForbiddenRitesSettings.Instance.EnableMarketAndMerchantAutomation)
+                    {
+                        if (!Poe2MarketAndMerchantEngine.CurrentBankroll.StashScanned)
+                        {
+                            var currTabForAudit = Poe2AutoCraftingEngine.GetTopLevelStashTabs(LokiPoe.InstanceInfo.StashTabs)
+                                .FirstOrDefault(t => t != null && t.TabType == InventoryTabType.Currency);
+                            if (currTabForAudit != null && LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayIndex != currTabForAudit.DisplayIndex)
+                            {
+                                LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(currTabForAudit.DisplayIndex);
+                                await Coroutine.Sleep(280);
+                            }
+                        }
+                        Poe2MarketAndMerchantEngine.AuditBankroll(ForbiddenRitesSettings.Instance);
+                        Poe2MarketAndMerchantEngine.GenerateAndExportBiSSecurableLinks(ForbiddenRitesSettings.Instance, forceExport: false);
+                    }
+
+                    if (inEndgameHubActive && ForbiddenRitesSettings.Instance.EnableAutoCrafting)
+                    {
+                        await Poe2AutoCraftingEngine.TryExecuteBatchedStashCraftingPassAsync(ForbiddenRitesSettings.Instance);
+                    }
+
+                    // Only run multi-tab Dump Cleanup when Gold is low (<150k) or every 45+ minutes (avoids robotic tab-cycling every town visit)
+                    bool needGoldOrPeriodicCleanup = (LokiPoe.InstanceInfo.PlayerGolds < 150_000) ||
+                        (_dumpCleanupCooldownSw.IsRunning && _dumpCleanupCooldownSw.Elapsed.TotalMinutes >= 45.0);
+                    if (inEndgameHubActive && !_cleanedDumpThisVisit && needGoldOrPeriodicCleanup)
+                    {
+                        _cleanupPassesThisVisit++;
+                        var (pulled, moreCleanup) = await TryWithdrawDumpCleanupBatchAsync();
+                        if (pulled > 0)
+                        {
+                            bool doneAllTabs = !moreCleanup || _cleanupPassesThisVisit >= 10;
+                            _cleanedDumpThisVisit = doneAllTabs;
+                            if (doneAllTabs)
+                            {
+                                _cleanupPassesThisVisit = 0;
+                                _dumpCleanupCooldownSw.Restart();
+                            }
+                            Log.InfoFormat("[TownVendorAndStashTask] Withdrew {0} obsolete stash item(s) to sell to Doryani for Gold (moreRemaining={1}).",
+                                pulled, !doneAllTabs);
+                            _vendoredThisVisit = false;
+                            _needsVendorVisit = true;
+                            _stashedThisVisit = doneAllTabs;
+                            await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.StashUi.IsOpened, 300, 1, "TownVendorAndStashTask.CleanupToVendor");
+                            return true;
+                        }
+                        _cleanedDumpThisVisit = true;
+                        _cleanupPassesThisVisit = 0;
+                        _dumpCleanupCooldownSw.Restart();
+                    }
+
+                    Log.Info("[TownVendorAndStashTask] Stashing complete. Closing StashUi.");
+                    _stashedThisVisit = true;
+                    await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.StashUi.IsOpened, 300, 1, "TownVendorAndStashTask.StashingDone");
+                    return true;
+                }
+            }
+
+            // 3. ENDGAME 3-TO-1 WAYSTONE / TABLET REFORGING PHASE (ReforgingBenchUi)
+            if (!_reforgedEndgameThisVisit)
+            {
+                if (!inEndgameHubActive)
+                {
+                    _reforgedEndgameThisVisit = true;
+                }
+                else
+                {
+                    if (LokiPoe.InGameState.StashUi.IsOpened)
+                    {
+                        await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.StashUi.IsOpened, 250, 1, "TownVendorAndStashTask.CloseStashBeforeReforge");
+                        return true;
+                    }
+
+                    var bpReforgeItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                        ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                    bool shouldReforgeNow = ShouldRunEndgameBenchReforge(bpReforgeItems, out string reforgeReason);
+
+                    if (!shouldReforgeNow)
+                    {
+                        if (LokiPoe.InGameState.ReforgingBenchUi.IsOpened)
+                        {
+                            await UiEscapeGuard.SafeCloseUiAsync(
+                                () => LokiPoe.InGameState.ReforgingBenchUi.IsOpened || LokiPoe.InGameState.InventoryUi.IsOpened,
+                                250, 2, "TownVendorAndStashTask.ReforgeDoneClose");
+                        }
+                        _reforgedEndgameThisVisit = true;
+                        _protectReforgeIngredientsInStash = false;
+                        if (_didReforgeAnyThisVisit && !_postReforgeStashCleanupDoneThisVisit)
+                        {
+                            var postItems = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                            if (postItems != null && postItems.Any(i => i != null && i.IsValid && !i.IsIdentified && !i.IsCorrupted &&
+                                (WaystoneManager.IsWaystone(i) || TabletManager.IsTablet(i))))
+                            {
+                                _identifiedAtHoodedOneThisVisit = false;
+                            }
+                            if (postItems != null && postItems.Any(i => i != null && !_failedStashItemIds.Contains(i.LocalId) && ShouldStashItem(i)))
+                            {
+                                _postReforgeStashCleanupDoneThisVisit = true;
+                                _stashedThisVisit = false;
+                _cleanedDumpThisVisit = false;
+                                _switchedToDumpTabThisVisit = false;
+                            }
+                        }
+                    }
+                    else if (LokiPoe.InGameState.ReforgingBenchUi.IsOpened)
+                    {
+                        if (!LokiPoe.InGameState.InventoryUi.IsOpened)
+                        {
+                            LokiPoe.Input.SimulateKeyEvent(LokiPoe.Input.Binding.open_inventory_panel, true, false, false);
+                            await Coroutine.Sleep(220);
+                        }
+
+                        Log.InfoFormat("[TownVendorAndStashTask] Running 3-to-1 Reforging Bench pass ({0})...", reforgeReason);
+                        bool didReforge = await Poe2CraftingAndTownLogistics.ExecuteReforgingBenchPipelineAsync();
+                        if (didReforge)
+                        {
+                            _didReforgeAnyThisVisit = true;
+                        }
+                        else
+                        {
+                            await UiEscapeGuard.SafeCloseUiAsync(
+                                () => LokiPoe.InGameState.ReforgingBenchUi.IsOpened || LokiPoe.InGameState.InventoryUi.IsOpened,
+                                250, 2, "TownVendorAndStashTask.ReforgeFinished");
+                            _reforgedEndgameThisVisit = true;
+                            _protectReforgeIngredientsInStash = false;
+
+                            var postReforgeItems = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                            if (postReforgeItems != null && postReforgeItems.Any(i => i != null && i.IsValid && !i.IsIdentified && !i.IsCorrupted &&
+                                (WaystoneManager.IsWaystone(i) || TabletManager.IsTablet(i))))
+                            {
+                                _identifiedAtHoodedOneThisVisit = false;
+                            }
+                            if (!_postReforgeStashCleanupDoneThisVisit && postReforgeItems != null &&
+                                postReforgeItems.Any(i => i != null && !_failedStashItemIds.Contains(i.LocalId) && ShouldStashItem(i)))
+                            {
+                                _postReforgeStashCleanupDoneThisVisit = true;
+                                _stashedThisVisit = false;
+                _cleanedDumpThisVisit = false;
+                                _switchedToDumpTabThisVisit = false;
+                            }
+                        }
+                        return true;
+                    }
+                    else
+                    {
+                        var benchObj = LokiPoe.ObjectManager.Objects
+                            .Where(o => o != null && o.IsValid && o.IsTargetable && o.Distance <= 280f &&
+                                        ((o.Name ?? string.Empty).Contains("Reforging", StringComparison.OrdinalIgnoreCase) ||
+                                         (o.Metadata ?? string.Empty).Contains("Reforging", StringComparison.OrdinalIgnoreCase)))
+                            .OrderBy(o => o.Distance)
+                            .FirstOrDefault();
+
+                        if (benchObj == null || _reforgeBenchOpenAttempts >= 2)
+                        {
+                            _reforgedEndgameThisVisit = true;
+                            _protectReforgeIngredientsInStash = false;
+                            if (!_postReforgeStashCleanupDoneThisVisit && bpReforgeItems != null &&
+                                bpReforgeItems.Any(i => i != null && !_failedStashItemIds.Contains(i.LocalId) && ShouldStashItem(i)))
+                            {
+                                _postReforgeStashCleanupDoneThisVisit = true;
+                                _stashedThisVisit = false;
+                _cleanedDumpThisVisit = false;
+                                _switchedToDumpTabThisVisit = false;
+                            }
+                        }
+                        else
+                        {
+                            if (await CloseBlockingTownUisAsync(TownInteractionContext.ReforgingBench, "TownVendorAndStashTask.ReforgePreInteract"))
+                            {
+                                return true;
+                            }
+                            if (benchObj.Distance > 16f)
+                            {
+                                PlayerMoverManager.Current?.MoveTowards(benchObj.Position);
+                                await Coroutine.Sleep(60);
+                                return true;
+                            }
+                            _reforgeBenchOpenAttempts++;
+                            Log.InfoFormat("[TownVendorAndStashTask] Interacting with '{0}' for 3-to-1 reforging ({1}, attempt {2}/2)...",
+                                benchObj.Name, reforgeReason, _reforgeBenchOpenAttempts);
+                            await Coroutines.InteractWith(benchObj, false);
+                            await Coroutine.Sleep(550);
+                            if (!LokiPoe.InGameState.ReforgingBenchUi.IsOpened)
+                            {
+                                await CloseBlockingTownUisAsync(TownInteractionContext.ReforgingBench, "TownVendorAndStashTask.ReforgePostInteractFail");
+                            }
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            // 4. POST-STASH EMERGENCY WAYSTONE SUSTAIN GUARD:
+            // Only revisit Doryani for backup Waystones if Stash + Reforge still left 0 runnable Waystones in backpack!
+            if (inEndgameHubActive && _stashedThisVisit && _reforgedEndgameThisVisit && !_boughtDoryaniWaystonesThisVisit)
+            {
+                var finalBpItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                    ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                bool hasWisdom = WaystoneManager.HasWisdomScroll(finalBpItems);
+                bool hasRunnableWs = finalBpItems != null &&
+                    finalBpItems.Any(w => WaystoneManager.CanIdentifyOrUseInMapDevice(w, allowUnidentified: hasWisdom) &&
+                                          !WaystoneManager.HasLethalModifier(w));
+                if (hasRunnableWs)
+                {
+                    _boughtDoryaniWaystonesThisVisit = true;
+                }
+                else
+                {
+                    Log.Info("[TownVendorAndStashTask] 0 runnable Waystones in backpack after Stash + Reforge; visiting Doryani once for emergency Waystones.");
+                    _needEmergencyDoryaniWaystones = true;
+                    _vendoredThisVisit = false;
+                    _needsVendorVisit = true;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private async Task<bool> TryCrossPastZigguratGatewayForChoresAsync()
+        {
+            var pastGateway = LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
+                .FirstOrDefault(t => t != null && t.IsValid && t.IsTargetable &&
+                    ((t.Metadata ?? string.Empty).Contains("TimePortalPast", StringComparison.OrdinalIgnoreCase) ||
+                     (t.Name ?? string.Empty).Contains("Gateway", StringComparison.OrdinalIgnoreCase)));
+            if (pastGateway == null)
+                return false;
+
+            if (await CloseBlockingTownUisAsync(TownInteractionContext.ReturnPortal, "TownVendorAndStashTask.PastGatewayPreInteract"))
+                return true;
+
+            if (LokiPoe.MyPosition.Distance(pastGateway.Position) > 16f)
+            {
+                if (_runSw.ElapsedMilliseconds >= 3000)
+                {
+                    _runSw.Restart();
+                    Log.InfoFormat("[TownVendorAndStashTask] Past Ziggurat has no Stash/Vendor; moving to Gateway at {0} (dist={1:F1}) to cross to Present G3_town...",
+                        pastGateway.Position, pastGateway.Distance);
+                }
+                PlayerMoverManager.Current?.MoveTowards(pastGateway.Position);
+                await Coroutine.Sleep(50);
+                return true;
+            }
+
+            Log.Info("[TownVendorAndStashTask] Crossing Past Ziggurat Gateway to Present G3_town for Stash/Vendor...");
+            bool ok = await Coroutines.InteractWith(pastGateway, false);
+            if ((!ok || !pastGateway.IsHighlightable) && pastGateway.IsValid)
+            {
+                var rc = pastGateway.Components?.RenderComponent;
+                float tx = rc != null && rc.InteractCenterWorld != Vector3.Zero ? rc.InteractCenterWorld.X : pastGateway.Position.X * 10.869565f;
+                float ty = rc != null && rc.InteractCenterWorld != Vector3.Zero ? rc.InteractCenterWorld.Y : pastGateway.Position.Y * 10.869565f;
+                float tz = rc != null && rc.InteractCenterWorld != Vector3.Zero ? rc.InteractCenterWorld.Z + 40f : LokiPoe.ClientFunctions.GetHeightAt(pastGateway.Position.X, pastGateway.Position.Y) + 50f;
+                LokiPoe.ClientFunctions.WorldToScreen(tx, ty, tz, out int sx, out int sy);
+                if (sx > 0 && sy > 0)
+                {
+                    await Humanizer.HumanClickLmbAsync(sx, sy);
+                }
+            }
+            await Coroutine.Sleep(800);
+            return true;
+        }
+
+        private static void AuditStashAffinitiesOnce()
+        {
+            if (_auditedStashAffinities) return;
+            _auditedStashAffinities = true;
+
+            try
+            {
+                var ownedTypes = LokiPoe.InstanceInfo.StashTabs
+                    .Where(t => t != null)
+                    .Select(t => t.TabType)
+                    .ToHashSet();
+
+                var expected = new (InventoryTabType Tab, LokiPoe.StashTabAffinitiesEnum Affinity, string Label)[]
+                {
+                    (InventoryTabType.Currency, LokiPoe.StashTabAffinitiesEnum.Corrency, "Currency"),
+                    (InventoryTabType.Map, LokiPoe.StashTabAffinitiesEnum.Map, "Waystone/Map"),
+                    (InventoryTabType.Fragment, LokiPoe.StashTabAffinitiesEnum.Fragment, "Fragment"),
+                    (InventoryTabType.SocketableStash, LokiPoe.StashTabAffinitiesEnum.Augment, "Augment"),
+                    (InventoryTabType.RitualStash, LokiPoe.StashTabAffinitiesEnum.Ritual, "Ritual"),
+                    (InventoryTabType.Delirium, LokiPoe.StashTabAffinitiesEnum.Delirium, "Delirium"),
+                    (InventoryTabType.BreachStash, LokiPoe.StashTabAffinitiesEnum.Breach, "Breach"),
+                    (InventoryTabType.Essence, LokiPoe.StashTabAffinitiesEnum.Essence, "Essence"),
+                    (InventoryTabType.ExpeditionStash, LokiPoe.StashTabAffinitiesEnum.ExpeditionLocker, "Expedition"),
+                    (InventoryTabType.Gem, LokiPoe.StashTabAffinitiesEnum.Gem, "Gem"),
+                    (InventoryTabType.AbyssStash, LokiPoe.StashTabAffinitiesEnum.Abyss, "Abyss"),
+                    (InventoryTabType.Flask, LokiPoe.StashTabAffinitiesEnum.Flask, "Flask"),
+                };
+
+                var missing = new List<string>();
+                foreach (var (tab, affinity, label) in expected)
+                {
+                    if (ownedTypes.Contains(tab) && !LokiPoe.InstanceInfo.StashTabAffinities.IsAffinityActive(affinity))
+                        missing.Add(label);
+                }
+
+                if (missing.Count > 0)
+                    Log.WarnFormat("[TownVendorAndStashTask] Stash Affinity Audit: missing active affinities for owned tabs: {0}. Enable them in Stash Tab Settings!", string.Join(", ", missing));
+                else
+                    Log.Info("[TownVendorAndStashTask] Stash Affinity Audit: all owned specialized tabs have active affinities.");
+            }
+            catch (Exception ex)
+            {
+                Log.DebugFormat("[TownVendorAndStashTask] Stash Affinity Audit skipped: {0}", ex.Message);
+            }
+        }
+
+        private static readonly Stopwatch _stashGemScanCooldownSw = new Stopwatch();
+        private static int _lastStashGemScanLevel = -1;
+
+        private static bool ShouldScanStashForUncutGems()
+        {
+            int playerLevel = LokiPoe.Me?.Level ?? 1;
+            if (_stashGemScanCooldownSw.IsRunning &&
+                _stashGemScanCooldownSw.Elapsed.TotalMinutes < 5.0 &&
+                _lastStashGemScanLevel == playerLevel)
+            {
+                return false;
+            }
+
+            EngraveUncutGemTask.HasMissingUnlockedCoreSkills(out bool needActive, out bool needSpirit);
+            bool needSupport = EngraveUncutGemTask.HasAnyOpenSupportSocketOnCoreSkills();
+            if (!needActive && !needSpirit && !needSupport)
+                return false;
+
+            var bpItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                       ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items
+                       ?? Enumerable.Empty<Item>();
+            if (bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut", StringComparison.OrdinalIgnoreCase) &&
+                                 !(i.Name ?? "").Contains("Spirit", StringComparison.OrdinalIgnoreCase) &&
+                                 !(i.Name ?? "").Contains("Support", StringComparison.OrdinalIgnoreCase)))
+                needActive = false;
+            if (bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut Spirit", StringComparison.OrdinalIgnoreCase)))
+                needSpirit = false;
+            if (bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut Support", StringComparison.OrdinalIgnoreCase)))
+                needSupport = false;
+
+            return needActive || needSpirit || needSupport;
+        }
+
+        private static async Task<int> TryWithdrawNeededUncutGemsFromStashAsync()
+        {
+            if (!LokiPoe.InGameState.StashUi.IsOpened)
+                return 0;
+
+            int playerLevel = LokiPoe.Me?.Level ?? 1;
+            if (_stashGemScanCooldownSw.IsRunning &&
+                _stashGemScanCooldownSw.Elapsed.TotalMinutes < 30.0 &&
+                _lastStashGemScanLevel == playerLevel)
+            {
+                return 0;
+            }
+
+            EngraveUncutGemTask.HasMissingUnlockedCoreSkills(out bool needActive, out bool needSpirit);
+            bool needSupport = EngraveUncutGemTask.HasAnyOpenSupportSocketOnCoreSkills();
+            if (!needActive && !needSpirit && !needSupport)
+                return 0;
+
+            var bpItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                       ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items
+                       ?? Enumerable.Empty<Item>();
+            if (bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut", StringComparison.OrdinalIgnoreCase) &&
+                                 !(i.Name ?? "").Contains("Spirit", StringComparison.OrdinalIgnoreCase) &&
+                                 !(i.Name ?? "").Contains("Support", StringComparison.OrdinalIgnoreCase)))
+                needActive = false;
+            if (bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut Spirit", StringComparison.OrdinalIgnoreCase)))
+                needSpirit = false;
+            if (bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut Support", StringComparison.OrdinalIgnoreCase)))
+                needSupport = false;
+
+            if (!needActive && !needSpirit && !needSupport)
+                return 0;
+
+            int withdrawnCount = 0;
+
+            var tabs = LokiPoe.InstanceInfo.StashTabs
+                .Where(t => t != null && !string.IsNullOrEmpty(t.DisplayName) &&
+                            (t.TabType == InventoryTabType.Quad || t.TabType == InventoryTabType.Normal ||
+                             t.TabType.ToString().Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
+                             t.DisplayName.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
+                             t.DisplayName.Contains("Skill", StringComparison.OrdinalIgnoreCase)))
+                .OrderByDescending(t => t.TabType.ToString().Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
+                                        t.DisplayName.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
+                                        t.DisplayName.Contains("Skill", StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(t => string.Equals(t.DisplayName, LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayName, StringComparison.OrdinalIgnoreCase))
+                .Take(3)
+                .ToList();
+
+            _stashGemScanCooldownSw.Restart();
+            _lastStashGemScanLevel = playerLevel;
+
+            foreach (var tab in tabs)
+            {
+                if (!needActive && !needSpirit && !needSupport)
+                    break;
+
+                if (!string.Equals(LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayName, tab.DisplayName, StringComparison.OrdinalIgnoreCase))
+                {
+                    LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(tab.DisplayName);
+                    await Coroutine.Sleep(250);
+                }
+
+                var stashCtrl = LokiPoe.InGameState.StashUi.InventoryControl;
+                var stashItems = stashCtrl?.Inventory?.Items?.Where(i => i != null && i.IsValid).ToList();
+                if (stashItems == null || stashItems.Count == 0)
+                    continue;
+
+                if (needActive)
+                {
+                    var uncutSkill = stashItems
+                        .Where(i => ((i.Class ?? "").Contains("Uncut", StringComparison.OrdinalIgnoreCase) || (i.Name ?? "").Contains("Uncut", StringComparison.OrdinalIgnoreCase)) &&
+                                    !(i.Name ?? "").Contains("Spirit", StringComparison.OrdinalIgnoreCase) &&
+                                    !(i.Name ?? "").Contains("Support", StringComparison.OrdinalIgnoreCase) &&
+                                    i.RequiredLevel <= playerLevel)
+                        .OrderByDescending(i => i.RequiredLevel)
+                        .FirstOrDefault();
+                    if (uncutSkill != null)
+                    {
+                        Log.InfoFormat("[TownVendorAndStashTask] Withdrawing '{0}' (ReqLvl={1}) from stash tab '{2}' for missing unlocked core skill.",
+                            uncutSkill.FullName ?? uncutSkill.Name, uncutSkill.RequiredLevel, tab.DisplayName);
+                        stashCtrl.FastMove(uncutSkill.LocalId);
+                        await Coroutine.Sleep(220);
+                        needActive = false;
+                        withdrawnCount++;
+                    }
+                }
+
+                if (needSpirit)
+                {
+                    var uncutSpirit = stashItems
+                        .Where(i => (i.Name ?? "").Contains("Uncut Spirit", StringComparison.OrdinalIgnoreCase) &&
+                                    i.RequiredLevel <= playerLevel)
+                        .OrderByDescending(i => i.RequiredLevel)
+                        .FirstOrDefault();
+                    if (uncutSpirit != null)
+                    {
+                        Log.InfoFormat("[TownVendorAndStashTask] Withdrawing '{0}' (ReqLvl={1}) from stash tab '{2}' for missing unlocked spirit skill.",
+                            uncutSpirit.FullName ?? uncutSpirit.Name, uncutSpirit.RequiredLevel, tab.DisplayName);
+                        stashCtrl.FastMove(uncutSpirit.LocalId);
+                        await Coroutine.Sleep(220);
+                        needSpirit = false;
+                        withdrawnCount++;
+                    }
+                }
+
+                if (needSupport)
+                {
+                    var uncutSupport = stashItems
+                        .Where(i => (i.Name ?? "").Contains("Uncut Support", StringComparison.OrdinalIgnoreCase) &&
+                                    i.RequiredLevel <= playerLevel)
+                        .OrderByDescending(i => i.RequiredLevel)
+                        .FirstOrDefault();
+                    if (uncutSupport != null)
+                    {
+                        Log.InfoFormat("[TownVendorAndStashTask] Withdrawing '{0}' (ReqLvl={1}) from stash tab '{2}' for open support socket.",
+                            uncutSupport.FullName ?? uncutSupport.Name, uncutSupport.RequiredLevel, tab.DisplayName);
+                        stashCtrl.FastMove(uncutSupport.LocalId);
+                        await Coroutine.Sleep(220);
+                        needSupport = false;
+                        withdrawnCount++;
+                    }
+                }
+            }
+            return withdrawnCount;
+        }
+
+        public static List<Item> GetProtectedReforgeIngredients(IEnumerable<Item> bpItems)
+        {
+            var result = new List<Item>();
+            if (bpItems == null)
+                return result;
+
+            var valid = bpItems.Where(i => i != null && i.IsValid).ToList();
+            if (valid.Count == 0)
+                return result;
+
+            bool hasWisdom = WaystoneManager.HasWisdomScroll(valid);
+            if (!hasWisdom)
+            {
+                try
+                {
+                    if (LokiPoe.IsInGame && string.Equals(LokiPoe.CurrentWorldArea?.Id, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase))
+                        hasWisdom = true;
+                }
+                catch { }
+            }
+
+            var (_, targetMaxTier) = AtlasProgressionService.GetTargetTierRange();
+            int runnableAtTarget = valid.Count(w =>
+                WaystoneManager.CanIdentifyOrUseInMapDevice(w, hasWisdom) &&
+                !WaystoneManager.HasLethalModifier(w) &&
+                WaystoneManager.GetWaystoneTier(w) == targetMaxTier);
+            int runnableTotal = valid.Count(w =>
+                WaystoneManager.CanIdentifyOrUseInMapDevice(w, hasWisdom) &&
+                !WaystoneManager.HasLethalModifier(w));
+
+            foreach (var grp in valid
+                .Where(w => WaystoneManager.IsWaystone(w) && !w.IsCorrupted)
+                .GroupBy(WaystoneManager.GetWaystoneTier)
+                .Where(g => g.Key >= 1 && g.Key <= 14 && g.Count() >= 3 &&
+                            (!ForbiddenRitesSettings.Instance.DrainTier1WaystonesFirst || g.Key != 1))
+                .OrderByDescending(g => g.Key))
+            {
+                int tier = grp.Key;
+                var ordered = grp
+                    .OrderByDescending(w => WaystoneManager.HasLethalModifier(w) ? 1 : 0)
+                    .ThenBy(w => (int)w.Rarity)
+                    .ToList();
+                int brickedCount = ordered.Count(WaystoneManager.HasLethalModifier);
+
+                if (brickedCount >= 3)
+                {
+                    result.AddRange(ordered.Where(WaystoneManager.HasLethalModifier).Take(3));
+                    break;
+                }
+                if ((runnableAtTarget == 0 && tier == targetMaxTier - 1) ||
+                    runnableTotal == 0 ||
+                    (ordered.Count >= 6 && tier < targetMaxTier))
+                {
+                    result.AddRange(ordered.Take(3));
+                    break;
+                }
+            }
+
+            var junkTabletGroup = valid
+                .Where(t => TabletManager.IsTablet(t) && t.IsIdentified && !t.IsCorrupted)
+                .Where(t =>
+                {
+                    Poe2LootTriageEngine.EvaluatePrecursorTabletScore(t, out _, out _, out bool reforge);
+                    return reforge;
+                })
+                .GroupBy(t => t.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault(g => g.Count() >= 3);
+
+            if (junkTabletGroup != null)
+                result.AddRange(junkTabletGroup.Take(3));
+
+            return result;
+        }
+
+        private static bool IsSameInventoryItem(Item a, Item b)
+        {
+            if (object.ReferenceEquals(a, b))
+                return true;
+            if (a == null || b == null)
+                return false;
+            if (a.Address != 0 && a.Address == b.Address)
+                return true;
+            try
+            {
+                if (LokiPoe.IsInGame)
+                {
+                    int idA = a.LocalId;
+                    int idB = b.LocalId;
+                    return idA != 0 && idA == idB;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static bool ShouldRunEndgameBenchReforge(IEnumerable<Item> bpItems, out string reason)
+        {
+            reason = string.Empty;
+            if (bpItems == null)
+                return false;
+
+            var valid = bpItems.Where(i => i != null && i.IsValid).ToList();
+            if (valid.Count == 0)
+                return false;
+
+            bool hasWisdom = WaystoneManager.HasWisdomScroll(valid);
+            var (_, targetMaxTier) = AtlasProgressionService.GetTargetTierRange();
+
+            var nonCorruptedWaystones = valid
+                .Where(w => WaystoneManager.IsWaystone(w) && !w.IsCorrupted)
+                .ToList();
+
+            int runnableAtTarget = valid.Count(w =>
+                WaystoneManager.CanIdentifyOrUseInMapDevice(w, hasWisdom) &&
+                !WaystoneManager.HasLethalModifier(w) &&
+                WaystoneManager.GetWaystoneTier(w) == targetMaxTier);
+
+            int runnableTotal = valid.Count(w =>
+                WaystoneManager.CanIdentifyOrUseInMapDevice(w, hasWisdom) &&
+                !WaystoneManager.HasLethalModifier(w));
+
+            foreach (var grp in nonCorruptedWaystones
+                .GroupBy(WaystoneManager.GetWaystoneTier)
+                .Where(g => g.Key >= 1 && g.Key <= 14 && g.Count() >= 3)
+                .OrderByDescending(g => g.Key))
+            {
+                int tier = grp.Key;
+                int brickedCount = grp.Count(WaystoneManager.HasLethalModifier);
+
+                if (brickedCount >= 3)
+                {
+                    reason = $"3x bricked T{tier} Waystones -> T{tier + 1}";
+                    return true;
+                }
+                if ((runnableAtTarget == 0 && tier == targetMaxTier - 1) || runnableTotal == 0)
+                {
+                    reason = $"0 runnable at T{targetMaxTier} with {grp.Count()}x T{tier} -> T{tier + 1}";
+                    return true;
+                }
+                if (grp.Count() >= 6 && tier < targetMaxTier)
+                {
+                    reason = $"{grp.Count()}x surplus T{tier} -> T{tier + 1}";
+                    return true;
+                }
+            }
+
+            var junkTabletGroup = valid
+                .Where(t => TabletManager.IsTablet(t) && t.IsIdentified && !t.IsCorrupted)
+                .Where(t =>
+                {
+                    Poe2LootTriageEngine.EvaluatePrecursorTabletScore(t, out _, out _, out bool reforge);
+                    return reforge;
+                })
+                .GroupBy(t => t.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault(g => g.Count() >= 3);
+
+            if (junkTabletGroup != null)
+            {
+                reason = $"3x low-score '{junkTabletGroup.Key}' Tablets";
+                return true;
+            }
+
+            return false;
+        }
+
+        private static async Task<int> TryBuyBackupWaystonesFromVendorAsync(int maxToBuy = 3, int minGoldReserve = 5_000)
+        {
+            if (!LokiPoe.InGameState.NPCBuyWindowUi.IsOpened || LokiPoe.InGameState.IsLeaveHideoutButtonShowing)
+                return 0;
+
+            var bpItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items
+                ?? Enumerable.Empty<Item>();
+            var bpList = bpItems.Where(i => i != null && i.IsValid).ToList();
+            bool hasWisdom = WaystoneManager.HasWisdomScroll(bpList);
+            int runnableCount = bpList.Count(w =>
+                WaystoneManager.CanIdentifyOrUseInMapDevice(w, allowUnidentified: true) &&
+                !WaystoneManager.HasLethalModifier(w));
+
+            if (runnableCount >= 1)
+                return 0;
+
+            int playerGold = 0;
+            try { playerGold = (int)Math.Min((uint)int.MaxValue, LokiPoe.InstanceInfo.PlayerGolds); } catch { }
+            if (playerGold <= minGoldReserve)
+            {
+                Log.WarnFormat("[TownVendorAndStashTask] Skipping Doryani Waystone purchase — Gold ({0}) <= reserve ({1}).",
+                    playerGold, minGoldReserve);
+                return 0;
+            }
+
+            var (_, targetMaxTier) = AtlasProgressionService.GetTargetTierRange();
+            int bought = 0;
+
+            try
+            {
+                var tabCtrl = LokiPoe.InGameState.NPCBuyWindowUi.TabControl;
+                int lastTab = Math.Max(0, tabCtrl?.LastTabIndex ?? 0);
+
+                for (int tabIdx = 0; tabIdx <= lastTab && bought < maxToBuy; tabIdx++)
+                {
+                    if (!LokiPoe.InGameState.NPCBuyWindowUi.IsOpened)
+                        break;
+
+                    if (tabCtrl != null && tabCtrl.CurrentTabIndex != tabIdx)
+                    {
+                        tabCtrl.SwitchToTabMouse(tabIdx);
+                        await Coroutine.Sleep(250);
+                    }
+
+                    var vendorCtrl = LokiPoe.InGameState.NPCBuyWindowUi.InventoryControl;
+                    var stock = vendorCtrl?.Inventory?.Items?
+                        .Where(v => WaystoneManager.IsWaystone(v) && !v.IsCorrupted && !WaystoneManager.HasLethalModifier(v))
+                        .OrderByDescending(v => WaystoneManager.GetWaystoneTier(v) <= targetMaxTier ? 1 : 0)
+                        .ThenByDescending(WaystoneManager.GetWaystoneTier)
+                        .ThenByDescending(v => (int)v.Rarity)
+                        .ToList();
+
+                    if (vendorCtrl == null || stock == null || stock.Count == 0)
+                        continue;
+
+                    foreach (var candidate in stock)
+                    {
+                        if (bought >= maxToBuy || !LokiPoe.InGameState.NPCBuyWindowUi.IsOpened)
+                            break;
+
+                        int wsLocalId = candidate.LocalId;
+                        string wsName = candidate.FullName ?? candidate.Name ?? "Waystone";
+                        int wsTier = WaystoneManager.GetWaystoneTier(candidate);
+
+                        vendorCtrl.ViewItemsInInventory(
+                            (inv, it) => it != null && it.LocalId == wsLocalId,
+                            () => LokiPoe.InGameState.NPCBuyWindowUi.IsOpened);
+                        await Coroutine.Sleep(160);
+
+                        bool canAfford = true;
+                        int goldCost = 0;
+                        bool requiresNonGold = false;
+                        try
+                        {
+                            vendorCtrl.GetItemCost(wsLocalId, out var costList, out canAfford);
+                            if (costList != null)
+                            {
+                                foreach (var kvp in costList)
+                                {
+                                    if (string.Equals(kvp.Key, "Gold", StringComparison.OrdinalIgnoreCase))
+                                        goldCost += kvp.Value;
+                                    else if (kvp.Value > 0)
+                                        requiresNonGold = true;
+                                }
+                            }
+                        }
+                        catch { }
+
+                        try { playerGold = (int)Math.Min((uint)int.MaxValue, LokiPoe.InstanceInfo.PlayerGolds); } catch { }
+                        if (!canAfford || requiresNonGold || playerGold - goldCost < minGoldReserve)
+                            continue;
+
+                        var mainInv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main);
+                        if (mainInv != null && !mainInv.CanFitItem(candidate.Size))
+                            break;
+
+                        Log.InfoFormat("[TownVendorAndStashTask] Purchasing backup Waystone '{0}' (T{1}, cost={2} Gold, GoldAfter={3}) from vendor...",
+                            wsName, wsTier, goldCost, playerGold - goldCost);
+                        var fm = vendorCtrl.FastMove(wsLocalId);
+                        await Coroutine.Sleep(260);
+                        if (fm == FastMoveResult.None)
+                            bought++;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.DebugFormat("[TownVendorAndStashTask] Doryani Waystone purchase note: {0}", ex.Message);
+            }
+
+            return bought;
+        }
+
+        private static bool ShouldReplenishEndgameSuppliesFromStash(IEnumerable<Item> bpItems)
+        {
+            bool inEndgameHub = LokiPoe.CurrentWorldArea?.IsHideoutArea == true ||
+                                string.Equals(LokiPoe.CurrentWorldArea?.Id, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase);
+            if (!inEndgameHub)
+                return false;
+
+            var list = (bpItems ?? Enumerable.Empty<Item>()).Where(i => i != null && i.IsValid).ToList();
+            bool hasWisdom = WaystoneManager.HasWisdomScroll(list);
+            int runnableWaystones = list.Count(w =>
+                WaystoneManager.CanIdentifyOrUseInMapDevice(w, hasWisdom) &&
+                !WaystoneManager.HasLethalModifier(w));
+            int distinctTablets = list
+                .Where(t => TabletManager.IsTablet(t) && t.IsIdentified)
+                .Select(TabletManager.GetTabletTypeKey)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count();
+
+            return !hasWisdom || runnableWaystones < 2 || distinctTablets < TabletManager.MaxBackpackDistinctTablets;
+        }
+
+        private async Task TryReplenishEndgameSuppliesFromStashAsync()
+        {
+            if (!LokiPoe.InGameState.StashUi.IsOpened)
+                return;
+
+            bool inEndgameHub = LokiPoe.CurrentWorldArea?.IsHideoutArea == true ||
+                                string.Equals(LokiPoe.CurrentWorldArea?.Id, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase);
+            if (!inEndgameHub)
+                return;
+
+            List<Item> ReadBackpack()
+            {
+                var raw = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                    ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items
+                    ?? Enumerable.Empty<Item>();
+                return raw.Where(i => i != null && i.IsValid).ToList();
+            }
+
+            var bpList = ReadBackpack();
+            bool hasWisdom = WaystoneManager.HasWisdomScroll(bpList);
+            if (!hasWisdom)
+            {
+                var currTab = LokiPoe.InstanceInfo.StashTabs?
+                    .FirstOrDefault(t => t != null && t.TabType == InventoryTabType.Currency && !string.IsNullOrEmpty(t.DisplayName));
+                if (currTab != null)
+                {
+                    if (!string.Equals(LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayName, currTab.DisplayName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(currTab.DisplayName);
+                        await Coroutine.Sleep(300);
+                    }
+                    try
+                    {
+                        var wisdomCtrl = LokiPoe.InGameState.StashUi.CurrencyTab.GetByName("Scroll of Wisdom");
+                        if (wisdomCtrl != null && wisdomCtrl.HasCustomTabOverride && wisdomCtrl.CustomTabItem != null && wisdomCtrl.CustomTabItem.StackCount > 0)
+                        {
+                            Log.Info("[TownVendorAndStashTask] Withdrawing Scroll of Wisdom stack from Currency Stash Tab for Waystone/item identification...");
+                            wisdomCtrl.FastMove();
+                            await Coroutine.Sleep(250);
+                            hasWisdom = true;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.DebugFormat("[TownVendorAndStashTask] CurrencyTab Scroll of Wisdom withdraw note: {0}", ex.Message);
+                    }
+                }
+            }
+
+            bpList = ReadBackpack();
+            hasWisdom = WaystoneManager.HasWisdomScroll(bpList);
+            bool canIdInTown = hasWisdom || string.Equals(LokiPoe.CurrentWorldArea?.Id, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase);
+            var (minTargetTier, maxTargetTier) = AtlasProgressionService.GetTargetTierRange();
+
+            int CountRunnableWaystones(List<Item> items) => items.Count(w =>
+                WaystoneManager.CanIdentifyOrUseInMapDevice(w, canIdInTown) &&
+                !WaystoneManager.HasLethalModifier(w));
+
+            HashSet<string> GetBackpackTabletTypes(List<Item> items) => items
+                .Where(t => TabletManager.IsTablet(t) && (t.IsIdentified || canIdInTown))
+                .Select(TabletManager.GetTabletTypeKey)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            int runnableWaystones = CountRunnableWaystones(bpList);
+            bool drainT1 = ForbiddenRitesSettings.Instance.DrainTier1WaystonesFirst;
+            bool runHighestAfter = ForbiddenRitesSettings.Instance.RunHighestStashWaystonesAfterDrain;
+            int runnableT1 = bpList.Count(w =>
+                WaystoneManager.CanIdentifyOrUseInMapDevice(w, canIdInTown) &&
+                !WaystoneManager.HasLethalModifier(w) &&
+                WaystoneManager.GetWaystoneTier(w) == 1);
+            var heldTabletTypes = GetBackpackTabletTypes(bpList);
+
+            // 1. Dedicated StashUi.MapsTab withdrawal (target tier range first, plus 3x lower-tier for 3-to-1 reforge when dry)
+            var mapTab = LokiPoe.InstanceInfo.StashTabs?
+                .FirstOrDefault(t => t != null && t.TabType == InventoryTabType.Map && !string.IsNullOrEmpty(t.DisplayName));
+            if (mapTab != null && (drainT1 ? runnableT1 < 2 : (runHighestAfter || runnableWaystones < 2)))
+            {
+                try
+                {
+                if (LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayIndex != mapTab.DisplayIndex)
+                {
+                    LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(mapTab.DisplayIndex);
+                    await Coroutine.Sleep(320);
+                }
+
+                for (int w = 0; w < 8 && !LokiPoe.InGameState.StashUi.MapsTab.IsTierListLoaded; w++)
+                    await Coroutine.Sleep(150);
+
+                if (LokiPoe.InGameState.StashUi.MapsTab.IsTierListLoaded)
+                {
+                    if (drainT1)
+                    {
+                        int stashT1Count = 0;
+                        try { stashT1Count = LokiPoe.InGameState.StashUi.MapsTab.GetMapsCountPerTier(1); } catch { }
+                        if (stashT1Count == 0 && runnableT1 == 0)
+                        {
+                            ForbiddenRitesSettings.Instance.DrainTier1WaystonesFirst = false;
+                            ForbiddenRitesSettings.Instance.Save();
+                            drainT1 = false;
+                            Log.Info("[TownVendorAndStashTask] All Tier 1 Waystones exhausted (0 in backpack, 0 in MapsTab)! Switching to highest-tier Waystones in stash.");
+                        }
+                    }
+
+                    var tierOrder = new List<int>();
+                    if (drainT1)
+                    {
+                        tierOrder.Add(1);
+                    }
+                    else if (runHighestAfter)
+                    {
+                        int highestCap = (AtlasProgressionService.DeathTierStepDownMapsRemaining > 0 && AtlasProgressionService.TemporaryMaxTierCap.HasValue)
+                            ? Math.Clamp(AtlasProgressionService.TemporaryMaxTierCap.Value, 1, 16)
+                            : 16;
+                        int highestStashTier = 0;
+                        for (int t = highestCap; t >= 1; t--)
+                        {
+                            int c = 0;
+                            try { c = LokiPoe.InGameState.StashUi.MapsTab.GetMapsCountPerTier(t); } catch { }
+                            if (c > 0) { highestStashTier = t; break; }
+                        }
+                        int bestBpTier = bpList
+                            .Where(w => WaystoneManager.CanIdentifyOrUseInMapDevice(w, canIdInTown) &&
+                                        !WaystoneManager.HasLethalModifier(w) &&
+                                        WaystoneManager.GetWaystoneTier(w) <= highestCap)
+                            .Select(WaystoneManager.GetWaystoneTier)
+                            .DefaultIfEmpty(0)
+                            .Max();
+                        if (runnableWaystones < 2 || bestBpTier < highestStashTier)
+                        {
+                            for (int t = highestCap; t >= 1; t--)
+                                tierOrder.Add(t);
+                            if (highestCap < 16 && highestStashTier == 0 && runnableWaystones == 0)
+                            {
+                                for (int t = 16; t > highestCap; t--)
+                                    tierOrder.Add(t);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int t = maxTargetTier; t >= minTargetTier; t--)
+                            if (t >= 1 && t <= 16) tierOrder.Add(t);
+                        for (int t = 16; t >= 1; t--)
+                            if (!tierOrder.Contains(t)) tierOrder.Add(t);
+                    }
+
+                    foreach (int tier in tierOrder)
+                    {
+                        int curNeeded = drainT1 ? (2 - runnableT1) : (runHighestAfter && runnableWaystones >= 2 ? 1 : (2 - runnableWaystones));
+                        if (curNeeded <= 0 || !LokiPoe.InGameState.StashUi.IsOpened)
+                            break;
+
+                        int countInTier = 0;
+                        try { countInTier = LokiPoe.InGameState.StashUi.MapsTab.GetMapsCountPerTier(tier); } catch { }
+                        if (countInTier <= 0)
+                            continue;
+
+                        var selRes = LokiPoe.InGameState.StashUi.MapsTab.SelectTier(tier);
+                        if (selRes != LokiPoe.InGameState.StashUi.MapsTab.SelectTierResult.None &&
+                            LokiPoe.InGameState.StashUi.MapsTab.SelectedTier != tier)
+                        {
+                            await Coroutine.Sleep(180);
+                            LokiPoe.InGameState.StashUi.MapsTab.SelectTier(tier);
+                        }
+
+                        MapStashPage readyPage = null;
+                        for (int p = 0; p < 8; p++)
+                        {
+                            try
+                            {
+                                var pg = LokiPoe.InGameState.StashUi.MapsTab.ReadCurrentPage();
+                                if (pg != null && pg.State == MapStashPageState.Ready && pg.Tier == tier)
+                                {
+                                    readyPage = pg;
+                                    break;
+                                }
+                            }
+                            catch { }
+                            await Coroutine.Sleep(150);
+                        }
+
+                        if (readyPage == null && LokiPoe.InGameState.StashUi.MapsTab.SelectedTier != tier)
+                            continue;
+
+                        var pageCtrl = readyPage?.InventoryControl ?? LokiPoe.InGameState.StashUi.MapsTab.InventoryControl;
+                        var pageItems = (readyPage?.Items ?? pageCtrl?.Inventory?.Items)?
+                            .Where(i => i != null && i.IsValid && WaystoneManager.IsWaystone(i) && WaystoneManager.GetWaystoneTier(i) == tier)
+                            .ToList();
+
+                        if (pageCtrl == null || pageItems == null || pageItems.Count == 0)
+                            continue;
+
+                        var runnableInTier = pageItems
+                            .Where(w => WaystoneManager.CanIdentifyOrUseInMapDevice(w, canIdInTown) && !WaystoneManager.HasLethalModifier(w))
+                            .OrderByDescending(w => WaystoneManager.CanUseDirectlyInMapDevice(w) ? 1 : 0)
+                            .ThenByDescending(w => (int)w.Rarity)
+                            .Take(curNeeded)
+                            .ToList();
+
+                        foreach (var ws in runnableInTier)
+                        {
+                            Log.InfoFormat("[TownVendorAndStashTask] Withdrawing Waystone '{0}' (T{1}) from StashUi.MapsTab...",
+                                ws.FullName ?? ws.Name, tier);
+                            pageCtrl.FastMove(ws.LocalId);
+                            await Coroutine.Sleep(220);
+                            runnableWaystones++;
+                            if (tier == 1) runnableT1++;
+                            if (!ws.IsIdentified && !hasWisdom)
+                                _identifiedAtHoodedOneThisVisit = false;
+                        }
+                        if (runHighestAfter && runnableInTier.Count > 0 && !drainT1)
+                            break;
+                    }
+
+                    // If 0 runnable Waystones exist at maxTargetTier (or 0 total), top up backpack to 3x non-corrupted from maxTargetTier - 1 (or any <=14 tier when dry) for 3-to-1 Reforge!
+                    bpList = ReadBackpack();
+                    runnableWaystones = CountRunnableWaystones(bpList);
+                    bool hasAtTarget = bpList.Any(w => WaystoneManager.CanIdentifyOrUseInMapDevice(w, canIdInTown) &&
+                                                       !WaystoneManager.HasLethalModifier(w) &&
+                                                       WaystoneManager.GetWaystoneTier(w) == maxTargetTier);
+                    if (!drainT1 && ((!hasAtTarget && maxTargetTier >= 2) || runnableWaystones == 0))
+                    {
+                        var candidateReforgeTiers = new List<int>();
+                        if (maxTargetTier >= 2)
+                            candidateReforgeTiers.Add(Math.Min(14, maxTargetTier - 1));
+                        if (runnableWaystones == 0)
+                        {
+                            for (int rt = 14; rt >= 1; rt--)
+                                if (!candidateReforgeTiers.Contains(rt)) candidateReforgeTiers.Add(rt);
+                        }
+
+                        foreach (int reforgeSourceTier in candidateReforgeTiers)
+                        {
+                            int heldAtTier = bpList.Count(w =>
+                                WaystoneManager.IsWaystone(w) && !w.IsCorrupted && WaystoneManager.GetWaystoneTier(w) == reforgeSourceTier);
+                            int needFromStash = 3 - heldAtTier;
+                            if (needFromStash <= 0)
+                                break;
+
+                            int srcCount = 0;
+                            try { srcCount = LokiPoe.InGameState.StashUi.MapsTab.GetMapsCountPerTier(reforgeSourceTier); } catch { }
+                            if (heldAtTier + srcCount < 3 || srcCount < needFromStash)
+                                continue;
+
+                            var selRes = LokiPoe.InGameState.StashUi.MapsTab.SelectTier(reforgeSourceTier);
+                            if (selRes != LokiPoe.InGameState.StashUi.MapsTab.SelectTierResult.None &&
+                                LokiPoe.InGameState.StashUi.MapsTab.SelectedTier != reforgeSourceTier)
+                            {
+                                await Coroutine.Sleep(180);
+                                LokiPoe.InGameState.StashUi.MapsTab.SelectTier(reforgeSourceTier);
+                            }
+
+                            MapStashPage reforgePage = null;
+                            for (int p = 0; p < 8; p++)
+                            {
+                                try
+                                {
+                                    var pg = LokiPoe.InGameState.StashUi.MapsTab.ReadCurrentPage();
+                                    if (pg != null && pg.State == MapStashPageState.Ready && pg.Tier == reforgeSourceTier)
+                                    {
+                                        reforgePage = pg;
+                                        break;
+                                    }
+                                }
+                                catch { }
+                                await Coroutine.Sleep(150);
+                            }
+
+                            if (reforgePage == null && LokiPoe.InGameState.StashUi.MapsTab.SelectedTier != reforgeSourceTier)
+                                continue;
+
+                            var pageCtrl = reforgePage?.InventoryControl ?? LokiPoe.InGameState.StashUi.MapsTab.InventoryControl;
+                            var pullForReforge = (reforgePage?.Items ?? pageCtrl?.Inventory?.Items)?
+                                .Where(w => WaystoneManager.IsWaystone(w) && !w.IsCorrupted && WaystoneManager.GetWaystoneTier(w) == reforgeSourceTier)
+                                .OrderByDescending(w => WaystoneManager.HasLethalModifier(w) ? 1 : 0)
+                                .ThenBy(w => (int)w.Rarity)
+                                .Take(needFromStash)
+                                .ToList();
+
+                            if (pageCtrl != null && pullForReforge != null && pullForReforge.Count == needFromStash)
+                            {
+                                Log.InfoFormat("[TownVendorAndStashTask] Withdrawing {0}x T{1} Waystone(s) (held={2}) from MapsTab for 3-to-1 tier-up reforge to T{3}...",
+                                    needFromStash, reforgeSourceTier, heldAtTier, reforgeSourceTier + 1);
+                                foreach (var w in pullForReforge)
+                                {
+                                    pageCtrl.FastMove(w.LocalId);
+                                    await Coroutine.Sleep(200);
+                                    if (!w.IsIdentified && !hasWisdom)
+                                        _identifiedAtHoodedOneThisVisit = false;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                }
+                catch (Exception ex)
+                {
+                    Log.DebugFormat("[TownVendorAndStashTask] StashUi.MapsTab inspection skipped (falling back to Quad/Normal/Premium tabs): {0}", ex.Message);
+                }
+            }
+
+            // 2. Dedicated StashUi.FragmentTab.Tablets withdrawal (up to 4 distinct-type Precursor Tablets)
+            bpList = ReadBackpack();
+            heldTabletTypes = GetBackpackTabletTypes(bpList);
+            var fragTab = LokiPoe.InstanceInfo.StashTabs?
+                .FirstOrDefault(t => t != null && t.TabType == InventoryTabType.Fragment && !string.IsNullOrEmpty(t.DisplayName));
+            if (fragTab != null && heldTabletTypes.Count < TabletManager.MaxBackpackDistinctTablets)
+            {
+                try
+                {
+                if (LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayIndex != fragTab.DisplayIndex)
+                {
+                    LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(fragTab.DisplayIndex);
+                    for (int sw = 0; sw < 6; sw++)
+                    {
+                        await Coroutine.Sleep(100);
+                        if (LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayIndex == fragTab.DisplayIndex)
+                            break;
+                    }
+                    await Coroutine.Sleep(150);
+                }
+
+                // Ensure FragmentTab is on the Tablets sub-panel before querying subcategory counters
+                FragmentStashPage initialFragPage = null;
+                for (int ir = 0; ir < 4; ir++)
+                {
+                    try
+                    {
+                        initialFragPage = LokiPoe.InGameState.StashUi.FragmentTab.ReadCurrentPage();
+                        if (initialFragPage != null && initialFragPage.State == FragmentStashPageState.Ready)
+                            break;
+                    }
+                    catch { }
+                    await Coroutine.Sleep(100);
+                }
+
+                if (initialFragPage == null ||
+                    initialFragPage.Category != LokiPoe.InGameState.StashUi.FragmentTab.FragmentTabCategory.Tablets)
+                {
+                    try
+                    {
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.SelectSubCategory(
+                            LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsPrecursor);
+                        await Coroutine.Sleep(200);
+                    }
+                    catch { }
+                }
+
+                var orderedCategories = ForbiddenRitesSettings.Instance.PrioritizeDeliriumDecanterUnlock
+                    ? new[]
+                    {
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsDelirium,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsBoss,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsPrecursor,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsBreach,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsRitual,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsExpedition,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsAbyss,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsIncursion,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsUnique
+                    }
+                    : new[]
+                    {
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsBoss,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsPrecursor,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsBreach,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsRitual,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsExpedition,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsDelirium,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsAbyss,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsIncursion,
+                        LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabletEnum.TabletsUnique
+                    };
+
+                foreach (var cat in orderedCategories)
+                {
+                    if (heldTabletTypes.Count >= TabletManager.MaxBackpackDistinctTablets || !LokiPoe.InGameState.StashUi.IsOpened)
+                        break;
+
+                    int subCount = 0;
+                    try { subCount = LokiPoe.InGameState.StashUi.FragmentTab.Tablets.GetCountPerSubCategory(cat); } catch { }
+                    if (subCount <= 0)
+                        continue;
+
+                    bool selectedCat = false;
+                    try
+                    {
+                        selectedCat = LokiPoe.InGameState.StashUi.FragmentTab.Tablets.SelectSubCategory(cat);
+                        if (!selectedCat && LokiPoe.InGameState.StashUi.FragmentTab.Tablets.SelectedSubCategory() != cat)
+                        {
+                            await Coroutine.Sleep(150);
+                            selectedCat = LokiPoe.InGameState.StashUi.FragmentTab.Tablets.SelectSubCategory(cat);
+                        }
+                    }
+                    catch { continue; }
+
+                    if (!selectedCat && LokiPoe.InGameState.StashUi.FragmentTab.Tablets.SelectedSubCategory() != cat)
+                        continue;
+
+                    FragmentStashPage fragReadyPage = null;
+                    for (int fp = 0; fp < 8; fp++)
+                    {
+                        await Coroutine.Sleep(120);
+                        try
+                        {
+                            var fpg = LokiPoe.InGameState.StashUi.FragmentTab.ReadCurrentPage();
+                            if (fpg != null &&
+                                fpg.State == FragmentStashPageState.Ready &&
+                                (string.IsNullOrEmpty(fpg.SubCategory) ||
+                                 string.Equals(fpg.SubCategory, cat.ToString(), StringComparison.OrdinalIgnoreCase)))
+                            {
+                                fragReadyPage = fpg;
+                                break;
+                            }
+                        }
+                        catch { }
+                    }
+
+                    int pageCount = Math.Max(1, Math.Min(6, fragReadyPage?.PageCount ?? 1));
+                    for (int pageIdx = 0; pageIdx < pageCount; pageIdx++)
+                    {
+                        if (heldTabletTypes.Count >= TabletManager.MaxBackpackDistinctTablets || !LokiPoe.InGameState.StashUi.IsOpened)
+                            break;
+
+                        FragmentStashPage pageView = pageIdx == (fragReadyPage?.PageIndex ?? 0) ? fragReadyPage : null;
+                        if (pageIdx > 0)
+                        {
+                            try
+                            {
+                                LokiPoe.InGameState.StashUi.FragmentTab.Tablets.TabControl?.SwitchToTabMouse(pageIdx);
+                                for (int pw = 0; pw < 6; pw++)
+                                {
+                                    await Coroutine.Sleep(120);
+                                    var fpg = LokiPoe.InGameState.StashUi.FragmentTab.ReadCurrentPage();
+                                    if (fpg != null &&
+                                        fpg.State == FragmentStashPageState.Ready &&
+                                        fpg.PageIndex == pageIdx &&
+                                        (string.IsNullOrEmpty(fpg.SubCategory) ||
+                                         string.Equals(fpg.SubCategory, cat.ToString(), StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        pageView = fpg;
+                                        break;
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+
+                        var tabCtrl = pageView?.InventoryControl ?? LokiPoe.InGameState.StashUi.FragmentTab.Tablets.InventoryControl;
+                        var candidates = (pageView?.Items ?? tabCtrl?.Inventory?.Items)
+                            ?.Where(t => TabletManager.IsTablet(t) && (t.IsIdentified || canIdInTown))
+                            .Where(t => !heldTabletTypes.Contains(TabletManager.GetTabletTypeKey(t)))
+                            .OrderByDescending(t => t.IsIdentified ? 1 : 0)
+                            .ThenBy(TabletManager.GetRemainingUses)
+                            .ThenByDescending(t => (int)t.Rarity)
+                            .ToList();
+
+                        if (tabCtrl == null || candidates == null || candidates.Count == 0)
+                            continue;
+
+                        foreach (var bestTab in candidates)
+                        {
+                            if (heldTabletTypes.Count >= TabletManager.MaxBackpackDistinctTablets || !LokiPoe.InGameState.StashUi.IsOpened)
+                                break;
+
+                            string tKey = TabletManager.GetTabletTypeKey(bestTab);
+                            if (!heldTabletTypes.Add(tKey))
+                                continue;
+
+                            Log.InfoFormat("[TownVendorAndStashTask] Withdrawing Precursor Tablet '{0}' ({1}, page {2}/{3}) from StashUi.FragmentTab.Tablets...",
+                                bestTab.FullName ?? bestTab.Name, cat, pageIdx + 1, pageCount);
+                            tabCtrl.FastMove(bestTab.LocalId);
+                            await Coroutine.Sleep(220);
+                            if (!bestTab.IsIdentified && !hasWisdom)
+                                _identifiedAtHoodedOneThisVisit = false;
+                        }
+                    }
+                }
+                }
+                catch (Exception ex)
+                {
+                    Log.DebugFormat("[TownVendorAndStashTask] StashUi.FragmentTab inspection skipped (falling back to Quad/Normal/Premium tabs): {0}", ex.Message);
+                }
+            }
+
+            // 3. Fallback scan of Normal/Quad/Premium tabs when still missing supplies (bypassing 10m lockout if 0 tablets held & unchecked since deposit)
+            bpList = ReadBackpack();
+            hasWisdom = WaystoneManager.HasWisdomScroll(bpList);
+            runnableWaystones = CountRunnableWaystones(bpList);
+            heldTabletTypes = GetBackpackTabletTypes(bpList);
+
+            bool needFallbackScan = runnableWaystones < 2 || !hasWisdom || heldTabletTypes.Count < TabletManager.MaxBackpackDistinctTablets;
+            bool needTabletFallbackCheck = heldTabletTypes.Count == 0 && !_normalQuadTabsCheckedForTabletsSinceDeposit;
+            bool fallbackCooldownReady = !_fallbackSupplyScanCooldownSw.IsRunning ||
+                                         _fallbackSupplyScanCooldownSw.Elapsed.TotalMinutes >= 10.0;
+            if (needFallbackScan && (runnableWaystones == 0 || needTabletFallbackCheck || fallbackCooldownReady))
+            {
+                _fallbackSupplyScanCooldownSw.Restart();
+                _normalQuadTabsCheckedForTabletsSinceDeposit = true;
+                var normalOrQuadTabs = LokiPoe.InstanceInfo.StashTabs?
+                    .Where(t => t != null && !string.IsNullOrEmpty(t.DisplayName) &&
+                                (t.TabType == InventoryTabType.Quad ||
+                                 t.TabType == InventoryTabType.Normal ||
+                                 t.TabType == InventoryTabType.Premium))
+                    .OrderByDescending(t => string.Equals(t.DisplayName.Trim(), "CRAFT", StringComparison.OrdinalIgnoreCase) ||
+                                            string.Equals(t.DisplayName.Trim(), "DUMP", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                    .ThenByDescending(t => string.Equals(t.DisplayName.Trim(), "CRAFT", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                    .ToList();
+
+                if (normalOrQuadTabs != null)
+                {
+                    foreach (var tab in normalOrQuadTabs)
+                    {
+                        if (runnableWaystones >= 2 && hasWisdom && heldTabletTypes.Count >= TabletManager.MaxBackpackDistinctTablets)
+                            break;
+
+                if (!string.Equals(LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayName, tab.DisplayName, StringComparison.OrdinalIgnoreCase))
+                {
+                    LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(tab.DisplayName);
+                    await Coroutine.Sleep(280);
+                }
+
+                List<Item> tabItems = null;
+                try
+                {
+                    tabItems = LokiPoe.InGameState.StashUi.InventoryControl?.Inventory?.Items?
+                        .Where(i => i != null && i.IsValid)
+                        .ToList();
+                }
+                catch { }
+
+                if (tabItems == null || tabItems.Count == 0)
+                    continue;
+
+                if (!hasWisdom)
+                {
+                    var scroll = tabItems.FirstOrDefault(i => string.Equals(i.Name, "Scroll of Wisdom", StringComparison.OrdinalIgnoreCase));
+                    if (scroll != null)
+                    {
+                        Log.InfoFormat("[TownVendorAndStashTask] Withdrawing Scroll of Wisdom from stash tab '{0}'...", tab.DisplayName);
+                        LokiPoe.InGameState.StashUi.InventoryControl?.FastMove(scroll.LocalId);
+                        await Coroutine.Sleep(220);
+                        hasWisdom = true;
+                    }
+                }
+
+                if (runnableWaystones < 2)
+                {
+                    var pullWs = tabItems
+                        .Where(w => WaystoneManager.CanIdentifyOrUseInMapDevice(w, canIdInTown) &&
+                                    !WaystoneManager.HasLethalModifier(w))
+                        .OrderByDescending(w =>
+                        {
+                            int t = WaystoneManager.GetWaystoneTier(w);
+                            return (t >= minTargetTier && t <= maxTargetTier) ? 1 : 0;
+                        })
+                        .ThenByDescending(WaystoneManager.GetWaystoneTier)
+                        .ThenByDescending(w => WaystoneManager.CanUseDirectlyInMapDevice(w) ? 1 : 0)
+                        .ThenByDescending(w => (int)w.Rarity)
+                        .Take(2 - runnableWaystones)
+                        .ToList();
+
+                    foreach (var ws in pullWs)
+                    {
+                        Log.InfoFormat("[TownVendorAndStashTask] Withdrawing Waystone '{0}' (T{1}) from stash tab '{2}' for Endgame mapping...",
+                            ws.FullName ?? ws.Name, WaystoneManager.GetWaystoneTier(ws), tab.DisplayName);
+                        LokiPoe.InGameState.StashUi.InventoryControl?.FastMove(ws.LocalId);
+                        await Coroutine.Sleep(220);
+                        runnableWaystones++;
+                        if (!ws.IsIdentified && !hasWisdom)
+                            _identifiedAtHoodedOneThisVisit = false;
+                    }
+
+                    // If still 0 runnable Waystones (or missing target-tier Waystone while >=2), top up backpack to 3x non-corrupted same-tier (<=14) Waystones for 3-to-1 reforge
+                    bpList = ReadBackpack();
+                    bool hasAtTargetInTabLoop = bpList.Any(w =>
+                        WaystoneManager.CanIdentifyOrUseInMapDevice(w, canIdInTown) &&
+                        !WaystoneManager.HasLethalModifier(w) &&
+                        WaystoneManager.GetWaystoneTier(w) == maxTargetTier);
+                    if (runnableWaystones == 0 || (!hasAtTargetInTabLoop && maxTargetTier >= 2))
+                    {
+                        int desiredReforgeTier = maxTargetTier >= 2 ? Math.Min(14, maxTargetTier - 1) : 1;
+                        var candidateGroups = tabItems
+                            .Where(w => WaystoneManager.IsWaystone(w) && !w.IsCorrupted)
+                            .GroupBy(WaystoneManager.GetWaystoneTier)
+                            .Where(g => g.Key >= 1 && g.Key <= 14 && (runnableWaystones == 0 || g.Key == desiredReforgeTier))
+                            .OrderByDescending(g => g.Key == desiredReforgeTier ? 1 : 0)
+                            .ThenByDescending(g => g.Key);
+
+                        foreach (var grp in candidateGroups)
+                        {
+                            int heldAtGrpTier = bpList.Count(w =>
+                                WaystoneManager.IsWaystone(w) && !w.IsCorrupted && WaystoneManager.GetWaystoneTier(w) == grp.Key);
+                            int need = 3 - heldAtGrpTier;
+                            if (need <= 0)
+                                break;
+                            if (heldAtGrpTier + grp.Count() < 3)
+                                continue;
+
+                            var reforgePull = grp
+                                .OrderByDescending(w => WaystoneManager.HasLethalModifier(w) ? 1 : 0)
+                                .ThenBy(w => (int)w.Rarity)
+                                .Take(need)
+                                .ToList();
+
+                            Log.InfoFormat("[TownVendorAndStashTask] Withdrawing {0}x T{1} Waystone(s) (held={2}) from '{3}' for 3-to-1 Reforge...",
+                                reforgePull.Count, grp.Key, heldAtGrpTier, tab.DisplayName);
+                            foreach (var rw in reforgePull)
+                            {
+                                LokiPoe.InGameState.StashUi.InventoryControl?.FastMove(rw.LocalId);
+                                await Coroutine.Sleep(200);
+                                if (!rw.IsIdentified && !hasWisdom)
+                                    _identifiedAtHoodedOneThisVisit = false;
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                if (heldTabletTypes.Count < TabletManager.MaxBackpackDistinctTablets)
+                {
+                    bool prioritizeDelirium = ForbiddenRitesSettings.Instance.PrioritizeDeliriumDecanterUnlock;
+                    var tabPulls = tabItems
+                        .Where(t => TabletManager.IsTablet(t) && (t.IsIdentified || canIdInTown))
+                        .OrderByDescending(t => prioritizeDelirium &&
+                                                string.Equals(TabletManager.GetTabletTypeKey(t), "Delirium", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                        .ThenByDescending(t => t.IsIdentified ? 1 : 0)
+                        .ThenBy(TabletManager.GetRemainingUses)
+                        .ThenByDescending(t => (int)t.Rarity)
+                        .ToList();
+
+                    foreach (var tb in tabPulls)
+                    {
+                        if (heldTabletTypes.Count >= TabletManager.MaxBackpackDistinctTablets)
+                            break;
+                        string key = TabletManager.GetTabletTypeKey(tb);
+                        if (!heldTabletTypes.Add(key))
+                            continue;
+
+                        Log.InfoFormat("[TownVendorAndStashTask] Withdrawing Precursor Tablet '{0}' from stash tab '{1}'...",
+                            tb.FullName ?? tb.Name, tab.DisplayName);
+                        LokiPoe.InGameState.StashUi.InventoryControl?.FastMove(tb.LocalId);
+                        await Coroutine.Sleep(220);
+                        if (!tb.IsIdentified && !hasWisdom)
+                            _identifiedAtHoodedOneThisVisit = false;
+                    }
+                }
+            }
+                }
+            }
+
+            await CraftBackpackWaystonesAndTabletsAtStashAsync();
+        }
+
+        private static async Task CraftBackpackWaystonesAndTabletsAtStashAsync()
+        {
+            if (!LokiPoe.IsInGame || !LokiPoe.InGameState.StashUi.IsOpened || !LokiPoe.InGameState.InventoryUi.IsOpened)
+                return;
+
+            var mainCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
+            var rawBp = mainCtrl?.Inventory?.Items?.Where(i => i != null && i.IsValid).ToList();
+            if (rawBp == null || rawBp.Count == 0)
+                return;
+
+            var wsTargets = rawBp
+                .Where(w => WaystoneManager.IsWaystone(w) &&
+                            w.IsIdentified &&
+                            !w.IsCorrupted &&
+                            !WaystoneManager.HasLethalModifier(w))
+                .Where(w =>
+                {
+                    int tier = WaystoneManager.GetWaystoneTier(w);
+                    int mods = w.Affixes?.Count() ?? 0;
+                    if (w.Rarity == Rarity.Normal) return true;
+                    if (w.Rarity == Rarity.Magic) return mods < 2 || tier >= 4;
+                    if (w.Rarity == Rarity.Rare) return tier >= 6 && mods < 5;
+                    return false;
+                })
+                .Select(w => w.LocationTopLeft)
+                .ToList();
+
+            var tabTargets = rawBp
+                .Where(t => TabletManager.IsTablet(t) &&
+                            t.IsIdentified &&
+                            !t.IsCorrupted &&
+                            (t.Rarity == Rarity.Normal || (t.Rarity == Rarity.Magic && (t.Affixes?.Count() ?? 0) < 2)))
+                .Select(t => t.LocationTopLeft)
+                .ToList();
+
+            if (wsTargets.Count == 0 && tabTargets.Count == 0)
+                return;
+
+            var currTab = LokiPoe.InstanceInfo.StashTabs?
+                .FirstOrDefault(t => t != null && t.TabType == InventoryTabType.Currency);
+            if (currTab == null)
+                return;
+
+            if (LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayIndex != currTab.DisplayIndex)
+            {
+                LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(currTab.DisplayIndex);
+                await Coroutine.Sleep(320);
+            }
+
+            if (LokiPoe.InGameState.StashUi.StashTabInfo?.TabType != InventoryTabType.Currency)
+                return;
+
+            async Task ClearCursorAsync()
+            {
+                if (LokiPoe.InGameState.CursorItemOverlay.IsOpened)
+                {
+                    LokiPoe.Input.SimulateKeyEvent(System.Windows.Forms.Keys.Escape, true, false, false);
+                    await Coroutine.Sleep(100);
+                }
+                if (LokiPoe.InGameState.CursorItemOverlay.Item != null)
+                {
+                    mainCtrl.PlaceCursorInto();
+                    await Coroutine.Sleep(150);
+                }
+            }
+
+            int GetCurrencyCount(string currencyName)
+            {
+                try
+                {
+                    var ctrl = LokiPoe.InGameState.StashUi.CurrencyTab.GetByName(currencyName);
+                    if (ctrl != null && ctrl.HasCustomTabOverride && ctrl.CustomTabItem != null)
+                        return ctrl.CustomTabItem.StackCount;
+                }
+                catch { }
+                return 0;
+            }
+
+            async Task<bool> TryApplyCurrencyFromTabAsync(string currencyName, int minReserve, int targetLocalId)
+            {
+                if (!LokiPoe.InGameState.StashUi.IsOpened ||
+                    LokiPoe.InGameState.StashUi.StashTabInfo?.TabType != InventoryTabType.Currency)
+                    return false;
+                var currencyCtrl = LokiPoe.InGameState.StashUi.CurrencyTab.GetByName(currencyName);
+                if (currencyCtrl == null || !currencyCtrl.HasCustomTabOverride ||
+                    currencyCtrl.CustomTabItem == null || currencyCtrl.CustomTabItem.StackCount <= minReserve)
+                    return false;
+
+                await ClearCursorAsync();
+                currencyCtrl.UseItem();
+                await Coroutine.Sleep(150);
+                mainCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main ?? mainCtrl;
+                mainCtrl?.ApplyCursorTo(targetLocalId);
+                await Coroutine.Sleep(240);
+                await ClearCursorAsync();
+                return true;
+            }
+
+            Item FindByPos(Vector2i pos) => mainCtrl?.Inventory?.FindItemByPos(pos);
+
+            // Roll Waystones from CurrencyTab
+            foreach (var pos in wsTargets)
+            {
+                var ws = FindByPos(pos);
+                if (ws == null || !WaystoneManager.IsWaystone(ws) || !ws.IsIdentified || ws.IsCorrupted || WaystoneManager.HasLethalModifier(ws))
+                    continue;
+
+                int tier = WaystoneManager.GetWaystoneTier(ws);
+                if (ws.Rarity == Rarity.Normal)
+                {
+                    bool rolledAlch = tier >= 4 && await TryApplyCurrencyFromTabAsync("Orb of Alchemy", 5, ws.LocalId);
+                    if (rolledAlch)
+                    {
+                        Log.InfoFormat("[TownVendorAndStashTask] Upgraded T{0} Waystone at {1} with Stash CurrencyTab Orb of Alchemy.", tier, pos);
+                    }
+                    else if (await TryApplyCurrencyFromTabAsync("Orb of Transmutation", 5, ws.LocalId))
+                    {
+                        Log.InfoFormat("[TownVendorAndStashTask] Upgraded T{0} Waystone at {1} with Stash CurrencyTab Orb of Transmutation.", tier, pos);
+                    }
+                    ws = FindByPos(pos);
+                    if (ws == null || ws.IsCorrupted || WaystoneManager.HasLethalModifier(ws))
+                        goto HandlePostRollWs;
+                }
+
+                if (ws.Rarity == Rarity.Magic)
+                {
+                    if ((ws.Affixes?.Count() ?? 0) < 2)
+                    {
+                        if (await TryApplyCurrencyFromTabAsync("Orb of Augmentation", 5, ws.LocalId))
+                            Log.InfoFormat("[TownVendorAndStashTask] Augmented T{0} Magic Waystone at {1} from Stash CurrencyTab.", tier, pos);
+                        ws = FindByPos(pos);
+                        if (ws == null || ws.IsCorrupted || WaystoneManager.HasLethalModifier(ws))
+                            goto HandlePostRollWs;
+                    }
+
+                    if (tier >= 4 && ws.Rarity == Rarity.Magic && !WaystoneManager.HasLethalModifier(ws))
+                    {
+                        if (await TryApplyCurrencyFromTabAsync("Regal Orb", 5, ws.LocalId))
+                            Log.InfoFormat("[TownVendorAndStashTask] Regaled T{0} Waystone at {1} to Rare from Stash CurrencyTab.", tier, pos);
+                        ws = FindByPos(pos);
+                    }
+                }
+
+                if (ws != null && ws.Rarity == Rarity.Rare && tier >= 6 && !ws.IsCorrupted && !WaystoneManager.HasLethalModifier(ws))
+                {
+                    int slams = 0;
+                    while (slams < 2 && (ws.Affixes?.Count() ?? 0) < 6 && GetCurrencyCount("Exalted Orb") > 60)
+                    {
+                        if (!await TryApplyCurrencyFromTabAsync("Exalted Orb", 60, ws.LocalId))
+                            break;
+                        slams++;
+                        Log.InfoFormat("[TownVendorAndStashTask] Exalted T{0} Rare Waystone at {1} (slam #{2}) from Stash CurrencyTab.", tier, pos, slams);
+                        ws = FindByPos(pos);
+                        if (ws == null || ws.IsCorrupted || WaystoneManager.HasLethalModifier(ws))
+                            break;
+                    }
+                }
+
+            HandlePostRollWs:
+                ws = FindByPos(pos);
+                if (ws != null && WaystoneManager.HasLethalModifier(ws))
+                {
+                    Log.WarnFormat("[TownVendorAndStashTask] Rolled Waystone '{0}' (T{1}) hit a lethal modifier; stashing away to prevent running it.",
+                        ws.FullName ?? ws.Name, tier);
+                    mainCtrl.FastMove(ws.LocalId);
+                    await Coroutine.Sleep(220);
+                }
+            }
+
+            // Roll Precursor Tablets to 2-mod Magic from CurrencyTab
+            foreach (var pos in tabTargets)
+            {
+                var tb = FindByPos(pos);
+                if (tb == null || !TabletManager.IsTablet(tb) || !tb.IsIdentified || tb.IsCorrupted)
+                    continue;
+
+                if (tb.Rarity == Rarity.Normal)
+                {
+                    if (await TryApplyCurrencyFromTabAsync("Orb of Transmutation", 5, tb.LocalId))
+                        Log.InfoFormat("[TownVendorAndStashTask] Upgraded Precursor Tablet '{0}' with Stash CurrencyTab Orb of Transmutation.", tb.FullName ?? tb.Name);
+                    tb = FindByPos(pos);
+                }
+
+                if (tb != null && tb.Rarity == Rarity.Magic && (tb.Affixes?.Count() ?? 0) < 2)
+                {
+                    if (await TryApplyCurrencyFromTabAsync("Orb of Augmentation", 5, tb.LocalId))
+                        Log.InfoFormat("[TownVendorAndStashTask] Augmented Precursor Tablet '{0}' from Stash CurrencyTab.", tb.FullName ?? tb.Name);
+                }
+            }
+        }
+
+        private static async Task AuditSimulacrumProgressInStashAsync()
+        {
+            if (!LokiPoe.IsInGame || !LokiPoe.InGameState.StashUi.IsOpened)
+                return;
+
+            int totalSplinters = 0;
+            int totalSimulacrums = 0;
+            var countedLocalIds = new HashSet<int>();
+            bool foundInSpecializedTab = false;
+
+            void CountSimulacrumItem(Item it)
+            {
+                if (it == null || !it.IsValid)
+                    return;
+                if (it.LocalId != 0 && !countedLocalIds.Add(it.LocalId))
+                    return;
+
+                string itemName = (it.FullName ?? it.Name ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(itemName))
+                    return;
+
+                int stack = Math.Max(1, it.StackCount);
+                if (itemName.Contains("Simulacrum Splinter", StringComparison.OrdinalIgnoreCase))
+                    totalSplinters += stack;
+                else if (string.Equals(itemName, "Simulacrum", StringComparison.OrdinalIgnoreCase))
+                    totalSimulacrums += stack;
+            }
+
+            void CountWrapper(InventoryControlWrapper ctrl)
+            {
+                if (ctrl == null)
+                    return;
+                try
+                {
+                    if (ctrl.HasCustomTabOverride)
+                    {
+                        var ci = ctrl.CustomTabItem;
+                        if (ci != null && ci.IsValid)
+                            CountSimulacrumItem(ci);
+                    }
+                }
+                catch { }
+                try
+                {
+                    var items = ctrl.Inventory?.Items;
+                    if (items != null)
+                    {
+                        foreach (var it in items)
+                            CountSimulacrumItem(it);
+                    }
+                }
+                catch { }
+            }
+
+            try
+            {
+                var bpItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                           ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                if (bpItems != null)
+                {
+                    foreach (var it in bpItems)
+                        CountSimulacrumItem(it);
+                }
+            }
+            catch { }
+
+            try
+            {
+                var delTab = LokiPoe.InstanceInfo.StashTabs?
+                    .FirstOrDefault(t => t != null && t.TabType == InventoryTabType.Delirium && !string.IsNullOrEmpty(t.DisplayName));
+                if (delTab != null)
+                {
+                    if (LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayIndex != delTab.DisplayIndex)
+                    {
+                        LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(delTab.DisplayIndex);
+                        await Coroutine.Sleep(260);
+                    }
+
+                    int beforeIds = countedLocalIds.Count;
+                    try { CountWrapper(LokiPoe.InGameState.StashUi.DeliriumTab.GetByName("Simulacrum Splinter")); } catch { }
+                    try { CountWrapper(LokiPoe.InGameState.StashUi.DeliriumTab.GetByName("Simulacrum")); } catch { }
+                    try
+                    {
+                        var allCtrls = LokiPoe.InGameState.StashUi.DeliriumTab.All;
+                        if (allCtrls != null)
+                        {
+                            foreach (var ctrl in allCtrls)
+                                CountWrapper(ctrl);
+                        }
+                    }
+                    catch { }
+
+                    if (countedLocalIds.Count > beforeIds)
+                        foundInSpecializedTab = true;
+                }
+            }
+            catch { }
+
+            if (!foundInSpecializedTab && LokiPoe.InGameState.StashUi.IsOpened)
+            {
+                try
+                {
+                    var fragTab = LokiPoe.InstanceInfo.StashTabs?
+                        .FirstOrDefault(t => t != null && t.TabType == InventoryTabType.Fragment && !string.IsNullOrEmpty(t.DisplayName));
+                    if (fragTab != null)
+                    {
+                        if (LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayIndex != fragTab.DisplayIndex)
+                        {
+                            LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(fragTab.DisplayIndex);
+                            await Coroutine.Sleep(260);
+                        }
+
+                        int beforeIds = countedLocalIds.Count;
+                        try { CountWrapper(LokiPoe.InGameState.StashUi.FragmentTab.GetByName("Simulacrum Splinter")); } catch { }
+                        try { CountWrapper(LokiPoe.InGameState.StashUi.FragmentTab.GetByName("Simulacrum")); } catch { }
+                        try
+                        {
+                            var fragItems = LokiPoe.InGameState.StashUi.InventoryControl?.Inventory?.Items;
+                            if (fragItems != null)
+                            {
+                                foreach (var it in fragItems)
+                                    CountSimulacrumItem(it);
+                            }
+                        }
+                        catch { }
+
+                        if (countedLocalIds.Count > beforeIds)
+                            foundInSpecializedTab = true;
+                    }
+                }
+                catch { }
+            }
+
+            if (!foundInSpecializedTab && LokiPoe.InGameState.StashUi.IsOpened)
+            {
+                try
+                {
+                    var allStash = LokiPoe.InGameState.StashUi.AllItems;
+                    if (allStash != null)
+                    {
+                        foreach (var it in allStash)
+                            CountSimulacrumItem(it);
+                    }
+                }
+                catch { }
+            }
+
+            AtlasProgressionService.UpdateSimulacrumProgress(totalSplinters, totalSimulacrums, "Stash+Backpack");
+        }
+
+        public static bool ShouldStashItem(Item item)
+        {
+            if (item == null || !item.IsValid) return false;
+            string cls = item.Class ?? string.Empty;
+            string name = item.FullName ?? item.Name ?? string.Empty;
+            string meta = item.Metadata ?? string.Empty;
+
+            // Keep 1 stack of Wisdom Scrolls and Strongbox/Waystone-crafting orbs in inventory; stash any extra stacks
+            string[] reservedStackNames =
+            {
+                "Scroll of Wisdom",
+                "Orb of Transmutation",
+                "Orb of Augmentation",
+                "Regal Orb",
+                "Orb of Alchemy",
+                "Exalted Orb",
+                "Vaal Orb"
+            };
+            foreach (var reservedName in reservedStackNames)
+            {
+                if (name.Contains(reservedName, StringComparison.OrdinalIgnoreCase))
+                {
+                    var invItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                                ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                    var keepStack = invItems?
+                        .Where(i => i != null && i.IsValid && (i.FullName ?? i.Name ?? string.Empty).Contains(reservedName, StringComparison.OrdinalIgnoreCase))
+                        .OrderByDescending(i => i.StackCount)
+                        .ThenBy(i => i.LocalId)
+                        .FirstOrDefault();
+                    return keepStack != null && keepStack.LocalId != item.LocalId;
+                }
+            }
+
+            // Never stash active Quest items or permanent quest reward consumables
+            if (cls.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
+                meta.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
+                AutoIdentifyAndEquipTask.IsPermanentQuestConsumable(item))
+            {
+                return false;
+            }
+
+            // Stash Uncut Gems that cannot create a missing preferred skill or upgrade an existing one right now
+            if (cls.Contains("Uncut", StringComparison.OrdinalIgnoreCase) || name.Contains("Uncut", StringComparison.OrdinalIgnoreCase))
+                return EngraveUncutGemTask.IsUncutGemUnusable(item.LocalId);
+
+            // Cut Skill/Support/Spirit Gems: stash non-build gems (e.g., Ignite I), already-socketed gems, duplicates, or failed-to-socket gems
+            bool isCutGem = (cls.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
+                             meta.Contains("/Gems/", StringComparison.OrdinalIgnoreCase)) &&
+                            !cls.Contains("Uncut", StringComparison.OrdinalIgnoreCase);
+            if (isCutGem)
+            {
+                bool isPreferredBuildGem =
+                    EngraveUncutGemTask.CoreLichActiveSkills.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase)) ||
+                    EngraveUncutGemTask.PreferredSpiritSkills.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase)) ||
+                    EngraveUncutGemTask.PreferredSupportSkills.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase));
+
+                if (!isPreferredBuildGem)
+                    return true;
+
+                if (EngraveUncutGemTask.IsCutGemFailedToSocket(name))
+                    return true;
+
+                var socketed = EngraveUncutGemTask.GetSocketedGemNames();
+                bool hasCoreChaosNow = socketed.Any(n => n.Contains("Contagion", StringComparison.OrdinalIgnoreCase)) &&
+                                       socketed.Any(n => n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase));
+                if (hasCoreChaosNow && (name.Contains("Spark", StringComparison.OrdinalIgnoreCase) ||
+                                        name.Contains("Fireball", StringComparison.OrdinalIgnoreCase) ||
+                                        name.Contains("Bone Blast", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+
+                if (cls.Contains("Active Skill Gem", StringComparison.OrdinalIgnoreCase) &&
+                    EngraveUncutGemTask.IsGemAlreadySocketed(name))
+                {
+                    return true;
+                }
+
+                var invItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                            ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                var firstMatch = invItems?.FirstOrDefault(i => i != null &&
+                    string.Equals(i.FullName ?? i.Name, name, StringComparison.OrdinalIgnoreCase));
+                if (firstMatch != null && firstMatch.LocalId != item.LocalId)
+                    return true;
+
+                return false;
+            }
+
+            // Always stash Uniques (if not equipped as an upgrade) — let Tablets/Waystones use their own backpack cap rules below
+            if (item.Rarity == Rarity.Unique &&
+                !TabletManager.IsTablet(item) &&
+                !WaystoneManager.IsWaystone(item))
+                return true;
+
+            // Stash Unidentified-Premium Unique Jewels & Items (Voices, Megalomaniac, From Nothing, etc.) UNIDENTIFIED!
+            if (Poe2LootTriageEngine.IsStashUnidUnique(item) ||
+                Poe2LootTriageEngine.IsExoticOrChanceBase(item) ||
+                Poe2LootTriageEngine.IsHighValueSpecialDrop(name, cls, meta))
+            {
+                return true;
+            }
+
+            // Priority 3A: RitualRollRanges Unique Roll-Percentile Scorer â€” always stash near-perfect (85%+) Identified Uniques!
+            if (item.Rarity == Rarity.Unique && item.IsIdentified)
+            {
+                double rollPct = Poe2LootTriageEngine.CalculateUniqueRollQualityPercent(item, out bool isNearPerfect, out _);
+                if (isNearPerfect || rollPct >= 85.0)
+                    return true;
+            }
+
+            // Stash other stackable currencies (Transmutation, Augmentation, Regal, Exalted, Gold, etc.)
+            if (cls.Contains("Currency", StringComparison.OrdinalIgnoreCase) && !name.Contains("Wisdom", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            // In Endgame, always keep up to 2 best runnable Waystones and up to 4 identified distinct-type Precursor Tablets in backpack, stashing all others!
+            bool endgameUnlocked = SafeIsHideoutOrEndgameUnlocked();
+            if (endgameUnlocked)
+            {
+                var bpList = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                    ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                if (bpList != null)
+                {
+                    if (_protectReforgeIngredientsInStash &&
+                        (WaystoneManager.IsWaystone(item) || TabletManager.IsTablet(item)))
+                    {
+                        var protectedReforge = GetProtectedReforgeIngredients(bpList);
+                        if (protectedReforge.Any(p => IsSameInventoryItem(p, item)))
+                            return false;
+                    }
+
+                    if (WaystoneManager.IsWaystone(item) &&
+                        !WaystoneManager.HasLethalModifier(item))
+                    {
+                        var (minTier, maxTier) = AtlasProgressionService.GetTargetTierRange();
+                        var keepWaystones = bpList
+                            .Where(w => WaystoneManager.CanIdentifyOrUseInMapDevice(w, allowUnidentified: true) &&
+                                        !WaystoneManager.HasLethalModifier(w))
+                            .OrderByDescending(w => WaystoneManager.CanUseDirectlyInMapDevice(w) ? 1 : 0)
+                            .ThenByDescending(w =>
+                            {
+                                int t = WaystoneManager.GetWaystoneTier(w);
+                                return (t >= minTier && t <= maxTier) ? 1 : 0;
+                            })
+                            .ThenByDescending(WaystoneManager.GetWaystoneTier)
+                            .ThenByDescending(w => (int)w.Rarity)
+                            .ThenBy(w => w.LocalId)
+                            .Take(2)
+                            .ToList();
+                        if (keepWaystones.Any(k => IsSameInventoryItem(k, item)))
+                            return false;
+                    }
+                    else if (TabletManager.IsTablet(item) && item.IsIdentified)
+                    {
+                        var keepTablets = TabletManager.SelectTabletsForRun(
+                            bpList,
+                            AtlasProgressionService.CurrentPhase,
+                            TabletManager.MaxBackpackDistinctTablets,
+                            activeLeagueQuest: ForbiddenRitesSettings.Instance.PrioritizeDeliriumDecanterUnlock ? "Delirium" : null);
+                        if (keepTablets.Any(k => IsSameInventoryItem(k, item)))
+                            return false;
+                    }
+                }
+            }
+
+            // Stash socketables, runes, gems, waystones, tablets, jewels, relics.
+            // Never leave excess Waystones or Tablets un-stashed in [Main] when Map/Fragment/Quad/Normal/Premium tabs exist!
+            bool hasStashTabForMapsOrTablets = false;
+            try
+            {
+                if (LokiPoe.IsInGame)
+                {
+                    hasStashTabForMapsOrTablets = LokiPoe.InstanceInfo.StashTabs?.Any(t =>
+                        t != null && (t.TabType == InventoryTabType.Map ||
+                                      t.TabType == InventoryTabType.Fragment ||
+                                      t.TabType == InventoryTabType.Quad ||
+                                      t.TabType == InventoryTabType.Normal ||
+                                      t.TabType == InventoryTabType.Premium)) == true;
+                }
+            }
+            catch { }
+
+            if (!WaystoneManager.IsWaystone(item) &&
+                !(TabletManager.IsTablet(item) && hasStashTabForMapsOrTablets) &&
+                IsOverStockCap(item))
+            {
+                return false;
+            }
+
+            if (cls.Contains("Socketable", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Talisman", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Talisman", StringComparison.OrdinalIgnoreCase) ||
+                meta.Contains("Talisman", StringComparison.OrdinalIgnoreCase) ||
+                (cls.Contains("Charm", StringComparison.OrdinalIgnoreCase) &&
+                 (item.Rarity == Rarity.Unique || name.Contains("Golden Charm", StringComparison.OrdinalIgnoreCase) || name.Contains("Rite of Passage", StringComparison.OrdinalIgnoreCase))) ||
+                WaystoneManager.IsWaystone(item) ||
+                TabletManager.IsTablet(item) ||
+                cls.Contains("Relic", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Rune", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Logbook", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Ultimatum", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Barya", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            // Stash valuable Uniques and high-score identified Rares (KeepValuableGearOrUnique)
+            // USER RULE: During leveling, if an item is not an immediate upgrade, DO NOT stash regular magic/rare gear â€” vendor it for Gold!
+            // Only stash actual Uniques, Exotics, Keys, or high-score Endgame rare keepers (leaving immediate self-upgrades in backpack for AutoIdentifyAndEquipTask).
+            if (IsPendingWitchGearUpgrade(item))
+                return false;
+
+            if (Poe2AutoCraftingEngine.IsHighIlvlChaseCraftingBase(item, ForbiddenRitesSettings.Instance))
+                return true;
+
+            if (item.Rarity == Rarity.Unique || (endgameUnlocked && item.IsIdentified && (item.Rarity == Rarity.Rare || item.Rarity == Rarity.Magic)))
+            {
+                var disp = Poe2LootTriageEngine.ClassifyBackpackItem(item, ForbiddenRitesSettings.Instance);
+                if (disp == ItemTriageDisposition.KeepValuableGearOrUnique || disp == ItemTriageDisposition.CraftableCandidate)
+                    return true;
+            }
+
+            // Also stash 0-RNG Flux-rescuable Rares at Lv 20+ before Endgame if AutoCrafting preserved them from Doryani/Town Vendor
+            if (item.Rarity == Rarity.Rare && item.IsIdentified &&
+                Poe2LootTriageEngine.ClassifyBackpackItem(item, ForbiddenRitesSettings.Instance) == ItemTriageDisposition.CraftableCandidate)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool SafeIsHideoutOrEndgameUnlocked()
+        {
+            try
+            {
+                if (AtlasProgressionService.IsEndgameUnlocked())
+                    return true;
+                return LokiPoe.IsInGame && LokiPoe.CurrentWorldArea?.IsHideoutArea == true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool IsPendingWitchGearUpgrade(Item item)
+        {
+            if (item == null || !item.IsValid || !item.IsIdentified)
+                return false;
+            try
+            {
+                if (AutoIdentifyAndEquipTask.HasFailedEquipAttempt(item.LocalId) ||
+                    !AutoIdentifyAndEquipTask.IsWitchEquipItem(item) ||
+                    !item.FitsEquipRequirements)
+                {
+                    return false;
+                }
+
+                var targetControl = AutoIdentifyAndEquipTask.GetTargetEquipmentControl(item, out string slotName);
+                if (targetControl?.Inventory == null)
+                    return false;
+
+                var equippedItems = targetControl.Inventory.Items;
+                Item equipped = (equippedItems != null && equippedItems.Count > 0) ? equippedItems.FirstOrDefault() : null;
+                var check = Poe2LootTriageEngine.EvaluateUpgradeWithConstraints(item, equipped, slotName);
+                return check.IsValidUpgrade &&
+                       check.PassedAttributeFloor &&
+                       check.PassedSpiritConstraint &&
+                       check.PassedResistanceCapFloor;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // LocalIds of waystones/tablets judged over the stock cap while StashUi was open (stash counts are
+        // only readable then). Checked again in ShouldVendorItem after the stash is closed.
+        private static readonly HashSet<int> OverStockCapItemIds = new HashSet<int>();
+        private static readonly string[] TabletTypeKeywords =
+            { "Irradiated", "Breach", "Delirium", "Expedition", "Ritual", "Overseer", "Abyss", "Temple" };
+
+        /// <summary>
+        /// True when a waystone (tiers 1-10 only; high tiers are never capped) or a tablet of one of the
+        /// 8 types exceeds its configured stock cap. Counts include the item itself, hence the strict '>'.
+        /// </summary>
+        public static bool IsOverStockCap(Item item)
+        {
+            if (item == null || !item.IsValid || !ForbiddenRitesSettings.Instance.AutoVendorOverlimitWaystonesAndTablets)
+                return false;
+            if (ForbiddenRitesSettings.Instance.DrainTier1WaystonesFirst &&
+                WaystoneManager.IsWaystone(item) &&
+                WaystoneManager.GetWaystoneTier(item) == 1)
+            {
+                return false;
+            }
+            try
+            {
+                if (OverStockCapItemIds.Contains(item.LocalId))
+                    return true;
+            }
+            catch { }
+            try
+            {
+                if (!LokiPoe.IsInGame || !LokiPoe.InGameState.StashUi.IsOpened)
+                    return false;
+            }
+            catch
+            {
+                return false;
+            }
+
+            string name = item.FullName ?? item.Name ?? string.Empty;
+            string cls = item.Class ?? string.Empty;
+            bool over = false;
+
+            if (WaystoneManager.IsWaystone(item))
+            {
+                // Waystones are never vendored (they are stashed into MapsTab or 3-to-1 reforged).
+                over = false;
+            }
+            else if (TabletManager.IsTablet(item))
+            {
+                string type = TabletTypeKeywords.FirstOrDefault(k => name.Contains(k, StringComparison.OrdinalIgnoreCase));
+                if (type != null)
+                    over = Poe2LootTriageEngine.CountTabletsInStashAndBackpack(type) > ForbiddenRitesSettings.Instance.MaxTabletStockPerType;
+            }
+
+            if (over)
+                OverStockCapItemIds.Add(item.LocalId);
+            return over;
+        }
+
+        /// <summary>
+        /// Scans all top-level Quad, Premium, and Normal stash tabs (e.g. DUMP, CRAFT, general tabs)
+        /// while StashUi is open and withdraws up to 10 obsolete items per Hideout visit so the
+        /// vendor pass immediately sells them to Doryani for Gold.
+        /// Never touches specialized tabs (Currency, Map, Fragment, Unique, Gem, Essence, Breach, etc.).
+        /// </summary>
+        private static async Task<(int Pulled, bool MoreRemaining)> TryWithdrawDumpCleanupBatchAsync()
+        {
+            if (!LokiPoe.IsInGame || LokiPoe.Me == null || !LokiPoe.InGameState.StashUi.IsOpened)
+                return (0, false);
+
+            var cleanableTabs = Poe2AutoCraftingEngine.GetTopLevelStashTabs(LokiPoe.InstanceInfo.StashTabs)
+                .Where(t => t != null && !string.IsNullOrEmpty(t.DisplayName) &&
+                            (t.TabType == InventoryTabType.Quad ||
+                             t.TabType == InventoryTabType.Premium ||
+                             t.TabType == InventoryTabType.Normal))
+                .OrderByDescending(t => string.Equals(t.DisplayName, "DUMP", StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(t => t.TabType == InventoryTabType.Quad)
+                .ThenBy(t => t.DisplayIndex)
+                .ToList();
+
+            if (cleanableTabs.Count == 0)
+                return (0, false);
+
+            var mainInv = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory;
+            int playerLevel = LokiPoe.Me.Level;
+            int withdrawn = 0;
+            bool moreRemaining = false;
+
+            foreach (var tab in cleanableTabs)
+            {
+                if (!LokiPoe.InGameState.StashUi.IsOpened)
+                    break;
+                if (withdrawn >= 30)
+                {
+                    moreRemaining = true;
+                    break;
+                }
+
+                if (LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayIndex != tab.DisplayIndex)
+                {
+                    LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(tab.DisplayIndex);
+                    await Coroutine.Sleep(300);
+                }
+
+                List<Item> tabItems = null;
+                try { tabItems = LokiPoe.InGameState.StashUi.InventoryControl?.Inventory?.Items; } catch { }
+                if (tabItems == null || tabItems.Count == 0)
+                    continue;
+
+                var junkCandidates = tabItems
+                    .Where(i => i != null && i.IsValid &&
+                                Poe2LootTriageEngine.ShouldCleanDumpStashItem(i, playerLevel) &&
+                                ShouldVendorItem(i))
+                    .OrderBy(i => i.ItemLevel)
+                    .ToList();
+
+                if (junkCandidates.Count == 0)
+                    continue;
+
+                var stashCtrl = LokiPoe.InGameState.StashUi.InventoryControl;
+                if (stashCtrl == null)
+                    continue;
+
+                foreach (var junk in junkCandidates)
+                {
+                    if (!LokiPoe.InGameState.StashUi.IsOpened)
+                        break;
+                    if (withdrawn >= 30 || (mainInv != null && !mainInv.CanFitItem(junk.Size, out _, out _)))
+                    {
+                        moreRemaining = true;
+                        return (withdrawn, true);
+                    }
+
+                    Log.InfoFormat("[TownVendorAndStashTask] Stash Cleanup ({0}): withdrawing '{1}' (iLvl {2}, {3}) for vendor Gold...",
+                        tab.DisplayName, junk.FullName ?? junk.Name, junk.ItemLevel, junk.Class);
+                    var moveRes = stashCtrl.FastMove(junk.LocalId);
+                    await Coroutine.Sleep(220);
+                    if (moveRes == FastMoveResult.None)
+                        withdrawn++;
+                }
+            }
+
+            return (withdrawn, moreRemaining);
+        }
+
+        public static bool ShouldVendorItem(Item item)
+        {
+            if (item == null || !item.IsValid) return false;
+            if (item.Rarity == Rarity.Unique)
+                return false;
+            string preCls = item.Class ?? string.Empty;
+            string preName = item.FullName ?? item.Name ?? string.Empty;
+            if (preCls.Equals("Map", StringComparison.OrdinalIgnoreCase) ||
+                preName.Contains("Waystone", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (IsOverStockCap(item))
+                return true;
+
+            string cls = item.Class ?? string.Empty;
+            string name = item.FullName ?? item.Name ?? string.Empty;
+            string meta = item.Metadata ?? string.Empty;
+
+            // Allow leftover Normal/Magic Flasks to be vendored if they reach town
+            if (cls.Contains("Flask", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (AutoIdentifyAndEquipTask.IsIgnoredNonGear(item))
+                return false;
+
+            // Never sell StashUnid Uniques, Exotic/Chance crafting bases, or Special Keys/Wombgifts!
+            if (Poe2LootTriageEngine.IsStashUnidUnique(item) ||
+                Poe2LootTriageEngine.IsExoticOrChanceBase(item) ||
+                Poe2LootTriageEngine.IsHighValueSpecialDrop(name, cls, meta))
+            {
+                return false;
+            }
+
+            // Priority 3A: Never vendor near-perfect (85%+) Identified Uniques!
+            if (item.Rarity == Rarity.Unique && item.IsIdentified)
+            {
+                double rollPct = Poe2LootTriageEngine.CalculateUniqueRollQualityPercent(item, out bool isNearPerfect, out _);
+                if (isNearPerfect || rollPct >= 85.0)
+                    return false;
+            }
+
+            // Never sell Wisdom Scrolls, currencies, quest items, gems, runes/soul cores, or endgame items
+            if (cls.Contains("Currency", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Socketable", StringComparison.OrdinalIgnoreCase) ||
+                ((cls.Contains("Talisman", StringComparison.OrdinalIgnoreCase) ||
+                  name.Contains("Talisman", StringComparison.OrdinalIgnoreCase) ||
+                  meta.Contains("Talisman", StringComparison.OrdinalIgnoreCase)) && item.Rarity == Rarity.Unique) ||
+                (cls.Contains("Charm", StringComparison.OrdinalIgnoreCase) &&
+                 (item.Rarity == Rarity.Unique || name.Contains("Golden Charm", StringComparison.OrdinalIgnoreCase) || name.Contains("Rite of Passage", StringComparison.OrdinalIgnoreCase))) ||
+                cls.Contains("SoulCore", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Map", StringComparison.OrdinalIgnoreCase) ||
+                TabletManager.IsTablet(item) ||
+                (cls.Contains("Relic", StringComparison.OrdinalIgnoreCase) && (item.ItemLevel >= 60 || (LokiPoe.Me?.Level ?? 1) < 65)) ||
+                (cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase) && (item.Rarity >= Rarity.Rare || item.ItemLevel >= 60 || (LokiPoe.Me?.Level ?? 1) < 65)) ||
+                name.Contains("Rune", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Logbook", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Ultimatum", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Barya", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            // Protect newly identified self-upgrades (for AutoIdentifyAndEquipTask), compact iLvl 80+ Chase Bases, Virtual-Finish CraftableCandidates, and high-score Endgame rare keepers!
+            if (IsPendingWitchGearUpgrade(item))
+                return false;
+
+            if (Poe2AutoCraftingEngine.IsHighIlvlChaseCraftingBase(item, ForbiddenRitesSettings.Instance))
+                return false;
+
+            if (item.IsIdentified && (item.Rarity == Rarity.Rare || item.Rarity == Rarity.Magic))
+            {
+                var disp = Poe2LootTriageEngine.ClassifyBackpackItem(item, ForbiddenRitesSettings.Instance);
+                if (disp == ItemTriageDisposition.CraftableCandidate)
+                    return false;
+                if (item.Rarity == Rarity.Rare &&
+                    SafeIsHideoutOrEndgameUnlocked() &&
+                    disp == ItemTriageDisposition.KeepValuableGearOrUnique)
+                {
+                    return false;
+                }
+            }
+
+            // USER RULE: If it's wearable gear (Magic, Rare, or Normal) that wasn't equipped as an upgrade, SELL IT!
+            return true;
+        }
+
+        /// <summary>
+        /// Priority 2: Automates 3-to-1 Precursor Tablet / Waystone reforging via LokiPoe.InGameState.ReforgingBenchUi
+        /// when three low-score tablets or waystones of the same base/tier are in inventory.
+        /// </summary>
+        public static async Task<bool> TryProcessReforgingBenchThreeToOneAsync()
+        {
+            if (!LokiPoe.InGameState.ReforgingBenchUi.IsOpened)
+                return false;
+
+            var inv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main);
+            var mainCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
+            if (inv?.Items == null || mainCtrl == null)
+                return false;
+
+            // Find 3 low-score Precursor Tablets of the same base name eligible for 3-to-1 reforging
+            var tabletGroup = inv.Items
+                .Where(i => TabletManager.IsTablet(i) && i.IsIdentified && !i.IsCorrupted)
+                .Where(i => !ForbiddenRitesSettings.Instance.PrioritizeDeliriumDecanterUnlock ||
+                            !string.Equals(TabletManager.GetTabletTypeKey(i), "Delirium", StringComparison.OrdinalIgnoreCase))
+                .Where(i =>
+                {
+                    Poe2LootTriageEngine.EvaluatePrecursorTabletScore(i, out _, out _, out bool reforge);
+                    return reforge;
+                })
+                .GroupBy(i => i.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault(g => g.Count() >= 3);
+
+            if (tabletGroup == null)
+                return false;
+
+            var trio = tabletGroup.Take(3).ToList();
+            Log.InfoFormat("[TownVendorAndStashTask] Reforging 3x low-score '{0}' tablets in ReforgingBenchUi...", tabletGroup.Key);
+
+            for (int slotIdx = 0; slotIdx < 3; slotIdx++)
+            {
+                var slotEnum = (LokiPoe.InGameState.ReforgingBenchUi.ReforgeSlotType)slotIdx;
+                if (LokiPoe.InGameState.ReforgingBenchUi.GetItemInSlot(slotEnum) == null)
+                {
+                    mainCtrl.Pickup(trio[slotIdx].LocalId, true);
+                    await Coroutine.Sleep(200);
+                    LokiPoe.InGameState.ReforgingBenchUi.PlaceCursorInSlot(slotEnum);
+                    await Coroutine.Sleep(220);
+                }
+            }
+
+            if (LokiPoe.InGameState.ReforgingBenchUi.CanReforge())
+            {
+                var res = LokiPoe.InGameState.ReforgingBenchUi.Reforge();
+                Log.InfoFormat("[TownVendorAndStashTask] ReforgingBenchUi.Reforge() -> {0}.", res);
+                await Coroutine.Sleep(450);
+
+                // Retrieve reforged result item from output/slots
+                for (int slotIdx = 0; slotIdx < 5; slotIdx++)
+                {
+                    var slotEnum = (LokiPoe.InGameState.ReforgingBenchUi.ReforgeSlotType)slotIdx;
+                    if (LokiPoe.InGameState.ReforgingBenchUi.GetItemInSlot(slotEnum) != null)
+                    {
+                        LokiPoe.InGameState.ReforgingBenchUi.FastMoveFromSlot(slotEnum);
+                        await Coroutine.Sleep(200);
+                    }
+                }
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Returns true for personal keeper or public whisper-trade tabs that must never receive fallback dump loot.
+        /// </summary>
+        private static bool IsProtectedFromDump(string displayName)
+        {
+            if (string.IsNullOrWhiteSpace(displayName))
+                return false;
+
+            string trimmed = displayName.Trim();
+            return string.Equals(trimmed, "MyChar", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(trimmed, "VAULT", StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.StartsWith("TRADE", StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.StartsWith("~price", StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.StartsWith("~b/o", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    // =========================================================================
+    // TASK: TownQuestTask â€” Act 1 Clearfell Encampment Quest & Gate Navigation
+    // =========================================================================
+}

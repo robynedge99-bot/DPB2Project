@@ -1,0 +1,115 @@
+{
+  "ProfileName": "Witch_Minion_Varashta",
+  "Class": "Sorceress",
+  "Ascendancy": "Disciple of Varashta",
+  "Description": "S/A-Tier HC/Bot-friendly Disciple of Varashta Minion & Djinn build (Powered Zealot Spectres + Kelari/Navira + CI ES).",
+  "Stages": [
+    {
+      "StageName": "Campaign",
+      "MinLevel": 1,
+      "MaxLevel": 65,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Enfolding Dawn",
+        "Trenchtimbre",
+        "Bones of Ullr"
+      ],
+      "PreferredWeaponClasses": [ "Sceptre", "Focus" ],
+      "PreferredArmourDefense": "EnergyShield",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 10 }
+      },
+      "StatWeights": {
+        "MinionSkill": 55.0,
+        "AllSpell": 25.0,
+        "GemLevel": 45.0,
+        "AlliesInPresenceDamage": 2.8,
+        "PresenceDamage": 2.5,
+        "AlliesInPresenceLifeRegeneration": 15.0,
+        "Minion": 2.0,
+        "Spirit": 5.5,
+        "MovementVelocity": 3.8,
+        "MovementSpeed": 3.8,
+        "EnergyShield": 1.6,
+        "Life": 1.8,
+        "FireResist": 2.5,
+        "ColdResist": 2.5,
+        "LightningResist": 2.5,
+        "AllResist": 6.5,
+        "ChaosResist": 1.2
+      }
+    },
+    {
+      "StageName": "EarlyMaps",
+      "MinLevel": 66,
+      "MaxLevel": 82,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 5500,
+      "TargetUniques": [
+        "Enfolding Dawn",
+        "Bones of Ullr",
+        "Prism Guardian"
+      ],
+      "PreferredWeaponClasses": [ "Sceptre", "Focus" ],
+      "PreferredArmourDefense": "EnergyShield",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 14 }
+      },
+      "StatWeights": {
+        "MinionSkill": 65.0,
+        "GemLevel": 55.0,
+        "AlliesInPresenceDamage": 3.0,
+        "Minion": 2.4,
+        "Spirit": 6.0,
+        "CastSpeed": 2.0,
+        "MovementVelocity": 3.5,
+        "MovementSpeed": 3.5,
+        "EnergyShield": 2.4,
+        "Life": 1.4,
+        "FireResist": 2.8,
+        "ColdResist": 2.8,
+        "LightningResist": 2.8,
+        "AllResist": 7.5,
+        "ChaosResist": 2.2
+      }
+    },
+    {
+      "StageName": "MidCI_Endgame",
+      "MinLevel": 83,
+      "MaxLevel": 100,
+      "RequiresChaosInoculation": true,
+      "TargetMinEnergyShieldForCI": 5500,
+      "TargetUniques": [
+        "Bones of Ullr",
+        "Prism Guardian",
+        "Evergrasping Ring",
+        "Cadigan's Epiphany",
+        "Lavianga's Spirits",
+        "Mageblood"
+      ],
+      "PreferredWeaponClasses": [ "Sceptre", "Focus" ],
+      "PreferredArmourDefense": "EnergyShield",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 14 }
+      },
+      "StatWeights": {
+        "MinionSkill": 75.0,
+        "GemLevel": 65.0,
+        "AlliesInPresenceDamage": 3.2,
+        "Minion": 2.6,
+        "Spirit": 6.5,
+        "CastSpeed": 2.2,
+        "MovementVelocity": 3.5,
+        "MovementSpeed": 3.5,
+        "EnergyShield": 3.4,
+        "Life": 0.0,
+        "FireResist": 2.6,
+        "ColdResist": 2.6,
+        "LightningResist": 2.6,
+        "AllResist": 7.0,
+        "ChaosResist": 0.0
+      }
+    }
+  ]
+}

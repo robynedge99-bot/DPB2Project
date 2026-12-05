@@ -1,0 +1,25 @@
+name: Feature Request
+description: Suggest a new PoE2 mechanic, BuildProfile, or tooling improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Target Component
+      options:
+        - ForbiddenRitesSuite
+        - Dpb2Supervisor
+        - ForbiddenRitesMarketApp
+        - BuildProfiles
+        - dpb2-academy-starter
+        - AI Skills / Knowledgebase
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Description
+      description: Describe what you want to add and how it helps PoE2 / DPB2 users.
+    validations:
+      required: true

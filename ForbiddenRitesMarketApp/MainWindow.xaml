@@ -1,0 +1,330 @@
+<Window x:Class="ForbiddenRitesMarketApp.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="ForbiddenRites Market &amp; Trade2 Upgrade Finder"
+        Height="820" Width="1340"
+        Background="#0D1117" Foreground="#E6EDF3"
+        WindowStartupLocation="CenterScreen">
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Top Status Bar -->
+        <Border Grid.Row="0" Background="#161B22" BorderBrush="#30363D" BorderThickness="1" CornerRadius="6" Padding="12,8" Margin="0,0,0,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="TxtBotStatus" Text="Bot Bridge: Connecting..." FontWeight="Bold" Foreground="#F0883E" Margin="0,0,18,0" />
+                    <TextBlock x:Name="TxtCharSummary" Text="Character: (waiting for snapshot)" Foreground="#C9D1D9" Margin="0,0,18,0" />
+                    <TextBlock x:Name="TxtBankroll" Text="Bankroll: --" Foreground="#3FB950" FontWeight="SemiBold" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <TextBlock x:Name="TxtSessionStatus" Text="Trade2 Session: Not Synced" Foreground="#F85149" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,12,0" />
+                    <Button Content="Refresh Bot" Click="BtnRefreshBot_Click" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Main Tabs -->
+        <TabControl Grid.Row="1" x:Name="MainTabs" SelectedIndex="2" Background="#0D1117" BorderBrush="#30363D">
+            <TabControl.Resources>
+                <Style TargetType="TabItem">
+                    <Setter Property="Background" Value="#161B22" />
+                    <Setter Property="Foreground" Value="#C9D1D9" />
+                    <Setter Property="Padding" Value="14,7" />
+                </Style>
+            </TabControl.Resources>
+
+            <!-- Tab 1: Character & Slots -->
+            <TabItem Header="1. Character &amp; Weakest Slots">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Orientation="Vertical" Margin="0,0,0,10">
+                        <TextBlock x:Name="TxtCharAttrs" Text="Lv -- | Str -- | Dex -- | Int -- | Spirit: --" FontSize="14" FontWeight="SemiBold" Foreground="#79C0FF" />
+                        <TextBlock x:Name="TxtBuildProfile" Text="Build Profile: (waiting for snapshot)" FontSize="12" Foreground="#D2A8FF" Margin="0,4,0,0" />
+                    </StackPanel>
+                    <DataGrid Grid.Row="1" x:Name="GridSlots" AutoGenerateColumns="False" IsReadOnly="True"
+                              Background="#161B22" Foreground="#E6EDF3" RowBackground="#161B22" AlternatingRowBackground="#1C2128"
+                              GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#30363D" HeadersVisibility="Column">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Slot" Binding="{Binding SlotName}" Width="130" />
+                            <DataGridTextColumn Header="Equipped Item" Binding="{Binding EquippedItemName}" Width="240" />
+                            <DataGridTextColumn Header="Score" Binding="{Binding EquippedScore}" Width="80" />
+                            <DataGridTextColumn Header="Max Str" Binding="{Binding MaxUsableStr}" Width="75" />
+                            <DataGridTextColumn Header="Max Dex" Binding="{Binding MaxUsableDex}" Width="75" />
+                            <DataGridTextColumn Header="Max Int" Binding="{Binding MaxUsableInt}" Width="75" />
+                            <DataGridTextColumn Header="Min Spirit" Binding="{Binding RequiredMinSpirit}" Width="85" />
+                            <DataGridTextColumn Header="Min Res%" Binding="{Binding RequiredMinTotalResist}" Width="85" />
+                            <DataGridTemplateColumn Header="Action" Width="160">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Button Content="Find Upgrades" Padding="8,3" Click="BtnSearchSlotFromGrid_Click" Tag="{Binding}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <!-- Tab 2: Trade2 Upgrade Finder -->
+            <TabItem Header="2. Trade2 Upgrade Finder (Cost vs Improvement)">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <Border Background="#161B22" BorderBrush="#30363D" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,10">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="League:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                            <ComboBox x:Name="CmbLeague" Width="140" Margin="0,0,14,0" SelectedIndex="0">
+                                <ComboBoxItem Content="Forbidden Rites" />
+                                <ComboBoxItem Content="Runes of Aldur" />
+                                <ComboBoxItem Content="Standard" />
+                                <ComboBoxItem Content="HC Forbidden Rites" />
+                                <ComboBoxItem Content="HC Runes of Aldur" />
+                                <ComboBoxItem Content="Hardcore" />
+                            </ComboBox>
+
+                            <TextBlock Text="Slot:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                            <ComboBox x:Name="CmbSlot" Width="155" DisplayMemberPath="SlotName" Margin="0,0,14,0" />
+
+                            <TextBlock Text="Max Ex:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                            <TextBox x:Name="TxtMaxExalts" Text="15" Width="45" Margin="0,0,10,0" />
+
+                            <TextBlock Text="Min +Score:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                            <TextBox x:Name="TxtMinDelta" Text="15" Width="45" Margin="0,0,10,0" />
+
+                            <TextBlock Text="Min ROI:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                            <TextBox x:Name="TxtMinRoi" Text="3" Width="40" Margin="0,0,10,0" />
+
+                            <TextBlock Text="Gold Floor:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                            <TextBox x:Name="TxtGoldFloor" Text="2000" Width="55" Margin="0,0,10,0" />
+
+                            <Button x:Name="BtnSearchUpgrades" Content="Search Slot" Background="#238636" BorderBrush="#2EA043" FontWeight="Bold" Click="BtnSearchUpgrades_Click" Margin="0,0,8,0" />
+                            <Button x:Name="BtnScanWeakest3" Content="Scan Weakest 3" Background="#8957E5" BorderBrush="#A371F7" FontWeight="Bold" Click="BtnScanWeakest3_Click" Margin="0,0,8,0" />
+                            <Button x:Name="BtnSearchTargetUniques" Content="Target Uniques" Background="#9E6A03" BorderBrush="#D29922" FontWeight="Bold" Click="BtnSearchTargetUniques_Click" Margin="0,0,12,0" />
+
+                            <CheckBox x:Name="ChkSimPob2" Content="Sim PoB2" IsChecked="True" Foreground="#58A6FF" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,0" />
+                            <CheckBox x:Name="ChkAutoBuy" Content="Auto-Buy" Foreground="#F0883E" FontWeight="Bold" VerticalAlignment="Center" />
+                        </WrapPanel>
+                    </Border>
+
+                    <DataGrid Grid.Row="1" x:Name="GridUpgrades" AutoGenerateColumns="False" IsReadOnly="True"
+                              Background="#161B22" Foreground="#E6EDF3" RowBackground="#161B22" AlternatingRowBackground="#1C2128"
+                              GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#30363D" HeadersVisibility="Column">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Slot" Binding="{Binding SlotName}" Width="105" />
+                            <DataGridTextColumn Header="Item" Binding="{Binding DisplayName}" Width="210" />
+                            <DataGridTextColumn Header="Price" Binding="{Binding PriceDisplay}" Width="105" />
+                            <DataGridTextColumn Header="Ex Equiv" Binding="{Binding NormalizedPriceEx}" Width="75" />
+                            <DataGridTextColumn Header="Gold Fee" Binding="{Binding GoldFee}" Width="80" />
+                            <DataGridTextColumn Header="New Score" Binding="{Binding CandidateScore}" Width="80" />
+                            <DataGridTextColumn Header="+ΔScore" Binding="{Binding ScoreDelta}" Width="75" />
+                            <DataGridTextColumn Header="ROI / Ex" Binding="{Binding RoiPerExalt}" Width="75" />
+                            <DataGridTextColumn Header="PoB2 Impact" Binding="{Binding PobSummary}" Width="195" />
+                            <DataGridTextColumn Header="Constraints" Binding="{Binding ConstraintSummary}" Width="155" />
+                            <DataGridTextColumn Header="Top Mods" Binding="{Binding ModsSummary}" Width="260" />
+                            <DataGridTemplateColumn Header="Actions" Width="185">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Button Content="Open" Padding="8,3" Margin="0,0,6,0" Background="#2D333B" BorderBrush="#444C56" Click="BtnOpenTradePage_Click" Tag="{Binding}" />
+                                            <Button Content="Queue Buy" Padding="8,3" Background="#1F6FEB" BorderBrush="#388BFD" Click="BtnQueueBuy_Click" Tag="{Binding}" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <!-- Tab 3: Trade2 Browser (Account Sync) -->
+            <TabItem Header="3. Trade2 Browser (Login &amp; Sync)">
+                <Grid Margin="6">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <Button Content="Go to Trade2" Click="BtnGoTrade2_Click" Margin="0,0,8,0" />
+                        <Button Content="Sync Session Cookies Now" Click="BtnSyncCookies_Click" Background="#1F6FEB" BorderBrush="#388BFD" Margin="0,0,14,0" />
+                        <TextBlock Text="Log into your PoE2 account below so POESESSID &amp; hideout_token sync automatically with ForbiddenRitesBot." VerticalAlignment="Center" Foreground="#8B949E" />
+                    </StackPanel>
+                    <wv2:WebView2 Grid.Row="1" x:Name="TradeWebView" />
+                </Grid>
+            </TabItem>
+
+            <!-- Tab 4: Bot Buy Queue -->
+            <TabItem Header="4. Bot Buy Queue &amp; History">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <Button Content="Refresh Queue" Click="BtnRefreshQueue_Click" Margin="0,0,8,0" />
+                        <Button Content="Clear Finished Orders" Click="BtnClearQueue_Click" />
+                    </StackPanel>
+                    <DataGrid Grid.Row="1" x:Name="GridOrders" AutoGenerateColumns="False" IsReadOnly="True"
+                              Background="#161B22" Foreground="#E6EDF3" RowBackground="#161B22" AlternatingRowBackground="#1C2128"
+                              GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#30363D" HeadersVisibility="Column">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Order ID" Binding="{Binding OrderId}" Width="110" />
+                            <DataGridTextColumn Header="Slot" Binding="{Binding SlotName}" Width="120" />
+                            <DataGridTextColumn Header="Item" Binding="{Binding ItemName}" Width="240" />
+                            <DataGridTextColumn Header="Price (Ex)" Binding="{Binding NormalizedPriceEx}" Width="80" />
+                            <DataGridTextColumn Header="Gold Fee" Binding="{Binding GoldFee}" Width="85" />
+                            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="110" />
+                            <DataGridTextColumn Header="Message" Binding="{Binding StatusMessage}" Width="420" />
+                            <DataGridTextColumn Header="Updated (UTC)" Binding="{Binding UpdatedAtUtc}" Width="150" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <!-- Tab 5: Hybrid Flipping & Faustus Currency Arbitrage -->
+            <TabItem Header="5. Flip &amp; Arbitrage">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Controls & Conservative Guardrails -->
+                    <Border Background="#161B22" BorderBrush="#30363D" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,10">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="BtnScanFlips" Content="Scan Flips &amp; Arbitrage" Background="#238636" BorderBrush="#2EA043" FontWeight="Bold" Click="BtnScanFlips_Click" Margin="0,0,10,4" />
+
+                            <TextBlock Text="Live Query ID:" VerticalAlignment="Center" Margin="0,0,4,4" />
+                            <TextBox x:Name="TxtLiveQueryId" Width="110" Margin="0,0,6,4" ToolTip="Trade2 queryId from pathofexile.com/trade2/search/poe2/..." />
+                            <Button x:Name="BtnToggleLiveSniper" Content="Start Live Sniper" Background="#1F6FEB" BorderBrush="#388BFD" Click="BtnToggleLiveSniper_Click" Margin="0,0,14,4" />
+
+                            <TextBlock Text="Min Margin%:" VerticalAlignment="Center" Margin="0,0,4,4" />
+                            <TextBox x:Name="TxtFlipMinMargin" Text="30" Width="40" Margin="0,0,8,4" />
+
+                            <TextBlock Text="Min Profit(Ex):" VerticalAlignment="Center" Margin="0,0,4,4" />
+                            <TextBox x:Name="TxtFlipMinProfit" Text="2" Width="40" Margin="0,0,8,4" />
+
+                            <TextBlock Text="Max Bank%:" VerticalAlignment="Center" Margin="0,0,4,4" />
+                            <TextBox x:Name="TxtFlipMaxBankPct" Text="25" Width="40" Margin="0,0,8,4" />
+
+                            <TextBlock Text="Max Gold/Ex:" VerticalAlignment="Center" Margin="0,0,4,4" />
+                            <TextBox x:Name="TxtFlipMaxGoldPerEx" Text="5000" Width="55" Margin="0,0,8,4" />
+
+                            <TextBlock Text="Gold Floor:" VerticalAlignment="Center" Margin="0,0,4,4" />
+                            <TextBox x:Name="TxtFlipGoldFloor" Text="30000" Width="60" Margin="0,0,12,4" />
+
+                            <CheckBox x:Name="ChkAutoScanFlips" Content="Auto-Scan (90s)" IsChecked="True" Foreground="#58A6FF" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,4" Checked="ChkAutoScanFlips_Changed" Unchecked="ChkAutoScanFlips_Changed" />
+                            <CheckBox x:Name="ChkFullAutoFlip" Content="Full-Auto (Max 3/10m)" Foreground="#F0883E" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,4" />
+                            <TextBlock x:Name="TxtSniperStatus" Text="Sniper: Idle" Foreground="#8B949E" VerticalAlignment="Center" Margin="0,0,0,4" />
+                        </WrapPanel>
+                    </Border>
+
+                    <!-- Sub-Tabs: Live Deal Feed, Faustus Arbitrage, Profit Ledger -->
+                    <TabControl Grid.Row="1" Background="#0D1117" BorderBrush="#30363D">
+                        <TabItem Header="Live Flip Deal Feed">
+                            <DataGrid x:Name="GridFlipDeals" AutoGenerateColumns="False" IsReadOnly="True"
+                                      Background="#161B22" Foreground="#E6EDF3" RowBackground="#161B22" AlternatingRowBackground="#1C2128"
+                                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#30363D" HeadersVisibility="Column">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Src" Binding="{Binding Source}" Width="75" />
+                                    <DataGridTextColumn Header="Item" Binding="{Binding ItemName}" Width="210" />
+                                    <DataGridTextColumn Header="Buy" Binding="{Binding BuyPriceDisplay}" Width="95" />
+                                    <DataGridTextColumn Header="Buy (Ex)" Binding="{Binding BuyPriceEx}" Width="75" />
+                                    <DataGridTextColumn Header="2nd/3rd Floor" Binding="{Binding ThirdFloorEx}" Width="95" />
+                                    <DataGridTextColumn Header="Relist (Ex)" Binding="{Binding TargetRelistPriceEx}" Width="85" />
+                                    <DataGridTextColumn Header="+Profit (Ex)" Binding="{Binding EstimatedNetProfitEx}" Width="85" />
+                                    <DataGridTextColumn Header="Margin %" Binding="{Binding ProfitMarginPct}" Width="75" />
+                                    <DataGridTextColumn Header="Gold Fee" Binding="{Binding GoldFee}" Width="80" />
+                                    <DataGridTextColumn Header="Gold/Ex ROI" Binding="{Binding GoldPerExaltRoi}" Width="85" />
+                                    <DataGridTextColumn Header="Guardrails" Binding="{Binding GuardrailSummary}" Width="180" />
+                                    <DataGridTemplateColumn Header="Actions" Width="155">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Button Content="Open" Padding="6,2" Margin="0,0,5,0" Background="#2D333B" BorderBrush="#444C56" Click="BtnOpenFlipPage_Click" Tag="{Binding}" />
+                                                    <Button Content="Queue Flip" Padding="6,2" Background="#1F6FEB" BorderBrush="#388BFD" Click="BtnQueueFlip_Click" Tag="{Binding}" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </TabItem>
+
+                        <TabItem Header="Faustus Currency Arbitrage">
+                            <DataGrid x:Name="GridArbitrage" AutoGenerateColumns="False" IsReadOnly="True"
+                                      Background="#161B22" Foreground="#E6EDF3" RowBackground="#161B22" AlternatingRowBackground="#1C2128"
+                                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#30363D" HeadersVisibility="Column">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Pair (Have -&gt; Want)" Binding="{Binding PairDisplay}" Width="180" />
+                                    <DataGridTextColumn Header="Give" Binding="{Binding GiveAmount}" Width="80" />
+                                    <DataGridTextColumn Header="Receive" Binding="{Binding ExpectedReceiveAmount}" Width="80" />
+                                    <DataGridTextColumn Header="Bid" Binding="{Binding BidRate}" Width="80" />
+                                    <DataGridTextColumn Header="Ask" Binding="{Binding AskRate}" Width="80" />
+                                    <DataGridTextColumn Header="Spread %" Binding="{Binding SpreadPct}" Width="80" />
+                                    <DataGridTextColumn Header="+Profit (Ex)" Binding="{Binding NetProfitEx}" Width="90" />
+                                    <DataGridTextColumn Header="Gold Fee" Binding="{Binding GoldFee}" Width="85" />
+                                    <DataGridTextColumn Header="Ex / 1k Gold" Binding="{Binding ProfitPer1kGold}" Width="95" />
+                                    <DataGridTextColumn Header="Vol/hr (Ex)" Binding="{Binding HourlyVolumeEx}" Width="95" />
+                                    <DataGridTemplateColumn Header="Action" Width="120">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <Button Content="Queue Arb" Padding="8,2" Background="#8957E5" BorderBrush="#A371F7" Click="BtnQueueArbitrage_Click" Tag="{Binding}" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </TabItem>
+
+                        <TabItem Header="Profit Ledger">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <StackPanel Orientation="Horizontal" Margin="4,6">
+                                    <Button Content="Refresh Ledger" Click="BtnRefreshLedger_Click" Margin="0,0,12,0" />
+                                    <TextBlock x:Name="TxtLedgerSummary" Text="Total Net Profit: 0.00 Ex | Total Gold Spent: 0" Foreground="#3FB950" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <DataGrid Grid.Row="1" x:Name="GridProfitLedger" AutoGenerateColumns="False" IsReadOnly="True"
+                                          Background="#161B22" Foreground="#E6EDF3" RowBackground="#161B22" AlternatingRowBackground="#1C2128"
+                                          GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#30363D" HeadersVisibility="Column">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Time (UTC)" Binding="{Binding TimestampUtc}" Width="150" />
+                                        <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="95" />
+                                        <DataGridTextColumn Header="Item / Pair" Binding="{Binding ItemOrPair}" Width="240" />
+                                        <DataGridTextColumn Header="Cost (Ex)" Binding="{Binding CostEx}" Width="85" />
+                                        <DataGridTextColumn Header="Revenue (Ex)" Binding="{Binding RevenueEx}" Width="95" />
+                                        <DataGridTextColumn Header="+Net (Ex)" Binding="{Binding NetProfitEx}" Width="90" />
+                                        <DataGridTextColumn Header="Gold Spent" Binding="{Binding GoldSpent}" Width="95" />
+                                        <DataGridTextColumn Header="Notes" Binding="{Binding Notes}" Width="340" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </Grid>
+                        </TabItem>
+                    </TabControl>
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <!-- Bottom Log Bar -->
+        <Border Grid.Row="2" Background="#161B22" BorderBrush="#30363D" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,8,0,0">
+            <TextBlock x:Name="TxtLogLine" Text="Ready. Connect ForbiddenRitesBot and sign into pathofexile.com/trade2 in Tab 3." Foreground="#8B949E" />
+        </Border>
+    </Grid>
+</Window>

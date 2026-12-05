@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Dpb2Supervisor.App/Dpb2Supervisor.App.csproj" />
+  <Project Path="Dpb2Supervisor.Core/Dpb2Supervisor.Core.csproj" />
+  <Project Path="Dpb2Supervisor.Tests/Dpb2Supervisor.Tests.csproj" />
+</Solution>

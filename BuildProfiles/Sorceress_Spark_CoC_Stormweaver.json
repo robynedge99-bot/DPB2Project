@@ -1,0 +1,158 @@
+{
+  "ProfileName": "Sorceress_Spark_CoC_Stormweaver",
+  "Class": "Sorceress",
+  "Ascendancy": "Stormweaver",
+  "Description": "Stormweaver Spark + Cast on Critical (CoC) Comet [CI + High-ES]. Levels Lv 1-70 as pure Spark (Orb of Storms / Frost Bomb / Flame Wall) and respecs into Chaos Inoculation (7500+ ES) + CoC Comet at Lv 70+. Strictly bans Atziri's Disdain on CI.",
+  "PassiveTargetNotables": [
+    "Constant Gale",
+    "Storm's Recollection",
+    "Shaper of Winter",
+    "Shaper of Storms",
+    "Chaos Inoculation",
+    "Pure Energy",
+    "Patient Barrier",
+    "Enhanced Barrier",
+    "Dampening Shield",
+    "Melding",
+    "Essence Infusion",
+    "Practiced Signs",
+    "Arcane Intensity",
+    "Lightning Rod",
+    "Mental Perseverance",
+    "Lightning Quick",
+    "Critical Strike",
+    "Critical Overload",
+    "Stormcharged",
+    "Flash Storm"
+  ],
+  "Stages": [
+    {
+      "StageName": "Campaign_Spark",
+      "MinLevel": 1,
+      "MaxLevel": 58,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Lifesprig",
+        "Wanderlust",
+        "Luminous Pace"
+      ],
+      "PreferredWeaponClasses": [ "Wand", "Focus", "Staff", "Sceptre" ],
+      "PreferredArmourDefense": "EnergyShield",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 15 },
+        "Wand": { "AllSpell": 1 }
+      },
+      "StatWeights": {
+        "AllSpell": 50.0,
+        "LightningSpell": 50.0,
+        "GemLevel": 50.0,
+        "SpellDamage": 2.2,
+        "LightningDamage": 2.2,
+        "CastSpeed": 2.8,
+        "CriticalStrikeChance": 1.4,
+        "CriticalMultiplier": 1.2,
+        "Spirit": 4.5,
+        "MovementVelocity": 4.2,
+        "MovementSpeed": 4.2,
+        "EnergyShield": 1.8,
+        "Life": 2.0,
+        "Mana": 1.0,
+        "ManaRegeneration": 3.0,
+        "FireResist": 3.5,
+        "ColdResist": 3.5,
+        "LightningResist": 3.5,
+        "AllResist": 8.0,
+        "ChaosResist": 1.2,
+        "Intelligence": 1.0
+      }
+    },
+    {
+      "StageName": "Transition_Spark",
+      "MinLevel": 59,
+      "MaxLevel": 69,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Dream Fragments",
+        "Sands of Silk",
+        "Wanderlust"
+      ],
+      "PreferredWeaponClasses": [ "Wand", "Focus", "Sceptre" ],
+      "PreferredArmourDefense": "EnergyShield",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 25 },
+        "Helmet": { "EnergyShield": 220 },
+        "BodyArmour": { "EnergyShield": 450 }
+      },
+      "StatWeights": {
+        "AllSpell": 60.0,
+        "LightningSpell": 60.0,
+        "GemLevel": 60.0,
+        "SpellDamage": 2.4,
+        "LightningDamage": 2.4,
+        "CastSpeed": 3.0,
+        "CriticalStrikeChance": 2.4,
+        "CriticalMultiplier": 2.0,
+        "Spirit": 5.5,
+        "MovementVelocity": 4.0,
+        "MovementSpeed": 4.0,
+        "EnergyShield": 2.8,
+        "Life": 1.2,
+        "Mana": 1.2,
+        "ManaRegeneration": 3.2,
+        "FireResist": 3.2,
+        "ColdResist": 3.2,
+        "LightningResist": 3.2,
+        "AllResist": 8.0,
+        "ChaosResist": 2.0,
+        "Intelligence": 1.2
+      }
+    },
+    {
+      "StageName": "Endgame_CI_CoC_Comet",
+      "MinLevel": 70,
+      "MaxLevel": 100,
+      "RequiresChaosInoculation": true,
+      "TargetMinEnergyShieldForCI": 7500,
+      "TargetUniques": [
+        "Dream Fragments",
+        "Sands of Silk",
+        "Palm of the Dreamer"
+      ],
+      "PreferredWeaponClasses": [ "Wand", "Focus", "Sceptre" ],
+      "PreferredArmourDefense": "EnergyShield",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 30, "EnergyShield": 180 },
+        "Helmet": { "EnergyShield": 400 },
+        "BodyArmour": { "EnergyShield": 800, "Spirit": 40 },
+        "Gloves": { "EnergyShield": 150 }
+      },
+      "StatWeights": {
+        "AllSpell": 70.0,
+        "LightningSpell": 65.0,
+        "ColdSpell": 55.0,
+        "GemLevel": 65.0,
+        "SpellDamage": 2.6,
+        "LightningDamage": 2.4,
+        "ColdDamage": 2.0,
+        "CastSpeed": 3.2,
+        "CriticalStrikeChance": 3.8,
+        "CriticalMultiplier": 3.2,
+        "Spirit": 6.5,
+        "MovementVelocity": 4.0,
+        "MovementSpeed": 4.0,
+        "EnergyShield": 4.0,
+        "Life": 0.0,
+        "Mana": 1.4,
+        "ManaRegeneration": 3.5,
+        "FireResist": 3.0,
+        "ColdResist": 3.0,
+        "LightningResist": 3.0,
+        "AllResist": 8.5,
+        "ChaosResist": 0.0,
+        "Intelligence": 1.5
+      }
+    }
+  ]
+}

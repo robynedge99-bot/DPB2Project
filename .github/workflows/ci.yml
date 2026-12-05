@@ -1,0 +1,23 @@
+name: CI (Supervisor & MarketApp)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build Dpb2Supervisor (Release)
+        run: dotnet build Dpb2Supervisor\Dpb2Supervisor.App\Dpb2Supervisor.App.csproj -c Release
+      - name: Run Dpb2Supervisor Unit Tests
+        run: dotnet test Dpb2Supervisor\Dpb2Supervisor.Tests\Dpb2Supervisor.Tests.csproj -c Release --verbosity normal
+      - name: Build ForbiddenRitesMarketApp (Release)
+        run: dotnet build ForbiddenRitesMarketApp\ForbiddenRitesMarketApp.csproj -c Release

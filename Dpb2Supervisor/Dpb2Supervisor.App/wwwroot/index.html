@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DPB2 Autonomous Supervisor</title>
+  <link rel="stylesheet" href="/styles.css?v=20261121">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>DPB2 Autonomous Supervisor</h1>
+      <span id="conn-badge" class="badge badge-warn">Connecting...</span>
+    </div>
+    <div class="controls">
+      <button class="btn btn-green" onclick="sendControl('start')">Start Bot</button>
+      <button class="btn btn-amber" onclick="sendControl('stop')">Stop &amp; Pause</button>
+      <button class="btn btn-blue" onclick="sendControl('restart-dpb2')">Restart DPB2</button>
+      <button class="btn btn-red" onclick="sendControl('restart-all')">Restart PoE2 + DPB2</button>
+      <button class="btn btn-ghost" onclick="sendControl('resume')">Resume Auto-Heal</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card">
+      <h2>Process &amp; Hook Status</h2>
+      <div class="kv-grid">
+        <div><span class="label">PathOfExile.exe</span><span id="poe-status" class="val">-</span></div>
+        <div><span class="label">DreamPoeBot.exe</span><span id="dpb-status" class="val">-</span></div>
+        <div><span class="label">ProcessHook</span><span id="hook-status" class="val">-</span></div>
+        <div><span class="label">Bot Running</span><span id="bot-status" class="val">-</span></div>
+        <div><span class="label">Auto-Healing</span><span id="heal-status" class="val">-</span></div>
+        <div><span class="label">Crashes / Deaths (10m)</span><span id="loop-counts" class="val">0 / 0</span></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Live Game Telemetry</h2>
+      <div class="kv-grid">
+        <div><span class="label">Active Bot</span><span id="active-bot" class="val">-</span></div>
+        <div><span class="label">Area</span><span id="area-name" class="val">-</span></div>
+        <div><span class="label">Position</span><span id="player-pos" class="val">-</span></div>
+        <div><span class="label">Is Dead</span><span id="is-dead" class="val">-</span></div>
+        <div><span class="label">Vitals (HP / ES / Mana)</span><span id="player-vitals" class="val">-</span></div>
+        <div><span class="label">Open UIs</span><span id="open-uis" class="val">-</span></div>
+        <div><span class="label">Cursor Item</span><span id="cursor-item" class="val">-</span></div>
+      </div>
+    </section>
+
+    <section class="card span-2">
+      <div class="card-head">
+        <div class="brand">
+          <h2>UK Play Schedule</h2>
+          <span id="sched-state-badge" class="badge badge-ok">-</span>
+          <span id="sched-mode-badge" class="badge badge-ghost">Auto</span>
+        </div>
+        <div class="controls">
+          <button id="btn-sched-auto" class="btn btn-ghost btn-sm" onclick="setScheduleOverride('Auto')">Auto</button>
+          <button id="btn-sched-play" class="btn btn-green btn-sm" onclick="setScheduleOverride('ForcePlay')">Force Play</button>
+          <button id="btn-sched-sleep" class="btn btn-red btn-sm" onclick="setScheduleOverride('ForceSleep')">Force Sleep</button>
+          <button class="btn btn-blue btn-sm" onclick="rerollSchedule()">Reroll Today</button>
+        </div>
+      </div>
+      <div class="kv-grid sched-kv">
+        <div><span class="label">UK Local Time</span><span id="sched-uk-time" class="val">-</span></div>
+        <div><span class="label">Next Transition</span><span id="sched-next" class="val">-</span></div>
+        <div><span class="label">Day Profile</span><span id="sched-day-type" class="val">-</span></div>
+      </div>
+      <div id="sched-windows" class="sched-windows"></div>
+    </section>
+
+    <section class="card span-2">
+      <div class="card-head">
+        <div class="brand">
+          <h2>Session Performance &amp; Profit Tracker</h2>
+          <span id="session-timer" class="badge badge-ok">00:00:00</span>
+        </div>
+        <button class="btn btn-ghost btn-sm" onclick="resetSession()">Reset Session</button>
+      </div>
+      <div class="kpi-grid">
+        <div class="kpi-box">
+          <span class="label">XP / Hour</span>
+          <span id="kpi-xp-hr" class="kpi-val">0 / hr</span>
+          <div class="xp-bar"><div id="xp-progress-fill" class="xp-fill" style="width: 0%"></div></div>
+          <span id="kpi-xp-sub" class="kpi-sub">Lvl - (0%) | ETA: -</span>
+        </div>
+        <div class="kpi-box">
+          <span class="label">Combined Profit / Hour</span>
+          <span id="kpi-total-profit-hr" class="kpi-val kpi-gold">0.00 Ex/hr</span>
+          <span id="kpi-total-profit-sub" class="kpi-sub">Total: 0.00 Ex</span>
+        </div>
+        <div class="kpi-box">
+          <span class="label">Farming Loot / Hour</span>
+          <span id="kpi-farm-profit-hr" class="kpi-val">0.00 Ex/hr</span>
+          <span id="kpi-farm-profit-sub" class="kpi-sub">0.00 Ex | 0 items (0 Cur / 0 Uniq)</span>
+        </div>
+        <div class="kpi-box">
+          <span class="label">Market Flipping / Hour</span>
+          <span id="kpi-market-profit-hr" class="kpi-val">0.00 Ex/hr</span>
+          <span id="kpi-market-profit-sub" class="kpi-sub">0.00 Ex | 0 trades</span>
+        </div>
+        <div class="kpi-box">
+          <span class="label">Gold / Hour</span>
+          <span id="kpi-gold-hr" class="kpi-val">0 / hr</span>
+          <span id="kpi-gold-sub" class="kpi-sub">On Hand: 0 | Gained: 0</span>
+        </div>
+        <div class="kpi-box">
+          <span class="label">Zones / Hour &amp; Pace</span>
+          <span id="kpi-zones-hr" class="kpi-val">0.0 / hr</span>
+          <span id="kpi-zones-sub" class="kpi-sub">Zones: 0 | Avg: - | Deaths: 0</span>
+        </div>
+        <div class="kpi-box">
+          <span class="label">General Avg DPS</span>
+          <span id="kpi-general-dps" class="kpi-val">0 / s</span>
+          <span id="kpi-general-dps-sub" class="kpi-sub">Dmg: 0 | Combat: 0s</span>
+        </div>
+        <div class="kpi-box">
+          <span class="label">Boss-Only Avg DPS</span>
+          <span id="kpi-boss-dps" class="kpi-val">0 / s</span>
+          <span id="kpi-boss-dps-sub" class="kpi-sub">Boss Dmg: 0 | Combat: 0s</span>
+        </div>
+      </div>
+      <div class="recent-drops-wrap">
+        <span class="label">Recent Notable Drops (Currency &ge; 0.25 Ex &amp; Uniques)</span>
+        <div id="recent-drops" class="drop-pills"><span class="muted">No notable drops recorded yet this session.</span></div>
+      </div>
+    </section>
+
+    <section class="card span-2">
+      <div class="card-head">
+        <h2>Incidents &amp; Antigravity Reports</h2>
+        <div class="filter-bar">
+          <button class="btn btn-ghost btn-sm active" data-filter="all" onclick="setFilter('all', this)">All</button>
+          <button class="btn btn-ghost btn-sm" data-filter="MajorIssue" onclick="setFilter('MajorIssue', this)">Major Issues</button>
+          <button class="btn btn-ghost btn-sm" data-filter="Improvement" onclick="setFilter('Improvement', this)">Improvements</button>
+          <button class="btn btn-ghost btn-sm" data-filter="AutoHandled" onclick="setFilter('AutoHandled', this)">Auto-Handled</button>
+          <button class="btn btn-amber btn-sm" onclick="clearIncidents('AutoHandled')">Clear Auto-Handled</button>
+          <button class="btn btn-red btn-sm" onclick="clearIncidents('all')">Clear All</button>
+        </div>
+        <span id="action-toast" class="toast"></span>
+      </div>
+      <div id="incident-list" class="incident-list">
+        <p class="muted">No incidents recorded in this session.</p>
+      </div>
+    </section>
+
+    <section class="card span-2">
+      <div class="card-head">
+        <h2>PoE 2 In-Game Regex Helper (250-Char Limit)</h2>
+        <div class="filter-bar">
+          <button class="btn btn-ghost btn-sm active" onclick="setRegexPreset('waystone', this)">Waystones</button>
+          <button class="btn btn-ghost btn-sm" onclick="setRegexPreset('vendor', this)">Vendor / Leveling</button>
+          <button class="btn btn-ghost btn-sm" onclick="setRegexPreset('tablet', this)">Tablets</button>
+          <button class="btn btn-ghost btn-sm" onclick="setRegexPreset('relic', this)">Relics</button>
+          <a class="btn btn-ghost btn-sm" href="https://poe2.re/" target="_blank" rel="noopener">poe2.re ↗</a>
+        </div>
+      </div>
+      <div id="regex-toggles" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;"></div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input id="regex-output" type="text" readonly style="flex:1;font-family:monospace;padding:8px 10px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;" />
+        <span id="regex-len" class="muted" style="min-width:68px;text-align:right;font-family:monospace;">0 / 250</span>
+        <button class="btn btn-amber btn-sm" onclick="copyPoe2Regex()">Copy</button>
+      </div>
+    </section>
+
+    <section class="card span-2">
+      <div class="card-head">
+        <h2>Live DPB2 Log Tail</h2>
+        <span id="log-file" class="muted"></span>
+      </div>
+      <pre id="log-box" class="log-box"></pre>
+    </section>
+  </main>
+
+  <script src="/app.js?v=20261121"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>ForbiddenRitesMover</AssemblyName>
+    <RootNamespace>ForbiddenRitesSuite.Mover</RootNamespace>
+  </PropertyGroup>
+</Project>
