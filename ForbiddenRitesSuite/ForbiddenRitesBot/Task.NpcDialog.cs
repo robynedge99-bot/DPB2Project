@@ -382,10 +382,15 @@ namespace ForbiddenRitesSuite.Bot
                     return true;
                 }
 
-                // If all quest choices are completed, yield to vendor if needed or close cleanly
-                if (TownVendorAndStashTask.IsTownVendorNpcName(npcTitle) && TownVendorAndStashTask.NeedsVendorVisit)
+                // If all quest choices are completed, yield to vendor or Hooded/Doryani Identify if needed
+                bool hasIdentifyTopic = LokiPoe.InGameState.NpcDialogUi.DialogEntries?.Any(d =>
+                    d != null && d.IsDialogChoice && d.Text != null &&
+                    d.Text.Contains("Identify", StringComparison.OrdinalIgnoreCase)) == true;
+                if (TownVendorAndStashTask.IsTownVendorNpcName(npcTitle) &&
+                    (TownVendorAndStashTask.NeedsVendorVisit ||
+                     (hasIdentifyTopic && TownVendorAndStashTask.HasUnidentifiedBackpackItems())))
                 {
-                    Log.InfoFormat("[NpcDialogTask] '{0}' quest lore complete; yielding to TownVendorAndStashTask shop.", npcTitle);
+                    Log.InfoFormat("[NpcDialogTask] '{0}' quest lore complete; yielding to TownVendorAndStashTask.", npcTitle);
                     return false;
                 }
 

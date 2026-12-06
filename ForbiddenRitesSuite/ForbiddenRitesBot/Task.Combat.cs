@@ -698,17 +698,24 @@ namespace ForbiddenRitesSuite.Bot
 
             if (liveMonsters.Count > 0 && PlayerMoverManager.Current != null)
             {
-                var eligiblePullPool = wispTetherActive
+                var eligiblePullPool = (wispTetherActive
                     ? liveMonsters.Where(m => m.Position.Distance(wispPos) <= 48f ||
-                                              (m.Rarity >= Rarity.Rare && ForbiddenRitesRoutine.IsMonsterSpiritPossessed(m.Monster))).ToList()
-                    : liveMonsters;
+                                              (m.Rarity >= Rarity.Rare && ForbiddenRitesRoutine.IsMonsterSpiritPossessed(m.Monster)))
+                    : liveMonsters)
+                    .Where(m => m.Monster != null && !ForbiddenRitesRoutine.IsTargetBlacklisted(m.Monster.Id))
+                    .Where(m => !(m.Rarity != Rarity.Unique && m.Distance <= 20f &&
+                                  !ExilePather.CanObjectSee(myPos, m.Position, out _) &&
+                                  (!ExilePather.IsWalkable(m.Position) ||
+                                   (m.Monster.Metadata ?? string.Empty).Contains("BloodDrone", StringComparison.OrdinalIgnoreCase))))
+                    .ToList();
                 if (eligiblePullPool.Count == 0)
                     return false;
 
                 Vector2i pullTargetPos = Vector2i.Zero;
                 bool foundPullTarget = false;
+                bool isDeliriumFogSprint = AtlasProgressionService.IsTimedDeliriumMirrorSprintActive();
 
-                if (inFarmZone || eligiblePullPool.Any(m => m.Rarity == Rarity.Unique))
+                if (!isDeliriumFogSprint && (inFarmZone || eligiblePullPool.Any(m => m.Rarity == Rarity.Unique)))
                 {
                     float bestDist = float.MaxValue;
                     for (int i = 0; i < eligiblePullPool.Count; i++)
@@ -768,11 +775,16 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         var entry = eligiblePullPool[i];
                         bool nearActiveWisp = wispTetherActive && entry.Position.Distance(wispPos) <= 40f;
-                        bool eligible = entry.Rarity >= Rarity.Rare ||
-                                        (entry.Rarity == Rarity.Magic && (!inEndgameMap || entry.Distance <= 45f)) ||
-                                        nearActiveWisp ||
-                                        ForbiddenRitesRoutine.IsMonsterSpiritTouched(entry.Monster);
-                        if (!eligible)
+                        bool isRogueExile = entry.Monster != null &&
+                                            (entry.Monster.Metadata ?? string.Empty).Contains("Exile", StringComparison.OrdinalIgnoreCase);
+                        bool eligible = isDeliriumFogSprint
+                            ? IsDeliriumFogSprintPullEligible(entry.Rarity, entry.Distance, isRogueExile)
+                            : (entry.Rarity == Rarity.Unique ||
+                               entry.Rarity == Rarity.Rare ||
+                               (entry.Rarity == Rarity.Magic && (!inEndgameMap || entry.Distance <= 45f)) ||
+                               nearActiveWisp ||
+                               ForbiddenRitesRoutine.IsMonsterSpiritTouched(entry.Monster));
+                        if (!eligible && !isDeliriumFogSprint)
                         {
                             int clusterCount = 0;
                             for (int j = 0; j < eligiblePullPool.Count; j++)
@@ -821,6 +833,11 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             return false;
+        }
+
+        public static bool IsDeliriumFogSprintPullEligible(Rarity rarity, float distance, bool isRogueExile)
+        {
+            return (rarity == Rarity.Unique && !isRogueExile) || distance <= 12f;
         }
     }
 

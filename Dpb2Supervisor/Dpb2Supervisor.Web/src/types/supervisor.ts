@@ -1,0 +1,188 @@
+export type PageId =
+  | "overview"
+  | "schedule"
+  | "performance"
+  | "incidents"
+  | "logs"
+  | "market"
+  | "learning"
+  | "copilot"
+  | "regex"
+  | "config";
+
+export interface LootDropInfo {
+  name: string;
+  rarity: string;
+  itemClass: string;
+  valueEx: number;
+  stackCount: number;
+  timestampUtc: string;
+}
+
+export interface SessionMetricsSnapshot {
+  sessionStartUtc: string;
+  elapsedSeconds: number;
+  level: number;
+  experiencePercent: number;
+  experienceLeftThisLevel: number;
+  xpGained: number;
+  xpPerHour: number;
+  estimatedSecondsToNextLevel?: number | null;
+  currentGold: number;
+  goldGained: number;
+  goldPerHour: number;
+  farmingProfitEx: number;
+  farmingProfitPerHour: number;
+  marketProfitEx: number;
+  marketProfitPerHour: number;
+  combinedProfitEx: number;
+  combinedProfitPerHour: number;
+  zonesVisited: number;
+  zonesPerHour: number;
+  averageZoneSeconds?: number | null;
+  sessionDeaths: number;
+  lootedCount: number;
+  currencyLootedCount: number;
+  uniqueLootedCount: number;
+  marketTradeCount: number;
+  recentDrops: LootDropInfo[];
+  totalDamageDealt: number;
+  generalCombatSeconds: number;
+  generalAverageDps: number;
+  bossDamageDealt: number;
+  bossCombatSeconds: number;
+  bossAverageDps: number;
+}
+
+export interface HealthSnapshot {
+  timestampUtc: string;
+  inGame: boolean;
+  isSelectCharacterStateActive: boolean;
+  isAreaLoadingStateActive: boolean;
+  isLoadingStateActive: boolean;
+  processHookEnabled: boolean;
+  botRunning: boolean;
+  activeBot: string;
+  areaName: string;
+  areaHash: number;
+  isTown: boolean;
+  isMyHideoutArea: boolean;
+  isMap: boolean;
+  pausedGame: boolean;
+  nearbyHostiles: number;
+  recentNoTasksRan: boolean;
+  position: string;
+  isDead: boolean;
+  cursorItem: string;
+  openUIs: string[];
+  level: number;
+  experience: number;
+  experienceGainedThisLevel: number;
+  experienceLeftThisLevel: number;
+  experiencePercent: number;
+  health: number;
+  maxHealth: number;
+  energyShield: number;
+  energyShieldMax: number;
+  mana: number;
+  maxMana: number;
+  gold: number;
+  atlasPhase: string;
+  targetTierRange: string;
+  currentAtlasGoal: string;
+  activeEndgameQuests: string[];
+}
+
+export interface SupervisorStatus {
+  poeRunning: boolean;
+  dpbRunning: boolean;
+  recentCrashCount: number;
+  recentDeathCount: number;
+  activeLogFile?: string | null;
+  loopBreakerTripped: boolean;
+  loopBreakerReason?: string | null;
+  autoHealingPaused: boolean;
+  snapshot?: HealthSnapshot | null;
+  session?: SessionMetricsSnapshot | null;
+}
+
+export interface ScheduleWindow {
+  kind: "Playing" | "Break" | string;
+  startUk: string;
+  endUk: string;
+}
+
+export interface ScheduleStatus {
+  state: "Playing" | "Break" | "Sleep" | string;
+  mode: "Auto" | "ForcePlay" | "ForceSleep" | string;
+  ukNow: string;
+  ukTimeZoneId: string;
+  nextTransitionUk?: string | null;
+  nextState?: string | null;
+  isExtendedDay: boolean;
+  todayWindows: ScheduleWindow[];
+}
+
+export interface SupervisorIncident {
+  id: string;
+  category: "MajorIssue" | "Improvement" | "AutoHandled" | string;
+  kind: string;
+  timestampUtc: string;
+  summary: string;
+  actionTaken: string;
+  whatFound?: string;
+  whatSupervisorDid?: string;
+  whatNeedsToBeDone?: string;
+  recentLogLines?: string[];
+}
+
+export interface LearnerStats {
+  available?: boolean;
+  thresholds?: {
+    minWaystoneSamples: number;
+    minAtlasSamples: number;
+    minMarketSamples: number;
+  };
+  waystone?: {
+    atlasBaselineSamples?: number;
+    sixModSampleCount?: number;
+    sixModDeathEwma?: number;
+    blacklistedStatsCount?: number;
+    blacklistedMapStats?: string[];
+    atlasMultipliers?: {
+      boss?: number;
+      irradiated?: number;
+      corrupted?: number;
+      league?: number;
+    };
+  };
+  market?: {
+    listedItemsTracked?: number;
+    undercutCategories?: number;
+    rareCalibrationBuckets?: number;
+    faustusPairs?: number;
+  };
+}
+
+export interface MarketBridgeStatus {
+  available: boolean;
+  appRunning?: boolean;
+  ratiosCount?: number;
+  arbitrageCount?: number;
+  realizedProfitEx?: number;
+  expectedProfitEx?: number;
+  tradeCount?: number;
+  ratios?: Array<{
+    pair: string;
+    bid: number;
+    ask: number;
+    spreadPct?: number;
+  }>;
+  orders?: Array<{
+    pair: string;
+    side: string;
+    amount: number;
+    price: number;
+    expectedProfitEx: number;
+  }>;
+}

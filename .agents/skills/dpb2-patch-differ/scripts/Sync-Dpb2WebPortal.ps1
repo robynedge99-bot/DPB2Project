@@ -21,7 +21,7 @@ param(
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$poe2Root = "<WORKSPACE_ROOT>"
+$poe2Root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)))
 $catalogJsonPath = Join-Path $poe2Root "evidence\dpb2-web-api-catalog-0.4.5.103.json"
 $bundlePath = Join-Path $poe2Root "evidence\managed-members-DreamPoeBot-FULL.bundle.json"
 $catalogMdPath = Join-Path $poe2Root "knowledgebase\dpb2-web-api-catalog-1052.md"

@@ -21,6 +21,15 @@ namespace ForbiddenRitesSuite.Bot
         FullFarm
     }
 
+    public enum DeliriumMapState
+    {
+        None,
+        Active,
+        BossRush,
+        Completed,
+        TimedOut
+    }
+
     /// <summary>
     /// Tracks Hybrid Progression phase (FortressRush -> T11Gearing -> T15Push -> FullFarm),
     /// post-death temporary Waystone tier step-down (-1 tier for 2 completed maps),
@@ -71,6 +80,104 @@ namespace ForbiddenRitesSuite.Bot
         public static int TemporaryMaxTierCapValue => TemporaryMaxTierCap ?? 16;
         public static int? TemporaryMaxTierCap { get; private set; }
         public static int DeathTierStepDownMapsRemaining { get; private set; }
+        public static bool IsActiveNodeTravelBossRush { get; private set; }
+        public static int CompletedMapsSessionCount { get; private set; }
+        public static string CurrentAtlasGoalSummary { get; private set; } = "None";
+
+        private static readonly string[] TrackedEndgameQuestIds =
+        {
+            "EndgameQuestInvestigateTower",
+            "EndgameClassQuestDoryani",
+            "EndgameClassQuestJado",
+            "EndgameClassQuestHilda",
+            "EndgameLeagueExpedition",
+            "IncursionQuest2",
+            "RitualLeagueBoss",
+            "EndgameLeagueBreach",
+            "EndgameLeagueAbyss",
+            "EndgameLeagueRitual",
+            "EndgameLeagueDelirium"
+        };
+
+        public static List<string> GetActiveEndgameQuestsSummary()
+        {
+            var result = new List<string>();
+            try
+            {
+                if (!LokiPoe.IsInGame)
+                    return result;
+
+                var qs = LokiPoe.InGameState.GetCurrentQuestStates();
+                if (qs == null || qs.Count == 0)
+                    return result;
+
+                foreach (string qid in TrackedEndgameQuestIds)
+                {
+                    if (!qs.TryGetValue(qid, out var entry) || entry.Value == null)
+                        continue;
+
+                    string text = (entry.Value.QuestStateText ?? string.Empty).Trim();
+                    if (string.IsNullOrWhiteSpace(text))
+                        continue;
+
+                    result.Add($"{qid}: {text}");
+                }
+            }
+            catch { }
+            return result;
+        }
+
+        public static bool HasActiveEndgameQuest(string questId)
+        {
+            if (string.IsNullOrWhiteSpace(questId))
+                return false;
+            try
+            {
+                if (!LokiPoe.IsInGame)
+                    return false;
+                var qs = LokiPoe.InGameState.GetCurrentQuestStates();
+                return qs != null && qs.TryGetValue(questId, out var entry) && entry.Value != null &&
+                       !string.IsNullOrWhiteSpace(entry.Value.QuestStateText);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static void IncrementCompletedMapsCount()
+        {
+            CompletedMapsSessionCount++;
+        }
+
+        public static bool IsBossRushSprintActive()
+        {
+            return IsTimedDeliriumMirrorSprintActive() || IsActiveNodeTravelBossRush;
+        }
+
+        public static void SetActiveAtlasNodeContext(AtlasPanel2.AtlasNode node, bool hasUsableTablets)
+        {
+            if (node == null)
+            {
+                IsActiveNodeTravelBossRush = false;
+                return;
+            }
+
+            bool isPriorityNode =
+                node.IsTower ||
+                node.IsUnique ||
+                node.IsCorruptedNexus ||
+                node.ExtraAtlasPassiveGranted > 0 ||
+                hasUsableTablets ||
+                IsPrecursorFortressProgressionNode(node) ||
+                IsBreachCityNode(node) ||
+                IsJadoAnomalyNode(node) ||
+                IsGreatBeastHuntNode(node) ||
+                (IsHildaCampsiteNode(node) && IsHildaCampsiteQuestReachStep()) ||
+                IsPinnacleOrKeyedAtlasArea(node);
+
+            IsActiveNodeTravelBossRush = !isPriorityNode;
+        }
 
         public const int SplintersPerSimulacrum = 300;
         public static int LastKnownSimulacrumSplinters { get; private set; }
@@ -498,12 +605,9 @@ namespace ForbiddenRitesSuite.Bot
                 if (area == null || !area.IsMap || area.IsTown || area.IsHideoutArea)
                     return false;
 
-                try
-                {
-                    if (LokiPoe.InGameState.EncounterDisplayUi.DeliriumEncounterUi.IsOpened)
-                        return true;
-                }
-                catch { }
+                // NOTE: Do NOT trust EncounterDisplayUi.DeliriumEncounterUi.IsOpened alone — in zones with
+                // ElderMadoxMapIntro (e.g. Port), DeliriumEncounterUi.IsOpened can be true while ActualRewardLevel == 0
+                // and DeliriumUi.IsDeliriumActive == false, which would false-trigger DeliriumBossRush and skip POIs.
 
                 try
                 {
@@ -512,23 +616,21 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 catch { }
 
-                if (LokiPoe.InGameState.DeliriumUi.IsDeliriumActive)
+                if (IsDeliriumEndButtonVisible())
+                    return true;
+
+                // EncounterDisplayUi.DeliriumEncounterUi.IsOpened is reliable in real Delirium maps (exclude ElderMadoxMapIntro zones without Delirium).
+                uint curHash = 0;
+                try { curHash = LokiPoe.LocalData.AreaHash; } catch { }
+                if ((_timedDeliriumMirrorMapHashes.Contains(curHash) || _currentAreaPreloadTags.Contains("Delirium")) &&
+                    !_permanentlyInstilledMapHashes.Contains(curHash))
                 {
-                    object igUi = GetLiveIngameUiObject();
-                    if (igUi != null && _igUiDeliriumEndButtonProp != null &&
-                        _igUiDeliriumEndButtonProp.GetValue(igUi) is Element container)
+                    try
                     {
-                        if (container.IsValid && container.IsVisible && container.ChildCount > 0)
-                        {
-                            var endBtnChild = container.Children[0];
-                            if (endBtnChild != null && endBtnChild.IsValid && endBtnChild.IsVisible)
-                                return true;
-                        }
+                        if (LokiPoe.InGameState.EncounterDisplayUi.DeliriumEncounterUi.IsOpened)
+                            return true;
                     }
-                    else
-                    {
-                        return true;
-                    }
+                    catch { }
                 }
 
                 // Fallback: player Delirium / Affliction aura active even if UI wrapper lags
@@ -544,10 +646,142 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        /// <summary>
+        /// Returns true when the actual '>>' End Delirium button (IngameUi.DeliriumEndButton.Children[0]) is visible.
+        /// </summary>
+        public static bool IsDeliriumEndButtonVisible()
+        {
+            try
+            {
+                if (!LokiPoe.IsInGame || LokiPoe.Me == null)
+                    return false;
+                var area = LokiPoe.CurrentWorldArea;
+                if (area == null || !area.IsMap || area.IsTown || area.IsHideoutArea)
+                    return false;
+
+                object igUi = GetLiveIngameUiObject();
+                if (igUi != null && _igUiDeliriumEndButtonProp != null &&
+                    _igUiDeliriumEndButtonProp.GetValue(igUi) is Element container &&
+                    container.IsValid && container.IsVisible)
+                {
+                    if (container.ChildCount > 0)
+                    {
+                        var endBtnChild = container.Children[0];
+                        if (endBtnChild != null && endBtnChild.IsValid && endBtnChild.IsVisible)
+                            return true;
+                    }
+                    else
+                    {
+                        Vector2i pt = container.CenterClickLocation();
+                        if (pt.X > 0 && pt.Y > 0)
+                            return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// Direct UI click fallback on the '>>' End Delirium button when FinishDelirium() hotkey is unbound ('Not Set').
+        /// Supports both ChildCount > 0 (child [0]) and ChildCount == 0 (container CenterClickLocation) layouts.
+        /// </summary>
+        public static bool TryClickDeliriumEndButton()
+        {
+            try
+            {
+                if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+                    return false;
+
+                object igUi = GetLiveIngameUiObject();
+                if (igUi != null && _igUiDeliriumEndButtonProp != null &&
+                    _igUiDeliriumEndButtonProp.GetValue(igUi) is Element container &&
+                    container.IsValid && container.IsVisible)
+                {
+                    Vector2i pt = Vector2i.Zero;
+                    if (container.ChildCount > 0)
+                    {
+                        var endBtnChild = container.Children[0];
+                        if (endBtnChild != null && endBtnChild.IsValid && endBtnChild.IsVisible)
+                            pt = endBtnChild.CenterClickLocation();
+                    }
+                    else
+                    {
+                        pt = container.CenterClickLocation();
+                    }
+
+                    if (pt.X > 0 && pt.Y > 0)
+                    {
+                        DreamPoeBot.BotFramework.MouseManager.SetMousePosition(pt, false);
+                        DreamPoeBot.BotFramework.MouseManager.ClickLMB(pt.X, pt.Y);
+                        Log.InfoFormat("[AtlasProgressionService] Clicked '>>' DeliriumEndButton directly at {0} (hotkey fallback).", pt);
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// Attempts to end an active Delirium encounter via:
+        /// 1. DeliriumUi.FinishDelirium()
+        /// 2. Direct UI click on DeliriumEndButton
+        /// 3. Keys.F8 fallback (default/bound End Delirium Encounter hotkey)
+        /// Returns true when IsRealDeliriumEncounterActive() becomes false.
+        /// </summary>
+        public static async System.Threading.Tasks.Task<bool> TryEndDeliriumEncounterAsync()
+        {
+            if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead)
+                return false;
+
+            if (!IsRealDeliriumEncounterActive())
+                return true;
+
+            try
+            {
+                LokiPoe.InGameState.DeliriumUi.FinishDelirium();
+            }
+            catch { }
+            await DreamPoeBot.Loki.Coroutine.Coroutine.Sleep(350);
+            if (!IsRealDeliriumEncounterActive())
+                return true;
+
+            if (IsDeliriumEndButtonVisible() && TryClickDeliriumEndButton())
+            {
+                await DreamPoeBot.Loki.Coroutine.Coroutine.Sleep(350);
+                if (!IsRealDeliriumEncounterActive())
+                    return true;
+            }
+
+            if (LokiPoe.ProcessHookManager.IsEnabled)
+            {
+                try
+                {
+                    LokiPoe.Input.SimulateKeyEvent(System.Windows.Forms.Keys.F8, true, false, false);
+                    Log.Info("[AtlasProgressionService] Sent Keys.F8 fallback to End Delirium Encounter.");
+                }
+                catch { }
+                await DreamPoeBot.Loki.Coroutine.Coroutine.Sleep(350);
+            }
+
+            return !IsRealDeliriumEncounterActive();
+        }
+
         private static readonly HashSet<uint> _timedDeliriumMirrorMapHashes = new HashSet<uint>();
+        private static readonly HashSet<uint> _permanentlyInstilledMapHashes = new HashSet<uint>();
         private static uint _timedDeliriumMirrorHash;
         private static Vector2i _timedDeliriumMirrorOrigin = Vector2i.Zero;
         private static readonly System.Diagnostics.Stopwatch _timedDeliriumMirrorActivatedSw = new System.Diagnostics.Stopwatch();
+
+        /// <summary>
+        /// Marks the current endgame map hash as permanently instilled via Liquid Emotions (no timed fog).
+        /// </summary>
+        public static void MarkPermanentlyInstilledMap(uint areaHash)
+        {
+            if (areaHash != 0)
+                _permanentlyInstilledMapHashes.Add(areaHash);
+        }
 
         /// <summary>
         /// Marks the current endgame map hash as having a timed Delirium Mirror (DeliriumInitiator)
@@ -556,7 +790,12 @@ namespace ForbiddenRitesSuite.Bot
         public static void MarkTimedDeliriumMirrorMap(uint areaHash)
         {
             if (areaHash != 0)
+            {
                 _timedDeliriumMirrorMapHashes.Add(areaHash);
+                var card = GetOrCreateScorecard(areaHash);
+                if (card.DeliriumState == DeliriumMapState.None)
+                    card.DeliriumState = DeliriumMapState.Active;
+            }
         }
 
         public static void MarkTimedDeliriumMirrorActivated(uint areaHash, Vector2i mirrorPos)
@@ -569,8 +808,212 @@ namespace ForbiddenRitesSuite.Bot
             if (mirrorPos != Vector2i.Zero)
                 _timedDeliriumMirrorOrigin = mirrorPos;
             _timedDeliriumMirrorActivatedSw.Restart();
+            SetDeliriumScorecardState(areaHash, DeliriumMapState.BossRush);
             if (newlyActivated)
                 Log.InfoFormat("[AtlasProgressionService] Timed Delirium Mirror activated @ {0} — entering Delirium Fog Sprint mode!", mirrorPos);
+        }
+
+        private sealed class PoiScorecardEntry
+        {
+            public DeliriumMapState DeliriumState = DeliriumMapState.None;
+            public readonly HashSet<int> DiscoveredIds = new HashSet<int>();
+            public readonly HashSet<int> CompletedIds = new HashSet<int>();
+            public readonly HashSet<int> DeferredIds = new HashSet<int>();
+            public readonly HashSet<int> FailedIds = new HashSet<int>();
+            public bool ScorecardLogged;
+        }
+
+        private static readonly Dictionary<uint, PoiScorecardEntry> _poiScorecardsByHash = new Dictionary<uint, PoiScorecardEntry>();
+
+        private static uint ResolveAreaHash(uint areaHash)
+        {
+            if (areaHash != 0)
+                return areaHash;
+            try
+            {
+                return LokiPoe.IsInGame ? LokiPoe.LocalData.AreaHash : 0;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        private static PoiScorecardEntry GetOrCreateScorecard(uint areaHash)
+        {
+            if (!_poiScorecardsByHash.TryGetValue(areaHash, out var card))
+            {
+                card = new PoiScorecardEntry();
+                _poiScorecardsByHash[areaHash] = card;
+            }
+            return card;
+        }
+
+        public static void ResetPoiScorecard(uint areaHash)
+        {
+            if (areaHash != 0)
+                _poiScorecardsByHash.Remove(areaHash);
+        }
+
+        public static void RecordPoiDiscovered(uint areaHash, int poiId, string kind = null)
+        {
+            areaHash = ResolveAreaHash(areaHash);
+            if (areaHash == 0 || poiId == 0)
+                return;
+            var card = GetOrCreateScorecard(areaHash);
+            card.DiscoveredIds.Add(poiId);
+            if (string.Equals(kind, "Delirium", StringComparison.OrdinalIgnoreCase) &&
+                card.DeliriumState == DeliriumMapState.None)
+            {
+                card.DeliriumState = DeliriumMapState.Active;
+            }
+        }
+
+        public static void RecordPoiCompleted(uint areaHash, int poiId)
+        {
+            areaHash = ResolveAreaHash(areaHash);
+            if (areaHash == 0 || poiId == 0)
+                return;
+            var card = GetOrCreateScorecard(areaHash);
+            card.DiscoveredIds.Add(poiId);
+            card.CompletedIds.Add(poiId);
+            card.DeferredIds.Remove(poiId);
+            card.FailedIds.Remove(poiId);
+        }
+
+        public static void RecordPoiDeferred(uint areaHash, int poiId)
+        {
+            areaHash = ResolveAreaHash(areaHash);
+            if (areaHash == 0 || poiId == 0)
+                return;
+            var card = GetOrCreateScorecard(areaHash);
+            card.DiscoveredIds.Add(poiId);
+            if (!card.CompletedIds.Contains(poiId) && !card.FailedIds.Contains(poiId))
+                card.DeferredIds.Add(poiId);
+        }
+
+        public static void RecordPoiFailed(uint areaHash, int poiId)
+        {
+            areaHash = ResolveAreaHash(areaHash);
+            if (areaHash == 0 || poiId == 0)
+                return;
+            var card = GetOrCreateScorecard(areaHash);
+            card.DiscoveredIds.Add(poiId);
+            if (!card.CompletedIds.Contains(poiId))
+            {
+                card.FailedIds.Add(poiId);
+                card.DeferredIds.Remove(poiId);
+            }
+        }
+
+        public static void SetDeliriumScorecardState(uint areaHash, DeliriumMapState state)
+        {
+            areaHash = ResolveAreaHash(areaHash);
+            if (areaHash == 0)
+                return;
+            var card = GetOrCreateScorecard(areaHash);
+            if (card.DeliriumState == DeliriumMapState.Completed && state != DeliriumMapState.Completed)
+                return;
+            card.DeliriumState = state;
+        }
+
+        public static void MarkDeliriumCompleted(uint areaHash)
+        {
+            areaHash = ResolveAreaHash(areaHash);
+            if (areaHash == 0)
+                return;
+            GetOrCreateScorecard(areaHash).DeliriumState = DeliriumMapState.Completed;
+        }
+
+        public static void MarkDeliriumTimedOut(uint areaHash)
+        {
+            areaHash = ResolveAreaHash(areaHash);
+            if (areaHash == 0)
+                return;
+            var card = GetOrCreateScorecard(areaHash);
+            if (card.DeliriumState != DeliriumMapState.Completed)
+                card.DeliriumState = DeliriumMapState.TimedOut;
+        }
+
+        public const long TimedDeliriumMirrorSprintTimeoutMs = 45000;
+
+        public static void RefreshDeliriumScorecardState(uint areaHash)
+        {
+            areaHash = ResolveAreaHash(areaHash);
+            if (areaHash == 0)
+                return;
+            var card = GetOrCreateScorecard(areaHash);
+            if (card.DeliriumState == DeliriumMapState.Completed)
+                return;
+
+            if (MapSessionStateStore.TryGet(areaHash, out var persistedMap) && persistedMap.DeliriumFinished)
+            {
+                card.DeliriumState = DeliriumMapState.Completed;
+                return;
+            }
+
+            if (IsTimedDeliriumMirrorSprintActive())
+            {
+                card.DeliriumState = DeliriumMapState.BossRush;
+                return;
+            }
+
+            if (IsRealDeliriumEncounterActive())
+            {
+                card.DeliriumState = DeliriumMapState.Active;
+                return;
+            }
+
+            if (card.DeliriumState == DeliriumMapState.TimedOut)
+                return;
+
+            if (card.DeliriumState == DeliriumMapState.BossRush &&
+                _timedDeliriumMirrorHash == areaHash &&
+                _timedDeliriumMirrorActivatedSw.IsRunning &&
+                _timedDeliriumMirrorActivatedSw.ElapsedMilliseconds >= TimedDeliriumMirrorSprintTimeoutMs)
+            {
+                card.DeliriumState = DeliriumMapState.TimedOut;
+            }
+        }
+
+        public static DeliriumMapState GetDeliriumState(uint areaHash = 0)
+        {
+            areaHash = ResolveAreaHash(areaHash);
+            if (areaHash == 0 || !_poiScorecardsByHash.TryGetValue(areaHash, out var card))
+                return DeliriumMapState.None;
+            return card.DeliriumState;
+        }
+
+        public static (int Discovered, int Completed, int Deferred, int Failed) GetPoiCounts(uint areaHash = 0)
+        {
+            areaHash = ResolveAreaHash(areaHash);
+            if (areaHash == 0 || !_poiScorecardsByHash.TryGetValue(areaHash, out var card))
+                return (0, 0, 0, 0);
+            return (card.DiscoveredIds.Count, card.CompletedIds.Count, card.DeferredIds.Count, card.FailedIds.Count);
+        }
+
+        public static string GetMapPoiSummary(uint areaHash = 0)
+        {
+            areaHash = ResolveAreaHash(areaHash);
+            if (areaHash == 0 || !_poiScorecardsByHash.TryGetValue(areaHash, out var card))
+                return "Delirium=None | Disc=0 Comp=0 Def=0 Fail=0";
+            return $"Delirium={card.DeliriumState} | Disc={card.DiscoveredIds.Count} Comp={card.CompletedIds.Count} Def={card.DeferredIds.Count} Fail={card.FailedIds.Count}";
+        }
+
+        public static void LogPoiScorecard(uint areaHash, string areaName, string reason)
+        {
+            areaHash = ResolveAreaHash(areaHash);
+            if (areaHash == 0)
+                return;
+            var card = GetOrCreateScorecard(areaHash);
+            if (card.ScorecardLogged)
+                return;
+            card.ScorecardLogged = true;
+            Log.InfoFormat("[PoiScorecard] Map='{0}' (Hash=0x{1:X}, Reason={2}) -> {3}",
+                string.IsNullOrWhiteSpace(areaName) ? "Unknown" : areaName,
+                areaHash,
+                string.IsNullOrWhiteSpace(reason) ? "Exit" : reason,
+                GetMapPoiSummary(areaHash));
         }
 
         public static Vector2i GetTimedDeliriumMirrorOrigin(uint areaHash)
@@ -586,14 +1029,22 @@ namespace ForbiddenRitesSuite.Bot
         /// </summary>
         public static bool IsTimedDeliriumMirrorSprintActive()
         {
+            if (!LokiPoe.IsInGame)
+                return false;
             uint h = LokiPoe.LocalData.AreaHash;
-            if (h == 0 || !_timedDeliriumMirrorMapHashes.Contains(h))
+            if (h == 0 || _permanentlyInstilledMapHashes.Contains(h))
+                return false;
+            if (MapSessionStateStore.TryGet(h, out var persistedMap) && persistedMap.DeliriumFinished)
+                return false;
+            if (!_timedDeliriumMirrorMapHashes.Contains(h) && !_currentAreaPreloadTags.Contains("Delirium"))
                 return false;
             if (IsRealDeliriumEncounterActive())
                 return true;
+            // Do NOT trust DeliriumUi.IsDeliriumActive alone here — it false-positives true permanently in DPB2 0.4.5.106+,
+            // which would keep DeliriumBossRush active for the entire map after the timed mirror ends and skip all deferred POIs.
             return _timedDeliriumMirrorHash == h &&
                    _timedDeliriumMirrorActivatedSw.IsRunning &&
-                   _timedDeliriumMirrorActivatedSw.ElapsedMilliseconds < 25000;
+                   _timedDeliriumMirrorActivatedSw.ElapsedMilliseconds < TimedDeliriumMirrorSprintTimeoutMs;
         }
 
         public static void ApplyDeathTierStepDown(string reason = null, int failedTier = 0)
@@ -603,8 +1054,9 @@ namespace ForbiddenRitesSuite.Bot
                 referenceTier = Math.Min(referenceTier, TemporaryMaxTierCap.Value);
 
             int steppedDown = Math.Max(1, referenceTier - 1);
+            bool backToBackDeath = DeathTierStepDownMapsRemaining > 0;
             TemporaryMaxTierCap = steppedDown;
-            DeathTierStepDownMapsRemaining = 2;
+            DeathTierStepDownMapsRemaining = BotLearnerService.GetDynamicStepDownMapCount(backToBackDeath);
 
             Log.WarnFormat("[AtlasProgressionService] Stepping down target Waystone max tier cap to T{0} for the next {1} completed map(s) (from T{2}, reason='{3}').",
                 steppedDown, DeathTierStepDownMapsRemaining, referenceTier, reason ?? "MapDeath");
@@ -612,6 +1064,7 @@ namespace ForbiddenRitesSuite.Bot
 
         public static void OnMapCompleted()
         {
+            CompletedMapsSessionCount++;
             if (DeathTierStepDownMapsRemaining <= 0)
                 return;
 
@@ -667,6 +1120,77 @@ namespace ForbiddenRitesSuite.Bot
             return (minTier, maxTier);
         }
 
+        public static bool IsCityBiome(AtlasPanel2.BiomeEnum biome)
+        {
+            return biome == AtlasPanel2.BiomeEnum.EzomyteCity ||
+                   biome == AtlasPanel2.BiomeEnum.FaridunCity ||
+                   biome == AtlasPanel2.BiomeEnum.VaalCity ||
+                   biome == AtlasPanel2.BiomeEnum.BreachCity ||
+                   biome == AtlasPanel2.BiomeEnum.OriathCity;
+        }
+
+        public static bool IsCurrencyRichBiome(AtlasPanel2.BiomeEnum biome)
+        {
+            return biome == AtlasPanel2.BiomeEnum.Swamp ||
+                   biome == AtlasPanel2.BiomeEnum.Water ||
+                   biome == AtlasPanel2.BiomeEnum.Grass ||
+                   biome == AtlasPanel2.BiomeEnum.EzomyteCity ||
+                   biome == AtlasPanel2.BiomeEnum.VaalCity;
+        }
+
+        /// <summary>
+        /// Deterministic Atlas Biome score bonus based on PoE2 biome drop biases,
+        /// 4th-tablet City scaling, dual-biome inheritance, and current progression phase.
+        /// </summary>
+        public static double GetBiomeScoreBonus(AtlasPanel2.BiomeEnum biome, AtlasProgressionPhase phase)
+        {
+            bool lateFarm = phase == AtlasProgressionPhase.T15Push || phase == AtlasProgressionPhase.FullFarm;
+            bool midGear = phase == AtlasProgressionPhase.T11Gearing;
+
+            switch (biome)
+            {
+                case AtlasPanel2.BiomeEnum.EzomyteCity:
+                case AtlasPanel2.BiomeEnum.VaalCity:
+                    // 4th Tablet slot + Tablet Effect scaling + dual-biome inheritance (Grass/Swamp or Forest/Water)
+                    return lateFarm ? 2400.0 : (midGear ? 1350.0 : 500.0);
+
+                case AtlasPanel2.BiomeEnum.FaridunCity:
+                case AtlasPanel2.BiomeEnum.BreachCity:
+                case AtlasPanel2.BiomeEnum.OriathCity:
+                    // 4th Tablet slot + Tablet Effect scaling + City Pack Size / Rare / Shrine bonuses
+                    return lateFarm ? 2200.0 : (midGear ? 1200.0 : 450.0);
+
+                case AtlasPanel2.BiomeEnum.Grass:
+                case AtlasPanel2.BiomeEnum.Swamp:
+                    // Basic->Greater->Perfect Currency upgrades (Grass), Exalt<->Chaos & Basic Currency (Swamp)
+                    return lateFarm ? 1200.0 : (midGear ? 700.0 : 250.0);
+
+                case AtlasPanel2.BiomeEnum.Water:
+                    // Basic Currency + Chests Currency/Jewellery + Shrines
+                    return lateFarm ? 1050.0 : (midGear ? 600.0 : 200.0);
+
+                case AtlasPanel2.BiomeEnum.Forest:
+                    // Jewels, Lineage Supports, Uncut Gems, Azmeri Spirits
+                    return lateFarm ? 650.0 : (midGear ? 450.0 : 200.0);
+
+                case AtlasPanel2.BiomeEnum.Mountain:
+                    // Strongboxes (+Shrine buffs), Tablets quantity, Runes, Gold
+                    return lateFarm ? 450.0 : 500.0;
+
+                case AtlasPanel2.BiomeEnum.Desert:
+                    // Baryas & Ultimatums, XP, Essences, doubled-Effectiveness single Rares
+                    return lateFarm ? 300.0 : 350.0;
+
+                case AtlasPanel2.BiomeEnum.Ocean:
+                case AtlasPanel2.BiomeEnum.Island:
+                    // Can inherit another biome via Atlas passives
+                    return 250.0;
+
+                default:
+                    return 0.0;
+            }
+        }
+
         /// <summary>
         /// Pure deterministic node scorer so unit tests and live selection share identical priority weights:
         /// 1. ExtraAtlasPassiveGranted &gt; 0 / IsCorruptedNexus
@@ -674,8 +1198,19 @@ namespace ForbiddenRitesSuite.Bot
         /// 3. Map Boss (Content "Boss" / AtlasOverNodeIcon?.IsVisible)
         /// 4. Irradiated / Corrupted (+1 monster level / extra modifiers)
         /// 5. League Mechanics (Breach, Ritual, Expedition, Delirium)
-        /// 6. Proximity to anchorCoord (and nearest uncompleted Tower when prioritizeTowerPath is true)
+        /// 6. Atlas Biome (City 4-tablet scaling, Currency/Drop biases)
+        /// 7. Proximity to anchorCoord (and nearest uncompleted Tower when prioritizeTowerPath is true)
         /// </summary>
+        public static double ScoreFogFrontierBonus(int unrevealedConnectedCount, bool fogFrontierMode, double distanceToAnchor)
+        {
+            if (!fogFrontierMode)
+                return 0.0;
+
+            double frontierBonus = Math.Min(3, Math.Max(0, unrevealedConnectedCount)) * 2500.0;
+            double outwardBonus = Math.Min(1200.0, Math.Max(0.0, distanceToAnchor) * 6.0);
+            return frontierBonus + outwardBonus;
+        }
+
         public static double ScoreAtlasNodeAttributes(
             int extraAtlasPassiveGranted,
             bool isCorruptedNexus,
@@ -693,7 +1228,11 @@ namespace ForbiddenRitesSuite.Bot
             bool canBeSelectedForCruxOfNothingness = false,
             string cruxBonus = null,
             bool hasDelirium = false,
-            bool prioritizeDelirium = false)
+            bool prioritizeDelirium = false,
+            AtlasPanel2.BiomeEnum? biome = null,
+            AtlasProgressionPhase? phase = null,
+            bool fogFrontierMode = false,
+            int unrevealedConnectedCount = 0)
         {
             double score = 0.0;
 
@@ -724,18 +1263,23 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
+            var (bossMult, irradiatedMult, corruptedMult, leagueMult) = BotLearnerService.GetAtlasFarmMultipliers();
+
             if (hasBoss)
-                score += 5000.0;
+                score += 5000.0 * bossMult;
             else if (hasVisibleOverIcon)
                 score += 2400.0;
 
             if (isIrradiated)
-                score += 1800.0;
+                score += 1800.0 * irradiatedMult;
             if (isCorrupted)
-                score += 1200.0;
+                score += 1200.0 * corruptedMult;
 
             if (leagueMechanicCount > 0)
-                score += Math.Min(4, leagueMechanicCount) * 850.0;
+                score += Math.Min(4, leagueMechanicCount) * 850.0 * leagueMult;
+
+            if (biome.HasValue)
+                score += GetBiomeScoreBonus(biome.Value, phase ?? CurrentPhase);
 
             if (prioritizeDelirium)
             {
@@ -753,7 +1297,10 @@ namespace ForbiddenRitesSuite.Bot
             if (prioritizeTowerPath && distanceToNearestTower.HasValue && !isTower)
                 score -= Math.Min(1500.0, distanceToNearestTower.Value * 18.0);
 
-            score -= Math.Min(1200.0, distanceToAnchor * 3.0);
+            if (fogFrontierMode)
+                score += ScoreFogFrontierBonus(unrevealedConnectedCount, true, distanceToAnchor);
+            else
+                score -= Math.Min(1200.0, distanceToAnchor * 3.0);
             return score;
         }
 
@@ -920,6 +1467,21 @@ namespace ForbiddenRitesSuite.Bot
                    aName.Contains("Derelict Mansion", StringComparison.OrdinalIgnoreCase);
         }
 
+        private static bool IsHildaCampsiteQuestReachStep()
+        {
+            try
+            {
+                var qs = LokiPoe.InGameState.GetCurrentQuestStates();
+                if (qs != null && qs.TryGetValue("EndgameClassQuestHilda", out var entry) && entry.Value != null)
+                {
+                    string st = entry.Value.QuestStateText ?? string.Empty;
+                    return st.Contains("Reach Hilda's Campsite", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch { }
+            return false;
+        }
+
         private static bool IsHildaCampsiteNode(AtlasPanel2.AtlasNode n)
         {
             if (n == null) return false;
@@ -927,14 +1489,149 @@ namespace ForbiddenRitesSuite.Bot
             return aName.Contains("Hilda's Campsite", StringComparison.OrdinalIgnoreCase);
         }
 
+        private static bool IsGreatBeastHuntNode(AtlasPanel2.AtlasNode n)
+        {
+            if (n == null || n.Content == null) return false;
+            return n.Content.Any(c => c != null &&
+                ((c.Id ?? string.Empty).Contains("Headhunter", StringComparison.OrdinalIgnoreCase) ||
+                 (c.Name ?? string.Empty).Contains("Great Beast", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        private static bool IsExpeditionCalderaNode(AtlasPanel2.AtlasNode n)
+        {
+            if (n == null) return false;
+            string aName = n.Area?.Name ?? string.Empty;
+            string aId = n.Area?.Id ?? string.Empty;
+            return aName.Contains("Caldera", StringComparison.OrdinalIgnoreCase) ||
+                   aId.Contains("Caldera", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsBreachCityNode(AtlasPanel2.AtlasNode n)
+        {
+            if (n == null) return false;
+            string aName = n.Area?.Name ?? string.Empty;
+            string aId = n.Area?.Id ?? string.Empty;
+            return aName.Contains("Breach City", StringComparison.OrdinalIgnoreCase) ||
+                   aName.Contains("Hive Colony", StringComparison.OrdinalIgnoreCase) ||
+                   aName.Contains("Twisted Domain", StringComparison.OrdinalIgnoreCase) ||
+                   aId.Contains("BreachCity", StringComparison.OrdinalIgnoreCase) ||
+                   aId.Contains("HiveColony", StringComparison.OrdinalIgnoreCase) ||
+                   aId.Contains("UberBoss_Breach", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsPinnacleOrKeyedAtlasArea(AtlasPanel2.AtlasNode n)
         {
             if (n == null) return false;
             string aName = n.Area?.Name ?? string.Empty;
             string aId = n.Area?.Id ?? string.Empty;
+            // Never exclude quest-step Enigma Chambers (MapUberBoss_IronCitadel_Quest / MapUberBoss_StoneCitadel_Quest)
+            // and never conflate "The Withered Willow" Delirium League Hub with Pinnacle boss arenas.
+            if (aName.Contains("Enigma Chamber", StringComparison.OrdinalIgnoreCase) ||
+                aName.Contains("Withered Willow", StringComparison.OrdinalIgnoreCase) ||
+                aId.EndsWith("_Quest", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
             return aName.Contains("Citadel", StringComparison.OrdinalIgnoreCase) ||
-                   aId.StartsWith("MapUberBoss", StringComparison.OrdinalIgnoreCase) ||
-                   aName.Contains("Withered Willow", StringComparison.OrdinalIgnoreCase);
+                   aId.StartsWith("MapUberBoss", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static Dictionary<Vector2i, int> ComputeAtlasHopDistancesToGoal(
+            IReadOnlyList<AtlasPanel2.AtlasNode> fullAtlas,
+            Vector2i goalCoord)
+        {
+            return ComputeAtlasHopDistancesToGoals(fullAtlas, new[] { goalCoord });
+        }
+
+        public static Dictionary<Vector2i, int> ComputeAtlasHopDistancesToGoals(
+            IReadOnlyList<AtlasPanel2.AtlasNode> fullAtlas,
+            IReadOnlyCollection<Vector2i> goalCoords)
+        {
+            var result = new Dictionary<Vector2i, int>();
+            if (fullAtlas == null || fullAtlas.Count == 0 || goalCoords == null || goalCoords.Count == 0)
+                return result;
+
+            var byCoord = new Dictionary<Vector2i, AtlasPanel2.AtlasNode>();
+            var adj = new Dictionary<Vector2i, List<Vector2i>>();
+
+            void AddEdge(Vector2i a, Vector2i b)
+            {
+                if (a == b) return;
+                if (!adj.TryGetValue(a, out var listA))
+                {
+                    listA = new List<Vector2i>(4);
+                    adj[a] = listA;
+                }
+                if (!listA.Contains(b)) listA.Add(b);
+
+                if (!adj.TryGetValue(b, out var listB))
+                {
+                    listB = new List<Vector2i>(4);
+                    adj[b] = listB;
+                }
+                if (!listB.Contains(a)) listB.Add(a);
+            }
+
+            foreach (var node in fullAtlas)
+            {
+                if (node == null) continue;
+                byCoord[node.Coordinate] = node;
+                try
+                {
+                    var coords = node.ConnectedNodesCoordinates;
+                    if (coords != null)
+                    {
+                        foreach (var nc in coords)
+                            AddEdge(node.Coordinate, nc);
+                    }
+                    else if (node.ConnectedNodes != null)
+                    {
+                        foreach (var cn in node.ConnectedNodes)
+                        {
+                            if (cn != null)
+                                AddEdge(node.Coordinate, cn.Coordinate);
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            void RunBfs(bool uncompletedOnly)
+            {
+                var q = new Queue<Vector2i>();
+                foreach (var gc in goalCoords)
+                {
+                    if (result.ContainsKey(gc))
+                        continue;
+                    result[gc] = 0;
+                    q.Enqueue(gc);
+                }
+                while (q.Count > 0)
+                {
+                    var cur = q.Dequeue();
+                    int nextDist = result[cur] + 1;
+                    if (!adj.TryGetValue(cur, out var neighbors))
+                        continue;
+                    foreach (var nb in neighbors)
+                    {
+                        if (result.ContainsKey(nb))
+                            continue;
+                        if (uncompletedOnly && byCoord.TryGetValue(nb, out var nbNode) && nbNode.IsCompleted)
+                            continue;
+                        result[nb] = nextDist;
+                        q.Enqueue(nb);
+                    }
+                }
+            }
+
+            // Prefer shortest uncompleted-node hop paths; if fog/completed nodes block, fall back to full graph.
+            RunBfs(uncompletedOnly: true);
+            if (result.Count <= goalCoords.Count)
+            {
+                result.Clear();
+                RunBfs(uncompletedOnly: false);
+            }
+            return result;
         }
 
         private static double ScoreLiveAtlasNode(
@@ -943,7 +1640,10 @@ namespace ForbiddenRitesSuite.Bot
             Vector2i? nearestTowerCoord,
             bool prioritizeTowerPath,
             Vector2i? nearestDeliriumGoalCoord = null,
-            Vector2i? nearestAtlasPointGoalCoord = null)
+            Vector2i? nearestAtlasPointGoalCoord = null,
+            IReadOnlyDictionary<Vector2i, int> hopDistancesToGoal = null,
+            bool fogFrontierMode = false,
+            int unrevealedConnectedCount = 0)
         {
             AnalyzeLiveAtlasNode(n, out bool hasBoss, out bool hasDelirium, out bool hasVisibleOverIcon, out int leagueCount);
 
@@ -973,6 +1673,13 @@ namespace ForbiddenRitesSuite.Bot
             double distAnchor = n.Coordinate.Distance(anchorCoord);
             double? distTower = nearestTowerCoord.HasValue ? n.Coordinate.Distance(nearestTowerCoord.Value) : null;
 
+            AtlasPanel2.BiomeEnum? nodeBiome = null;
+            try
+            {
+                nodeBiome = n.Biome;
+            }
+            catch { }
+
             bool prioritizeDelirium = ForbiddenRitesSettings.Instance.PrioritizeDeliriumDecanterUnlock;
             double baseScore = ScoreAtlasNodeAttributes(
                 n.ExtraAtlasPassiveGranted,
@@ -991,19 +1698,35 @@ namespace ForbiddenRitesSuite.Bot
                 canSelectCrux,
                 cruxBonus,
                 hasDelirium,
-                prioritizeDelirium);
+                prioritizeDelirium,
+                nodeBiome,
+                CurrentPhase,
+                fogFrontierMode,
+                unrevealedConnectedCount);
 
             if (IsPrecursorFortressProgressionNode(n) && !n.IsCompleted)
             {
-                baseScore += 30000.0;
+                baseScore += 35000.0;
+            }
+            else if (IsExpeditionCalderaNode(n) && !n.IsCompleted)
+            {
+                baseScore += 34000.0;
             }
             else if (IsJadoAnomalyNode(n) && !n.IsCompleted)
             {
-                baseScore += 25000.0;
+                baseScore += 32000.0;
             }
-            else if (IsHildaCampsiteNode(n) && !n.IsCompleted)
+            else if (IsHildaCampsiteNode(n) && !n.IsCompleted && IsHildaCampsiteQuestReachStep())
             {
-                baseScore += 22000.0;
+                baseScore += 32000.0;
+            }
+            else if (IsGreatBeastHuntNode(n) && !n.IsCompleted && !IsPinnacleOrKeyedAtlasArea(n))
+            {
+                baseScore += 32000.0;
+            }
+            else if (IsBreachCityNode(n) && !n.IsCompleted)
+            {
+                baseScore += 28000.0;
             }
             else if (n.IsUnique && !n.IsCompleted && !IsPinnacleOrKeyedAtlasArea(n))
             {
@@ -1018,13 +1741,43 @@ namespace ForbiddenRitesSuite.Bot
 
             if (nearestAtlasPointGoalCoord.HasValue &&
                 !IsPrecursorFortressProgressionNode(n) &&
+                !IsExpeditionCalderaNode(n) &&
                 !IsJadoAnomalyNode(n) &&
                 !IsHildaCampsiteNode(n) &&
-                !n.IsCorruptedNexus &&
-                n.ExtraAtlasPassiveGranted <= 0 &&
-                !n.IsUnique)
+                !IsGreatBeastHuntNode(n) &&
+                !n.IsCorruptedNexus)
             {
-                baseScore -= Math.Min(12000.0, n.Coordinate.Distance(nearestAtlasPointGoalCoord.Value) * 150.0);
+                double euclid = n.Coordinate.Distance(nearestAtlasPointGoalCoord.Value);
+                if (hopDistancesToGoal != null && hopDistancesToGoal.Count > 1)
+                {
+                    if (hopDistancesToGoal.TryGetValue(n.Coordinate, out int hops))
+                    {
+                        if (n.ExtraAtlasPassiveGranted <= 0 && !n.IsUnique)
+                            baseScore -= Math.Min(15000.0, hops * 1800.0) + Math.Min(1200.0, euclid * 20.0);
+                        else
+                            baseScore -= Math.Min(4000.0, hops * 500.0) + Math.Min(400.0, euclid * 8.0);
+                    }
+                    else
+                    {
+                        // Disconnected branch from all active goal graphs — strong penalty so we don't detour into dead ends.
+                        if (n.ExtraAtlasPassiveGranted <= 0 && !n.IsUnique)
+                            baseScore -= 16000.0 + Math.Min(6000.0, euclid * 80.0);
+                        else
+                            baseScore -= 4000.0 + Math.Min(2000.0, euclid * 25.0);
+                    }
+                }
+                else
+                {
+                    if (n.ExtraAtlasPassiveGranted <= 0 && !n.IsUnique)
+                    {
+                        baseScore -= Math.Min(12000.0, euclid * 150.0);
+                    }
+                    else
+                    {
+                        // Gentle directional pull even on ExtraPts=1 / Unique nodes so we path toward Gateways/Quests
+                        baseScore -= Math.Min(4000.0, euclid * 50.0);
+                    }
+                }
             }
 
             if (prioritizeDelirium && nearestDeliriumGoalCoord.HasValue)
@@ -1035,13 +1788,45 @@ namespace ForbiddenRitesSuite.Bot
             return baseScore;
         }
 
+        private static int CountUnrevealedConnectedNeighbors(
+            AtlasPanel2.AtlasNode n,
+            IReadOnlyDictionary<Vector2i, AtlasPanel2.AtlasNode> atlasByCoord)
+        {
+            if (n == null || atlasByCoord == null)
+                return 0;
+
+            int count = 0;
+            try
+            {
+                var coords = n.ConnectedNodesCoordinates;
+                if (coords != null)
+                {
+                    foreach (var nc in coords)
+                    {
+                        if (!atlasByCoord.TryGetValue(nc, out var neighbor) || neighbor == null || !neighbor.IsUnlocked)
+                            count++;
+                    }
+                    return count;
+                }
+
+                if (n.ConnectedNodes != null)
+                {
+                    foreach (var cn in n.ConnectedNodes)
+                    {
+                        if (cn == null || !cn.IsUnlocked)
+                            count++;
+                    }
+                }
+            }
+            catch { }
+            return count;
+        }
+
         /// <summary>
         /// Selects the next unlocked, uncompleted AtlasNode prioritizing:
-        /// 1. ExtraAtlasPassiveGranted &gt; 0 / IsCorruptedNexus (when MinWaystoneTierRequired &lt;= maxAvailableWaystoneTier)
-        /// 2. Uncompleted Precursor Towers (never excluded by layout blacklist)
-        /// 3. Map Boss nodes (Content "Boss" / AtlasOverNodeIcon?.IsVisible)
-        /// 4. Irradiated / Corrupted nodes
-        /// 5. League Content (Breach, Ritual, Expedition, Delirium)
+        /// 1. Tier 1: Atlas Skill Points &amp; Active Quests (Tower Relays / Enigma Chambers, Corrupted Nexus, Sealed Vault / Jado, Hilda, Expedition Caldera, ExtraAtlasPassiveGranted &gt; 0) via multi-goal BFS
+        /// 2. Tier 2: League Hubs (Breach City / Hive Colony, Caer Tarth, Withered Willow, Unique maps)
+        /// 3. Tier 3: Outward Fog-Frontier + Precursor Tower Sweeping / Normal Biome Farming
         /// </summary>
         public static AtlasPanel2.AtlasNode SelectNextAtlasNode(
             IEnumerable<AtlasPanel2.AtlasNode> nodes,
@@ -1078,14 +1863,18 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             if (usable.Count == 0)
+            {
+                CurrentAtlasGoalSummary = "None (No Usable Nodes)";
                 return null;
+            }
 
             bool prioritizeDelirium = ForbiddenRitesSettings.Instance.PrioritizeDeliriumDecanterUnlock;
 
-            // Filter out Pinnacle Citadels & Uber Pinnacle Boss arenas (MapUberBoss_* e.g. The Withered Willow),
-            // while keeping all Atlas-point-granting Unique maps (Caer Tarth, Kingsmarch, Hilda's Campsite, etc.)
+            // Filter out Pinnacle Citadels & Uber Pinnacle Boss arenas (MapUberBoss_*),
+            // while keeping all Atlas-point-granting Unique maps and League Hubs (The Withered Willow, Caer Tarth, Hilda's Campsite, etc.)
+            bool hildaNeedsVisit = IsHildaCampsiteQuestReachStep();
             var safeUsable = usable
-                .Where(n => !IsPinnacleOrKeyedAtlasArea(n))
+                .Where(n => !IsPinnacleOrKeyedAtlasArea(n) && (!IsHildaCampsiteNode(n) || hildaNeedsVisit))
                 .ToList();
             if (safeUsable.Count > 0)
                 usable = safeUsable;
@@ -1100,10 +1889,19 @@ namespace ForbiddenRitesSuite.Bot
             Vector2i? nearestUncompletedTowerCoord = null;
             Vector2i? nearestDeliriumGoalCoord = null;
             Vector2i? nearestAtlasPointGoalCoord = null;
+            var tier1GoalNodes = new List<AtlasPanel2.AtlasNode>();
+            var tier2GoalNodes = new List<AtlasPanel2.AtlasNode>();
+            List<AtlasPanel2.AtlasNode> fullAtlasList = allList;
+            var atlasByCoord = new Dictionary<Vector2i, AtlasPanel2.AtlasNode>();
+
             try
             {
                 var fullAtlas = (LokiPoe.InGameState.AtlasUi.AtlasNodes ?? allList);
-                var uncompleted = fullAtlas.Where(n => n != null && !n.IsCompleted).ToList();
+                fullAtlasList = fullAtlas.Where(n => n != null).ToList();
+                foreach (var fn in fullAtlasList)
+                    atlasByCoord[fn.Coordinate] = fn;
+
+                var uncompleted = fullAtlasList.Where(n => !n.IsCompleted).ToList();
 
                 var uncompletedTowers = uncompleted
                     .Where(n => n.IsTower)
@@ -1112,34 +1910,42 @@ namespace ForbiddenRitesSuite.Bot
                 if (uncompletedTowers.Count > 0)
                     nearestUncompletedTowerCoord = uncompletedTowers[0].Coordinate;
 
-                var ancientGatewayGoal = uncompleted
-                    .FirstOrDefault(n => (n.Area?.Id ?? string.Empty).Equals("MapUniqueReactor_02", StringComparison.OrdinalIgnoreCase) ||
-                                         (n.Area?.Name ?? string.Empty).Contains("Ancient Gateway", StringComparison.OrdinalIgnoreCase));
+                // Separate true Active Quest nodes (Enigma Chamber, Corrupted Nexus, Sealed Vault, Caldera, Hilda)
+                // from generic ExtraAtlasPassiveGranted > 0 nodes so a 0-hop random passive map never pulls the bot
+                // away from a 1-4 hop active quest target like Western Enigma Chamber!
+                var tier1QuestNodes = new List<AtlasPanel2.AtlasNode>();
+                var tier1SkillPtNodes = new List<AtlasPanel2.AtlasNode>();
+                foreach (var n in uncompleted)
+                {
+                    if (IsPinnacleOrKeyedAtlasArea(n))
+                        continue;
 
-                var monolithGoal = ancientGatewayGoal ?? uncompleted
-                    .FirstOrDefault(n => (n.Area?.Id ?? string.Empty).Equals("MapUberBoss_Monolith", StringComparison.OrdinalIgnoreCase) ||
-                                         (n.Area?.Name ?? string.Empty).Contains("Burning Monolith", StringComparison.OrdinalIgnoreCase));
+                    bool isQuestTarget =
+                        IsPrecursorFortressProgressionNode(n) ||
+                        n.IsCorruptedNexus ||
+                        IsExpeditionCalderaNode(n) ||
+                        (effectiveCap >= 6 && IsJadoAnomalyNode(n) && n.MinWaystoneTierRequired <= effectiveCap) ||
+                        (hildaNeedsVisit && IsHildaCampsiteNode(n)) ||
+                        IsGreatBeastHuntNode(n);
 
-                var fortressGoal = monolithGoal ?? uncompleted
-                    .Where(n => IsPrecursorFortressProgressionNode(n) && !IsPinnacleOrKeyedAtlasArea(n))
-                    .OrderBy(n => n.Coordinate.Distance(anchorCoord))
-                    .FirstOrDefault();
+                    if (isQuestTarget)
+                    {
+                        tier1QuestNodes.Add(n);
+                    }
+                    else if (n.ExtraAtlasPassiveGranted > 0)
+                    {
+                        tier1SkillPtNodes.Add(n);
+                    }
+                    else if (IsBreachCityNode(n) || (n.IsUnique && (!IsHildaCampsiteNode(n) || hildaNeedsVisit)))
+                    {
+                        tier2GoalNodes.Add(n);
+                    }
+                }
 
-                var jadoGoal = fortressGoal ?? (effectiveCap >= 6
-                    ? uncompleted
-                        .Where(n => IsJadoAnomalyNode(n) && n.MinWaystoneTierRequired <= effectiveCap && !IsPinnacleOrKeyedAtlasArea(n))
-                        .OrderBy(n => n.Coordinate.Distance(anchorCoord))
-                        .FirstOrDefault()
-                    : null);
-
-                var atlasPointGoal = jadoGoal ?? uncompleted
-                    .Where(n => (n.IsCorruptedNexus || n.ExtraAtlasPassiveGranted > 0 || n.IsUnique || IsHildaCampsiteNode(n)) &&
-                                !IsPinnacleOrKeyedAtlasArea(n))
-                    .OrderBy(n => (n.IsCorruptedNexus || n.ExtraAtlasPassiveGranted > 0 || IsHildaCampsiteNode(n)) ? 0 : 1)
-                    .ThenBy(n => n.Coordinate.Distance(anchorCoord))
-                    .FirstOrDefault();
-                if (atlasPointGoal != null)
-                    nearestAtlasPointGoalCoord = atlasPointGoal.Coordinate;
+                if (tier1QuestNodes.Count > 0)
+                    tier1GoalNodes.AddRange(tier1QuestNodes);
+                else if (tier1SkillPtNodes.Count > 0)
+                    tier1GoalNodes.AddRange(tier1SkillPtNodes);
 
                 if (prioritizeDelirium)
                 {
@@ -1164,21 +1970,111 @@ namespace ForbiddenRitesSuite.Bot
             }
             catch { }
 
+            var activeGoalNodes = tier1GoalNodes.Count > 0
+                ? tier1GoalNodes
+                : (tier2GoalNodes.Count > 0 ? tier2GoalNodes : new List<AtlasPanel2.AtlasNode>());
+
+            if (activeGoalNodes.Count > 0)
+            {
+                nearestAtlasPointGoalCoord = activeGoalNodes
+                    .OrderBy(n => n.Coordinate.Distance(anchorCoord))
+                    .First().Coordinate;
+            }
+
             // Respect layout blacklist (!IsBlacklisted), NEVER excluding Precursor Towers, Fortress/Gateway nodes, Corrupted Nexus, Unique/Extra-Passive maps,
-            // or a direct bridge node within 8 grid units of our Atlas-point / Fortress goal (e.g. Channel @ {11,21} next to Ancient Gateway @ {8,24}).
+            // or a direct bridge node within 8 grid units of our Atlas-point / Fortress goal.
             var nonBlacklisted = usable
-                .Where(n => n.IsTower || IsPrecursorFortressProgressionNode(n) || n.IsCorruptedNexus ||
-                            n.ExtraAtlasPassiveGranted > 0 || n.IsUnique ||
+                .Where(n => n.IsTower || IsPrecursorFortressProgressionNode(n) || IsExpeditionCalderaNode(n) ||
+                            n.IsCorruptedNexus || n.ExtraAtlasPassiveGranted > 0 || n.IsUnique ||
                             (nearestAtlasPointGoalCoord.HasValue && n.Coordinate.Distance(nearestAtlasPointGoalCoord.Value) <= 8.0) ||
                             !Poe2LootTriageEngine.IsIgnoredEndgameAtlasNode(n.Area?.Name))
                 .ToList();
             if (nonBlacklisted.Count > 0)
                 usable = nonBlacklisted;
 
-            return usable
-                .OrderByDescending(n => ScoreLiveAtlasNode(n, anchorCoord, nearestUncompletedTowerCoord, prioritizeTowerPath, nearestDeliriumGoalCoord, nearestAtlasPointGoalCoord))
+            IReadOnlyDictionary<Vector2i, int> hopDistancesToGoal = null;
+            var bfsGoals = activeGoalNodes.Select(g => g.Coordinate).Distinct().ToList();
+            if (bfsGoals.Count == 0)
+            {
+                if (prioritizeTowerPath && nearestUncompletedTowerCoord.HasValue)
+                    bfsGoals.Add(nearestUncompletedTowerCoord.Value);
+                else if (nearestDeliriumGoalCoord.HasValue)
+                    bfsGoals.Add(nearestDeliriumGoalCoord.Value);
+                else if (nearestUncompletedTowerCoord.HasValue)
+                    bfsGoals.Add(nearestUncompletedTowerCoord.Value);
+            }
+
+            if (bfsGoals.Count > 0)
+            {
+                try
+                {
+                    hopDistancesToGoal = ComputeAtlasHopDistancesToGoals(fullAtlasList, bfsGoals);
+                }
+                catch { }
+            }
+
+            // If we have active goals and hopDistancesToGoal is available, pick the closest reachable goal for display/tie-breaking
+            AtlasPanel2.AtlasNode closestGoalNode = null;
+            int closestGoalHops = int.MaxValue;
+            if (activeGoalNodes.Count > 0)
+            {
+                foreach (var g in activeGoalNodes)
+                {
+                    int distScore = (int)Math.Round((double)g.Coordinate.Distance(anchorCoord));
+                    if (distScore < closestGoalHops)
+                    {
+                        closestGoalHops = distScore;
+                        closestGoalNode = g;
+                    }
+                }
+                if (closestGoalNode != null)
+                    nearestAtlasPointGoalCoord = closestGoalNode.Coordinate;
+            }
+
+            bool fogFrontierMode = activeGoalNodes.Count == 0;
+
+            var chosen = usable
+                .OrderByDescending(n => ScoreLiveAtlasNode(
+                    n,
+                    anchorCoord,
+                    nearestUncompletedTowerCoord,
+                    prioritizeTowerPath,
+                    nearestDeliriumGoalCoord,
+                    nearestAtlasPointGoalCoord,
+                    hopDistancesToGoal,
+                    fogFrontierMode,
+                    fogFrontierMode ? CountUnrevealedConnectedNeighbors(n, atlasByCoord) : 0))
                 .ThenBy(n => n.Coordinate.Distance(anchorCoord))
                 .FirstOrDefault();
+
+            if (chosen != null)
+            {
+                string chosenName = chosen.Area?.Name ?? "Unknown";
+                if (tier1GoalNodes.Count > 0)
+                {
+                    string goalName = closestGoalNode?.Area?.Name ?? chosenName;
+                    int hops = (hopDistancesToGoal != null && hopDistancesToGoal.TryGetValue(chosen.Coordinate, out int h)) ? h : -1;
+                    CurrentAtlasGoalSummary = hops >= 0
+                        ? $"Quest/SkillPt: {goalName} (via {chosenName}, {hops} hop(s))"
+                        : $"Quest/SkillPt: {goalName} (via {chosenName})";
+                }
+                else if (tier2GoalNodes.Count > 0)
+                {
+                    string goalName = closestGoalNode?.Area?.Name ?? chosenName;
+                    CurrentAtlasGoalSummary = $"LeagueHub/Unique: {goalName} (via {chosenName})";
+                }
+                else if (chosen.IsTower && !chosen.IsCompleted)
+                {
+                    CurrentAtlasGoalSummary = $"TowerSweep: {chosenName}";
+                }
+                else
+                {
+                    int fogCount = CountUnrevealedConnectedNeighbors(chosen, atlasByCoord);
+                    CurrentAtlasGoalSummary = $"FogFrontier: {chosenName} ({fogCount} unrevealed)";
+                }
+            }
+
+            return chosen;
         }
     }
 }

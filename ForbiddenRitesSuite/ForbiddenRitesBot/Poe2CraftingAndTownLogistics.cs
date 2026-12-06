@@ -11,6 +11,7 @@ using DreamPoeBot.Loki.Bot.Pathfinding;
 using DreamPoeBot.Loki.Common;
 using DreamPoeBot.Loki.Components;
 using DreamPoeBot.Loki.Coroutine;
+using DreamPoeBot.Loki.Elements;
 using DreamPoeBot.Loki.Game;
 using DreamPoeBot.Loki.Game.GameData;
 using DreamPoeBot.Loki.Game.NativeWrappers;
@@ -212,12 +213,12 @@ namespace ForbiddenRitesSuite.Bot
                 });
             }
 
-            // 5. 14 Waystone Upgrades (Tier 14 -> Tier 15 down to Tier 1 -> Tier 2; sustain-gated so runnable target-tier Waystones are never eaten)
+            // 5. 14 Waystone Upgrades (Tier 14 -> Tier 15 down to Tier 1 -> Tier 2; PoE2 ReforgingBench does not 3-to-1 T15s)
             for (int tier = 14; tier >= 1; tier--)
             {
                 int currentTier = tier;
                 string sourceName = $"Waystone (Tier {currentTier})";
-                string targetName = $"Waystone (Tier {currentTier + 1})";
+                string targetName = currentTier == 15 ? "Waystone (Tier 15)" : $"Waystone (Tier {currentTier + 1})";
 
                 RegisteredRecipes.Add(new ReforgingRecipe
                 {
@@ -346,7 +347,7 @@ namespace ForbiddenRitesSuite.Bot
 
         public static List<Item> MatchSafeWaystoneReforgeTrio(IReadOnlyList<Item> items, int currentTier)
         {
-            if (items == null || currentTier < 1 || currentTier > 14)
+            if (items == null || currentTier < 1 || currentTier > 15)
                 return null;
 
             var matches = items
@@ -361,6 +362,8 @@ namespace ForbiddenRitesSuite.Bot
             int brickedCount = matches.Count(WaystoneManager.HasLethalModifier);
             if (brickedCount >= 3)
                 return matches.Where(WaystoneManager.HasLethalModifier).Take(3).ToList();
+            if (currentTier == 15)
+                return null;
 
             bool canId = WaystoneManager.HasWisdomScroll(items);
             if (!canId)
@@ -1122,6 +1125,56 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        private static double GetBiomeTabletSynergyBonus(AtlasPanel2.BiomeEnum? biome, string typeKey)
+        {
+            if (!biome.HasValue || string.IsNullOrWhiteSpace(typeKey))
+                return 0.0;
+
+            if (AtlasProgressionService.IsCityBiome(biome.Value))
+            {
+                // City biomes gain +% Tablet Explicit Modifier Effect and 4th slot scaling
+                return typeKey.Equals("Overseer", StringComparison.OrdinalIgnoreCase) ||
+                       typeKey.Equals("Breach", StringComparison.OrdinalIgnoreCase) ||
+                       typeKey.Equals("Delirium", StringComparison.OrdinalIgnoreCase) ||
+                       typeKey.Equals("Ritual", StringComparison.OrdinalIgnoreCase) ||
+                       typeKey.Equals("Expedition", StringComparison.OrdinalIgnoreCase) ||
+                       typeKey.Equals("Abyss", StringComparison.OrdinalIgnoreCase) ||
+                       typeKey.Equals("Irradiated", StringComparison.OrdinalIgnoreCase)
+                    ? 150.0
+                    : 50.0;
+            }
+
+            switch (biome.Value)
+            {
+                case AtlasPanel2.BiomeEnum.Swamp:
+                case AtlasPanel2.BiomeEnum.Desert:
+                    // Swamp scales Boss/Unique Rarity & Effectiveness; Desert scales single Rare Effectiveness
+                    if (typeKey.Equals("Overseer", StringComparison.OrdinalIgnoreCase) ||
+                        typeKey.Equals("Irradiated", StringComparison.OrdinalIgnoreCase))
+                        return 200.0;
+                    break;
+
+                case AtlasPanel2.BiomeEnum.Grass:
+                case AtlasPanel2.BiomeEnum.Forest:
+                    // High pack size, Azmeri Spirits, and Summoning Circles pair well with pack-density mechanics
+                    if (typeKey.Equals("Breach", StringComparison.OrdinalIgnoreCase) ||
+                        typeKey.Equals("Ritual", StringComparison.OrdinalIgnoreCase) ||
+                        typeKey.Equals("Delirium", StringComparison.OrdinalIgnoreCase))
+                        return 150.0;
+                    break;
+
+                case AtlasPanel2.BiomeEnum.Water:
+                case AtlasPanel2.BiomeEnum.Mountain:
+                    if (typeKey.Equals("Expedition", StringComparison.OrdinalIgnoreCase) ||
+                        typeKey.Equals("Irradiated", StringComparison.OrdinalIgnoreCase) ||
+                        typeKey.Equals("Overseer", StringComparison.OrdinalIgnoreCase))
+                        return 150.0;
+                    break;
+            }
+
+            return 0.0;
+        }
+
         /// <summary>
         /// Priority 4: 4-Slot Precursor Tablet &amp; City-Biome Tower Manager.
         /// Detects City-biome / unlocked slots in AtlasMapDeviceUi, filters out tablets whose mechanic
@@ -1205,6 +1258,7 @@ namespace ForbiddenRitesSuite.Bot
 
             // Inspect native mechanics already present on the selected AtlasNode (PoE2 forbids duplicate mechanic tablets!)
             var nativeNodeMechanics = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            AtlasPanel2.BiomeEnum? targetNodeBiome = null;
             void CollectNativeMechanicsText(string raw)
             {
                 if (string.IsNullOrWhiteSpace(raw))
@@ -1228,6 +1282,7 @@ namespace ForbiddenRitesSuite.Bot
                         ?? LokiPoe.InGameState.AtlasUi.AtlasNodes?.FirstOrDefault(n => n != null && n.Coordinate == activeNodeCoord.Value);
                     if (targetNode != null)
                     {
+                        try { targetNodeBiome = targetNode.Biome; } catch { }
                         if (targetNode.IsIrradiated)
                             nativeNodeMechanics.Add("Irradiated");
                         try
@@ -1330,6 +1385,7 @@ namespace ForbiddenRitesSuite.Bot
             {
                 string typeKey = TabletManager.GetTabletTypeKey(c);
                 double score = Poe2LootTriageEngine.EvaluatePrecursorTabletScore(c, out _, out _, out bool shouldReforgeThreeToOne);
+                score += GetBiomeTabletSynergyBonus(targetNodeBiome, typeKey);
                 int runsRemaining = TabletManager.GetRemainingUses(c);
                 bool isDeliriumTablet = string.Equals(typeKey, "Delirium", StringComparison.OrdinalIgnoreCase);
                 if (ForbiddenRitesSettings.Instance.PrioritizeDeliriumDecanterUnlock && isDeliriumTablet)
@@ -1369,10 +1425,11 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
             }
 
-            bool isJuicedTargetNode = false;
+            bool isJuicedTargetNode = isCityBiome ||
+                (targetNodeBiome.HasValue && AtlasProgressionService.IsCurrencyRichBiome(targetNodeBiome.Value));
             try
             {
-                if (activeNodeCoord.HasValue)
+                if (!isJuicedTargetNode && activeNodeCoord.HasValue)
                 {
                     var jNode = LokiPoe.InGameState.AtlasUi.UsableAtlasNodes?.FirstOrDefault(n => n != null && n.Coordinate == activeNodeCoord.Value)
                         ?? LokiPoe.InGameState.AtlasUi.AtlasNodes?.FirstOrDefault(n => n != null && n.Coordinate == activeNodeCoord.Value);

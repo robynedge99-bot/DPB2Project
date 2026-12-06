@@ -52,6 +52,9 @@ namespace ForbiddenRitesSuite.Bot
         public double Tier3SecondFloorEx { get; set; }
         public double Tier3ThirdFloorEx { get; set; }
         public int DecayStage { get; set; }
+        public string Category { get; set; } = string.Empty;
+        public int UndercutPercent { get; set; } = 15;
+        public double ListedPriceEx { get; set; }
     }
 
     public sealed class Tier3PriceCheckResult
@@ -117,10 +120,22 @@ namespace ForbiddenRitesSuite.Bot
     public static class Poe2MarketAndMerchantEngine
     {
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
+        private sealed class ActiveMerchantListingRecord
+        {
+            public string Category { get; set; } = "Rare_Gear";
+            public int UndercutPercent { get; set; } = 15;
+            public double ListedPriceEx { get; set; }
+            public DateTime FirstListedUtc { get; set; } = DateTime.UtcNow;
+        }
+
         private static readonly HashSet<int> PricedMerchantItemLocalIds = new HashSet<int>();
         private static readonly Dictionary<int, int> ItemRepriceStage = new Dictionary<int, int>();
+        private static Dictionary<string, int> ItemRepriceStageByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private static readonly HashSet<int> PurchasedHighlightLocalIds = new HashSet<int>();
-        private static readonly Dictionary<string, DateTime> ListedItemTimestampsUtc = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private static Dictionary<string, DateTime> ListedItemTimestampsUtc = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, ActiveMerchantListingRecord> ActiveMerchantListingMeta = new Dictionary<string, ActiveMerchantListingRecord>(StringComparer.OrdinalIgnoreCase);
+        private static readonly ConcurrentDictionary<string, DateTime> FaustusOrderPlacedAtUtc = new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private static bool _listedMerchantItemsLoaded;
         private static readonly List<PendingFlipRelistEntry> FlipRelistEntries = new List<PendingFlipRelistEntry>();
         private static readonly object FlipLock = new object();
         private static bool _loadedFlipRelists;
@@ -130,7 +145,10 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly ConcurrentDictionary<string, Tier3PriceCheckResult> Tier3PriceCache = new ConcurrentDictionary<string, Tier3PriceCheckResult>(StringComparer.OrdinalIgnoreCase);
         private static DateTime _trade2BackoffUntilUtc = DateTime.MinValue;
         private static int _consecutive429Backoffs;
-        private static readonly HttpClient Tier3ProxyHttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(3.5) };
+        private static readonly Stopwatch _tier3MinGapSw = new Stopwatch();
+        private static int _tier3ChecksThisVisit;
+        private const int MaxTier3ChecksPerVisit = 3;
+        private static readonly HttpClient Tier3ProxyHttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(8.0) };
         private const string LocalTradeProxyBaseUrl = "http://127.0.0.1:17890";
         public const double OutlierJackpotThresholdDivines = 1.5;
         public const double OutlierJackpotFloorDivines = 1.0;
@@ -620,6 +638,26 @@ namespace ForbiddenRitesSuite.Bot
             return CurrentBankroll;
         }
 
+        /// <summary>
+        /// EODdb 5-League Treasury Rule: Exalted Orbs consistently decay after early-league peak.
+        /// Keeps a working Exalt liquidity reserve for trades/fees and recommends rotating surplus into Divine Orbs.
+        /// </summary>
+        public static (bool ShouldRotate, int SurplusExalts, int TargetDivines) EvaluateExaltedTreasuryRotation(
+            StashBankrollSnapshot bankroll,
+            double divineInExalt,
+            int workingExaltReserve = 250)
+        {
+            if (bankroll == null || divineInExalt <= 1.0)
+                return (false, 0, 0);
+
+            int surplus = bankroll.ExaltedOrbs - Math.Max(50, workingExaltReserve);
+            if (surplus < divineInExalt)
+                return (false, 0, 0);
+
+            int targetDivines = (int)Math.Floor(surplus / divineInExalt);
+            return targetDivines > 0 ? (true, surplus, targetDivines) : (false, 0, 0);
+        }
+
         private static int CountCurrencyInMainInventory(string currencyName)
         {
             try
@@ -903,6 +941,10 @@ namespace ForbiddenRitesSuite.Bot
             if (ProxyOfflineCooldownSw.IsRunning && ProxyOfflineCooldownSw.ElapsedMilliseconds < 60000)
                 return false;
 
+            if (_tier3MinGapSw.IsRunning && _tier3MinGapSw.ElapsedMilliseconds < 2000)
+                return false;
+            _tier3MinGapSw.Restart();
+
             try
             {
                 var trimmed = item.Rarity == Rarity.Unique
@@ -947,11 +989,27 @@ namespace ForbiddenRitesSuite.Bot
                     retrySec = Math.Min(120.0, retrySec);
                     _trade2BackoffUntilUtc = DateTime.UtcNow.AddSeconds(retrySec);
                     Log.WarnFormat("[Poe2MarketAndMerchantEngine] Tier 3 Trade2 429 backoff for {0:F0}s; using local weighted-sum fallback.", retrySec);
+                    SetCachedTier3Price(fp, new Tier3PriceCheckResult
+                    {
+                        Success = false,
+                        FromProxy = true,
+                        CheckedAtUtc = DateTime.UtcNow,
+                        Reason = "Tier3 429 backoff (fallback)"
+                    });
                     return false;
                 }
 
                 if (!resp.IsSuccessStatusCode)
+                {
+                    SetCachedTier3Price(fp, new Tier3PriceCheckResult
+                    {
+                        Success = false,
+                        FromProxy = true,
+                        CheckedAtUtc = DateTime.UtcNow,
+                        Reason = $"Tier3 HTTP {(int)resp.StatusCode} (fallback)"
+                    });
                     return false;
+                }
 
                 ProxyOfflineCooldownSw.Reset();
                 _consecutive429Backoffs = 0;
@@ -959,7 +1017,16 @@ namespace ForbiddenRitesSuite.Bot
                 var json = JObject.Parse(respBody);
                 bool ok = json["Success"]?.Value<bool>() ?? json["success"]?.Value<bool>() ?? false;
                 if (!ok)
+                {
+                    SetCachedTier3Price(fp, new Tier3PriceCheckResult
+                    {
+                        Success = false,
+                        FromProxy = true,
+                        CheckedAtUtc = DateTime.UtcNow,
+                        Reason = "Tier3 ok=false (fallback)"
+                    });
                     return false;
+                }
 
                 double firstEx = json["FirstFloorEx"]?.Value<double>() ?? json["firstFloorEx"]?.Value<double>() ?? 0.0;
                 double secondEx = json["SecondFloorEx"]?.Value<double>() ?? json["secondFloorEx"]?.Value<double>() ?? 0.0;
@@ -980,6 +1047,18 @@ namespace ForbiddenRitesSuite.Bot
                     Reason = $"Tier3 Trade2 ({count} listings: 2nd={secondEx:F1} Ex, 3rd={thirdEx:F1} Ex)"
                 };
                 SetCachedTier3Price(fp, cached);
+
+                if (item.Rarity == Rarity.Rare && item.IsIdentified && count > 0)
+                {
+                    double floorEx = SelectConservativeFloorPriceEx(firstEx, secondEx, thirdEx);
+                    if (floorEx > 0.0)
+                    {
+                        double score = Poe2LootTriageEngine.ComputeWitchWeightedScore(item);
+                        var (scoreBucket, baseHeuristicEx) = GetRareScoreBucketAndBaseEx(score);
+                        BotLearnerService.RecordRareValuationSample(item.Class ?? "Unknown", scoreBucket, floorEx, baseHeuristicEx);
+                    }
+                }
+
                 Log.InfoFormat("[Poe2MarketAndMerchantEngine] {0} for '{1}' (Affixes={2})",
                     cached.Reason, item.FullName ?? item.Name, trimmed.Count);
                 return true;
@@ -1091,42 +1170,55 @@ namespace ForbiddenRitesSuite.Bot
 
                 double localEstimateEx = 0.0;
                 string reasonPrefix = string.Empty;
+                string learnerCategory = "Rare_Gear";
+                int selectedUndercutPct = Math.Clamp(BotLearnerService.SelectUndercutPercent(learnerCategory), 5, 25);
                 bool isFlipItem = TryGetFlipRelistEntry(item, out var flipEntry) && flipEntry.TargetRelistPriceEx > 0;
                 double flipBoughtEx = flipEntry?.BoughtPriceEx ?? 0.0;
                 double flipMinProfitEx = flipEntry?.MinProfitEx ?? 0.0;
 
                 if (isFlipItem)
                 {
+                    bool isCraftProfitStop = flipEntry.OrderId != null && flipEntry.OrderId.StartsWith("CRAFT-", StringComparison.OrdinalIgnoreCase);
+                    learnerCategory = isCraftProfitStop ? "ProfitStop" : "FlipRelist";
+                    selectedUndercutPct = Math.Clamp(BotLearnerService.SelectUndercutPercent(learnerCategory), 5, 25);
                     localEstimateEx = flipEntry.TargetRelistPriceEx;
                     reasonPrefix = $"FlipOrder '{flipEntry.ItemName}' (Bought={flipBoughtEx:F1} Ex, Target={localEstimateEx:F1} Ex)";
                 }
                 else if (item.Rarity == Rarity.Unique)
                 {
+                    learnerCategory = "Unique";
                     var entry = Poe2LootTriageEngine.ResolveUniqueByRenderArt(item);
                     double rawEx = entry?.CurrentPriceEx ?? 0.0;
                     if (rawEx < settings.MinUniqueExaltValue)
                         return quote;
 
-                    double undercutFactor = 1.0 - (Math.Clamp(settings.UniqueUndercutPercent, 0, 50) / 100.0);
+                    selectedUndercutPct = Math.Clamp(BotLearnerService.SelectUndercutPercent(learnerCategory), 5, 25);
+                    double undercutFactor = 1.0 - (selectedUndercutPct / 100.0);
                     localEstimateEx = Math.Max(1.0, rawEx * undercutFactor);
-                    reasonPrefix = $"Unique '{entry?.Name ?? item.FullName}' (Catalog={rawEx:F1} Ex, Undercut={settings.UniqueUndercutPercent}%)";
+                    reasonPrefix = $"Unique '{entry?.Name ?? item.FullName}' (Catalog={rawEx:F1} Ex, Undercut={selectedUndercutPct}%)";
                 }
                 else
                 {
                     double nonGearEx = EstimateNonGearExaltValue(item, out string nonGearReason);
                     if (nonGearEx > 0.0)
                     {
+                        learnerCategory = "NonGear";
                         localEstimateEx = nonGearEx;
                         reasonPrefix = nonGearReason;
                     }
                     else if (item.Rarity == Rarity.Rare && item.IsIdentified)
                     {
+                        learnerCategory = "Rare_Gear";
                         double score = Poe2LootTriageEngine.ComputeWitchWeightedScore(item);
                         if (score < settings.MinKeepRareScore)
                             return quote;
 
-                        localEstimateEx = score >= 220 ? 50.0 : (score >= 175 ? 15.0 : 5.0);
-                        reasonPrefix = $"High-Score Rare '{item.FullName ?? item.Name}' (Score={score:F1})";
+                        var (scoreBucket, baseHeuristicEx) = GetRareScoreBucketAndBaseEx(score);
+                        double calMult = Math.Clamp(BotLearnerService.GetRareCalibrationMultiplier(item.Class ?? "Unknown", scoreBucket), 0.6, 1.8);
+                        selectedUndercutPct = Math.Clamp(BotLearnerService.SelectUndercutPercent(learnerCategory), 5, 25);
+                        double undercutFactor = 1.0 - (selectedUndercutPct / 100.0);
+                        localEstimateEx = Math.Max(1.0, baseHeuristicEx * calMult * undercutFactor);
+                        reasonPrefix = $"High-Score Rare '{item.FullName ?? item.Name}' (Score={score:F1}, Cal={calMult:F2}x, Undercut={selectedUndercutPct}%)";
                     }
                     else
                     {
@@ -1141,7 +1233,7 @@ namespace ForbiddenRitesSuite.Bot
                     double floorEx = SelectConservativeFloorPriceEx(tier3.FirstFloorEx, tier3.SecondFloorEx, tier3.ThirdFloorEx);
                     if (floorEx > 0)
                     {
-                        double undercutFactor = 1.0 - (Math.Clamp(settings.UniqueUndercutPercent, 0, 25) / 100.0);
+                        double undercutFactor = 1.0 - (selectedUndercutPct / 100.0);
                         double tier3Target = Math.Max(1.0, floorEx * undercutFactor);
 
                         // Outlier Jackpot protection: if local catalog/score says >= 1.5 Div and Tier 3 returned < 50% of local, hold higher
@@ -1161,13 +1253,17 @@ namespace ForbiddenRitesSuite.Bot
                     }
                 }
 
+                EnsureListedMerchantItemsLoaded();
                 double minutesUnsold = 0.0;
                 if (settings.EnableShopRepricingLadder && !string.IsNullOrWhiteSpace(fp))
                 {
                     if (ListedItemTimestampsUtc.TryGetValue(fp, out DateTime firstListedUtc))
                         minutesUnsold = (DateTime.UtcNow - firstListedUtc).TotalMinutes;
                     else
+                    {
                         ListedItemTimestampsUtc[fp] = DateTime.UtcNow;
+                        SaveListedMerchantItemsSnapshot();
+                    }
                 }
 
                 var ladder = ApplyDecayLadderAndJackpotHold(
@@ -1186,6 +1282,9 @@ namespace ForbiddenRitesSuite.Bot
                 quote.Quantity = ladder.Quantity;
                 quote.DecayStage = ladder.DecayStage;
                 quote.IsJackpotHold = ladder.IsJackpotHold;
+                quote.Category = learnerCategory;
+                quote.UndercutPercent = selectedUndercutPct;
+                quote.ListedPriceEx = GetQuoteExaltValue(quote.Currency, quote.Quantity, exaltsPerDivine, chaosToExalt);
                 quote.Reason = ladder.ShouldList
                     ? $"{reasonPrefix}{ladder.Notes} -> {quote.Quantity} {quote.Currency}"
                     : $"{reasonPrefix}{ladder.Notes} -> Below listing floor; vendor/disenchant floor.";
@@ -1210,6 +1309,12 @@ namespace ForbiddenRitesSuite.Bot
             if (TryGetFlipRelistEntry(item, out var flipEntry) && string.Equals(flipEntry.Status, "PendingRelist", StringComparison.OrdinalIgnoreCase))
                 return true;
 
+            // Never treat active map-running supplies (Waystones T1-T15, Precursor Tablets) in backpack as Ange shop stock.
+            if (WaystoneManager.IsWaystone(item) && WaystoneManager.GetWaystoneTier(item) < 16)
+                return false;
+            if (TabletManager.IsTablet(item))
+                return false;
+
             var disp = Poe2LootTriageEngine.ClassifyBackpackItem(item, settings);
             if (disp != ItemTriageDisposition.KeepValuableGearOrUnique && EstimateNonGearExaltValue(item, out _) <= 0.0)
                 return false;
@@ -1225,6 +1330,16 @@ namespace ForbiddenRitesSuite.Bot
         private static uint _angeUnavailableAreaHash;
         private static uint _angeAttemptAreaHash;
         private static int _angeOpenShopAttempts;
+        private static bool _earningsCheckedThisVisit;
+        private static readonly Dictionary<string, int> _merchantMoveAttempts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> _failedMerchantMoveKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        private static string GetStableMerchantMoveKey(Item item)
+        {
+            if (item == null) return string.Empty;
+            var pos = item.LocationTopLeft;
+            return $"{pos.X},{pos.Y}:{item.FullName ?? item.Name}";
+        }
 
         public static async Task<bool> ProcessAngeMerchantUiAsync(ForbiddenRitesSettings settings)
         {
@@ -1239,6 +1354,10 @@ namespace ForbiddenRitesSuite.Bot
             {
                 _angeAttemptAreaHash = curHash;
                 _angeOpenShopAttempts = 0;
+                _earningsCheckedThisVisit = false;
+                _tier3ChecksThisVisit = 0;
+                _merchantMoveAttempts.Clear();
+                _failedMerchantMoveKeys.Clear();
             }
 
             // Do not open our own MerchantUI when visiting another player's Hideout to buy an item!
@@ -1246,7 +1365,9 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
 
             var mainItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items;
-            var sellableInBackpack = mainItems?.Where(i => i != null && IsMerchantSellableItem(i, settings)).ToList() ?? new List<Item>();
+            var sellableInBackpack = mainItems?
+                .Where(i => i != null && !_failedMerchantMoveKeys.Contains(GetStableMerchantMoveKey(i)) && IsMerchantSellableItem(i, settings))
+                .ToList() ?? new List<Item>();
 
             // If MerchantUI is not open yet, only approach Ange if we have sellable items or if MerchantUI is already open
             if (!LokiPoe.InGameState.MerchantUI.IsOpened)
@@ -1329,54 +1450,177 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // MerchantUI is open!
-            // Step 1: Collect any currency sitting in MerchantUI.Earnings
-            try
+            var upperTabs = LokiPoe.InGameState.MerchantUI.UpperTabControl;
+
+            // Step 1: Switch to 'Earnings (Remove-only)' (index 1) before reading MerchantUI.Earnings
+            if (!_earningsCheckedThisVisit)
             {
-                var earnings = LokiPoe.InGameState.MerchantUI.Earnings;
-                if (earnings != null && earnings.Count > 0)
+                try
                 {
-                    var firstEarning = earnings.FirstOrDefault(e => e != null && e.IsValid);
-                    if (firstEarning != null)
+                    if (upperTabs != null && upperTabs.CurrentTabIndex != 1)
                     {
-                        Log.InfoFormat("[Poe2MarketAndMerchantEngine] Collecting sales earnings '{0}' (x{1}) from Ange's Earnings Tab!",
-                            firstEarning.Name, firstEarning.StackCount);
-                        LokiPoe.InGameState.MerchantUI.FastMoveAllEarnings(firstEarning.LocalId);
-                        await Coroutine.Sleep(250);
-                        return true;
+                        upperTabs.SwitchToTabMouse(1);
+                        await Coroutine.Sleep(300);
                     }
+
+                    var earnings = LokiPoe.InGameState.MerchantUI.Earnings;
+                    if (earnings != null && earnings.Count > 0)
+                    {
+                        var firstEarning = earnings.FirstOrDefault(e => e != null && e.IsValid);
+                        if (firstEarning != null)
+                        {
+                            Log.InfoFormat("[Poe2MarketAndMerchantEngine] Collecting sales earnings '{0}' (x{1}) from Ange's Earnings Tab!",
+                                firstEarning.Name, firstEarning.StackCount);
+                            LokiPoe.InGameState.MerchantUI.FastMoveAllEarnings(firstEarning.LocalId);
+                            await Coroutine.Sleep(250);
+                            return true;
+                        }
+                    }
+
+                    _earningsCheckedThisVisit = true;
+                }
+                catch (Exception ex)
+                {
+                    _earningsCheckedThisVisit = true;
+                    Log.DebugFormat("[Poe2MarketAndMerchantEngine] Earnings collection check error: {0}", ex.Message);
                 }
             }
-            catch (Exception ex)
-            {
-                Log.DebugFormat("[Poe2MarketAndMerchantEngine] Earnings collection check error: {0}", ex.Message);
-            }
 
-            // Step 2: Switch to the target Merchant Tab and move sellable items from Main Inventory
+            // Step 2: Ensure UpperTabControl is on 'Shop' (index 0), switch to target Merchant Tab, and place sellable items
             try
             {
+                if (upperTabs != null && upperTabs.CurrentTabIndex != 0)
+                {
+                    try
+                    {
+                        upperTabs.SwitchToTabMouse(0);
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        await Coroutine.Sleep(250);
+                        upperTabs = LokiPoe.InGameState.MerchantUI.UpperTabControl;
+                        if (upperTabs != null && upperTabs.CurrentTabIndex != 0)
+                            upperTabs.SwitchToTabMouse(0);
+                    }
+                    await Coroutine.Sleep(250);
+                }
+
                 var lowerTabs = LokiPoe.InGameState.MerchantUI.LowerTabControl;
                 if (lowerTabs != null && lowerTabs.CurrentTabIndex != settings.MerchantTabIndex)
                 {
-                    lowerTabs.SwitchToTabMouse(settings.MerchantTabIndex);
+                    try
+                    {
+                        lowerTabs.SwitchToTabMouse(settings.MerchantTabIndex);
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        await Coroutine.Sleep(250);
+                        lowerTabs = LokiPoe.InGameState.MerchantUI.LowerTabControl;
+                        if (lowerTabs != null && lowerTabs.CurrentTabIndex != settings.MerchantTabIndex)
+                            lowerTabs.SwitchToTabMouse(settings.MerchantTabIndex);
+                    }
                     await Coroutine.Sleep(250);
                 }
 
                 var mainCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
-                if (sellableInBackpack.Count > 0 && mainCtrl != null)
+                var merchCtrlMove = LokiPoe.InGameState.MerchantUI.MerchantInventoryControl;
+                if (sellableInBackpack.Count > 0 && mainCtrl != null && merchCtrlMove?.Inventory != null && !LokiPoe.InGameState.DisplayNoteUi.IsOpened)
                 {
                     var itemToMove = sellableInBackpack[0];
-                    Log.InfoFormat("[Poe2MarketAndMerchantEngine] Moving sellable item '{0}' into Ange's Merchant Tab...",
-                        itemToMove.FullName ?? itemToMove.Name);
-                    mainCtrl.FastMove(itemToMove.LocalId);
-                    await Coroutine.Sleep(300);
-                    return true;
+                    int moveLocalId = itemToMove.LocalId;
+                    var origPos = itemToMove.LocationTopLeft;
+                    string moveKey = GetStableMerchantMoveKey(itemToMove);
+                    string moveName = itemToMove.FullName ?? itemToMove.Name;
+                    _merchantMoveAttempts.TryGetValue(moveKey, out int attempts);
+                    _merchantMoveAttempts[moveKey] = attempts + 1;
+
+                    if (!merchCtrlMove.Inventory.CanFitItem(itemToMove.Size, out int targetCol, out int targetRow))
+                    {
+                        _failedMerchantMoveKeys.Add(moveKey);
+                        Log.WarnFormat("[Poe2MarketAndMerchantEngine] Ange Merchant Tab {0} has no space for '{1}' ({2}x{3}); skipping.",
+                            settings.MerchantTabIndex + 1, moveName, itemToMove.Size.X, itemToMove.Size.Y);
+                        return true;
+                    }
+
+                    Log.InfoFormat("[Poe2MarketAndMerchantEngine] Placing sellable item '{0}' into Ange's Merchant Tab {1} at ({2},{3}) (attempt {4}/2)...",
+                        moveName, settings.MerchantTabIndex + 1, targetCol, targetRow, attempts + 1);
+
+                    string moveStatus = "None";
+                    if (LokiPoe.InGameState.CursorItemOverlay.Item == null)
+                    {
+                        var pickRes = mainCtrl.Pickup(moveLocalId);
+                        moveStatus = pickRes.ToString();
+                        await Coroutine.Sleep(200);
+                    }
+
+                    if (LokiPoe.InGameState.CursorItemOverlay.Item != null)
+                    {
+                        var placeRes = merchCtrlMove.PlaceCursorInto(targetCol, targetRow, allowOverlap: false, actuallyPlace: true);
+                        moveStatus = placeRes.ToString();
+                        await Coroutine.Sleep(350);
+                    }
+
+                    if (LokiPoe.InGameState.CursorItemOverlay.Item != null)
+                    {
+                        mainCtrl.PlaceCursorInto(origPos.X, origPos.Y, allowOverlap: false, actuallyPlace: true);
+                        await Coroutine.Sleep(200);
+                        if (_merchantMoveAttempts[moveKey] >= 2 || !string.Equals(moveStatus, "None", StringComparison.Ordinal))
+                        {
+                            _failedMerchantMoveKeys.Add(moveKey);
+                            Log.WarnFormat("[Poe2MarketAndMerchantEngine] PlaceCursorInto({0},{1}) for '{2}' returned {3}; returned item to backpack and skipping for this visit.",
+                                targetCol, targetRow, moveName, moveStatus);
+                        }
+                    }
+                    else
+                    {
+                        bool stillInBackpack = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                            ?.Any(i => i != null && i.IsValid && i.LocalId == moveLocalId) ?? false;
+                        if (stillInBackpack && !LokiPoe.InGameState.DisplayNoteUi.IsOpened &&
+                            (_merchantMoveAttempts[moveKey] >= 2 || !string.Equals(moveStatus, "None", StringComparison.Ordinal)))
+                        {
+                            _failedMerchantMoveKeys.Add(moveKey);
+                            Log.WarnFormat("[Poe2MarketAndMerchantEngine] Move('{0}') returned {1} without placing into Ange's Merchant Tab; skipping for this visit.",
+                                moveName, moveStatus);
+                        }
+                    }
+
+                    if (!LokiPoe.InGameState.DisplayNoteUi.IsOpened)
+                        return true;
                 }
 
                 // Step 3: Price unpriced items and apply step-down decay markdowns to unsold items in MerchantUI via DisplayNoteUi
+                EnsureListedMerchantItemsLoaded();
                 var merchCtrl = LokiPoe.InGameState.MerchantUI.MerchantInventoryControl;
                 var merchItems = merchCtrl?.Inventory?.Items;
                 if (merchCtrl != null && merchItems != null)
                 {
+                    var currentKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var cur in merchItems)
+                    {
+                        if (cur == null || !cur.IsValid) continue;
+                        string k = GetTier3ItemFingerprint(cur);
+                        if (string.IsNullOrWhiteSpace(k))
+                            k = $"{cur.FullName}_{cur.Name}_{cur.RequiredLevel}";
+                        currentKeys.Add(k);
+                    }
+
+                    // Detect items that disappeared from MerchantUI (sold/collected)
+                    var removedKeys = ActiveMerchantListingMeta.Keys.Where(k => !currentKeys.Contains(k)).ToList();
+                    if (removedKeys.Count > 0)
+                    {
+                        foreach (string rk in removedKeys)
+                        {
+                            var meta = ActiveMerchantListingMeta[rk];
+                            double hoursListed = Math.Max(0.05, (DateTime.UtcNow - meta.FirstListedUtc).TotalHours);
+                            double exPerHour = meta.ListedPriceEx / hoursListed;
+                            BotLearnerService.RecordMerchantSaleOrExpiry(meta.Category, meta.UndercutPercent, exPerHour, sold: true);
+                            ActiveMerchantListingMeta.Remove(rk);
+                            ListedItemTimestampsUtc.Remove(rk);
+                            ItemRepriceStageByKey.Remove(rk);
+                        }
+                        SaveListedMerchantItemsSnapshot();
+                    }
+
                     int intervalMins = Math.Max(5, settings.RepriceIntervalMinutes);
                     foreach (var mItem in merchItems)
                     {
@@ -1387,9 +1631,11 @@ namespace ForbiddenRitesSuite.Bot
                         if (string.IsNullOrWhiteSpace(mKey))
                             mKey = $"{mItem.FullName}_{mItem.Name}_{mItem.RequiredLevel}";
 
+                        bool stateDirty = false;
                         if (!ListedItemTimestampsUtc.ContainsKey(mKey))
                         {
                             ListedItemTimestampsUtc[mKey] = DateTime.UtcNow;
+                            stateDirty = true;
                         }
 
                         double minsUnsold = (DateTime.UtcNow - ListedItemTimestampsUtc[mKey]).TotalMinutes;
@@ -1397,7 +1643,12 @@ namespace ForbiddenRitesSuite.Bot
                             : (minsUnsold >= intervalMins * 4.0 ? 3
                             : (minsUnsold >= intervalMins * 2.0 ? 2
                             : (minsUnsold >= intervalMins ? 1 : 0)));
-                        int lastStage = ItemRepriceStage.TryGetValue(mItem.LocalId, out int s) ? s : 0;
+                        int lastStage = ItemRepriceStage.TryGetValue(mItem.LocalId, out int s)
+                            ? s
+                            : (ItemRepriceStageByKey.TryGetValue(mKey, out int sk) ? sk : 0);
+
+                        if (stateDirty)
+                            SaveListedMerchantItemsSnapshot();
 
                         bool isAlreadyPriced = PricedMerchantItemLocalIds.Contains(mItem.LocalId);
                         if (isAlreadyPriced)
@@ -1407,15 +1658,20 @@ namespace ForbiddenRitesSuite.Bot
                                 continue;
                         }
 
-                        // Tier 3 async background /api/trade2 2nd/3rd-floor price check via :17890 (with 429 backoff + local fallback)
-                        if (!TryGetCachedTier3Price(mKey, out _))
+                        // Tier 3 async background /api/trade2 2nd/3rd-floor price check via :17890 (capped at 3/visit + 429 backoff + local fallback)
+                        if (!TryGetCachedTier3Price(mKey, out _) && _tier3ChecksThisVisit < MaxTier3ChecksPerVisit)
+                        {
+                            _tier3ChecksThisVisit++;
                             await TryQueryTier3Trade2PriceCheckAsync(mItem, settings);
+                        }
 
                         var quote = ComputeMerchantPrice(mItem, settings);
                         if (!quote.ShouldListInMerchant || quote.Quantity <= 0)
                         {
                             PricedMerchantItemLocalIds.Add(mItem.LocalId);
                             ItemRepriceStage[mItem.LocalId] = currentStage;
+                            ItemRepriceStageByKey[mKey] = currentStage;
+                            SaveListedMerchantItemsSnapshot();
                             continue;
                         }
 
@@ -1438,8 +1694,22 @@ namespace ForbiddenRitesSuite.Bot
                             LokiPoe.InGameState.DisplayNoteUi.Accept();
                             await Coroutine.Sleep(250);
 
+                            if (currentStage >= 4 && lastStage < 4 && ActiveMerchantListingMeta.TryGetValue(mKey, out var prevMeta))
+                            {
+                                BotLearnerService.RecordMerchantSaleOrExpiry(prevMeta.Category, prevMeta.UndercutPercent, 0.0, sold: false);
+                            }
+
                             PricedMerchantItemLocalIds.Add(mItem.LocalId);
                             ItemRepriceStage[mItem.LocalId] = currentStage;
+                            ItemRepriceStageByKey[mKey] = currentStage;
+                            ActiveMerchantListingMeta[mKey] = new ActiveMerchantListingRecord
+                            {
+                                Category = string.IsNullOrWhiteSpace(quote.Category) ? "Rare_Gear" : quote.Category,
+                                UndercutPercent = quote.UndercutPercent,
+                                ListedPriceEx = quote.ListedPriceEx,
+                                FirstListedUtc = ListedItemTimestampsUtc[mKey]
+                            };
+                            SaveListedMerchantItemsSnapshot();
                             if (TryGetFlipRelistEntry(mItem, out var flipEntry))
                             {
                                 MarkFlipRelistListed(flipEntry);
@@ -1462,6 +1732,14 @@ namespace ForbiddenRitesSuite.Bot
                             Log.InfoFormat("[Poe2MarketAndMerchantEngine] Listed/Repriced '{0}' (Stage {1}) for Instant Buyout at {2} {3}!",
                                 mItem.FullName ?? mItem.Name, currentStage, quote.Quantity, quote.Currency);
                             return true;
+                        }
+                        else
+                        {
+                            // Ange's MerchantUI does not open DisplayNoteUi; mark attempted so we never re-enter a 10x/15s loop.
+                            PricedMerchantItemLocalIds.Add(mItem.LocalId);
+                            ItemRepriceStage[mItem.LocalId] = currentStage;
+                            ItemRepriceStageByKey[mKey] = currentStage;
+                            SaveListedMerchantItemsSnapshot();
                         }
                     }
                 }
@@ -2307,8 +2585,13 @@ namespace ForbiddenRitesSuite.Bot
                         if (ord == null) continue;
                         if (ord.OrderStatus == LokiPoe.InGameState.CurrencyExchangeUi.OrderStatus.Completed)
                         {
+                            string completedPairKey = $"{ord.BuyingName}<-{ord.SellingName}";
+                            double fillMins = FaustusOrderPlacedAtUtc.TryRemove(completedPairKey, out DateTime placedUtc)
+                                ? Math.Max(0.1, (DateTime.UtcNow - placedUtc).TotalMinutes)
+                                : 5.0;
                             if (ord.BuyingQuantity > 0)
                             {
+                                BotLearnerService.RecordFaustusPairOutcome(completedPairKey, filled: true, fillMins);
                                 Log.InfoFormat("[Poe2MarketAndMerchantEngine] Retrieving {0}x '{1}' from completed CurrencyExchangeUi order.",
                                     ord.BuyingQuantity, ord.BuyingName);
                                 ord.RetrieveBuyingCurrency(true);
@@ -2317,6 +2600,7 @@ namespace ForbiddenRitesSuite.Bot
                             }
                             if (ord.SellingQuantity > 0)
                             {
+                                BotLearnerService.RecordFaustusPairOutcome(completedPairKey, filled: true, fillMins);
                                 ord.RetrieveSellingCurrency(true);
                                 await Coroutine.Sleep(250);
                                 return true;
@@ -2338,6 +2622,7 @@ namespace ForbiddenRitesSuite.Bot
                 // Step 3: Place next queued Maker-side CurrencyArbitrageOrder
                 if (nextOrder != null)
                 {
+                    string orderPairKey = $"{nextOrder.WantCurrency}<-{nextOrder.HaveCurrency}";
                     MarketBridgeService.UpdateArbitrageOrderStatus(nextOrder.OrderId, "Executing", "Selecting pair and quantities in CurrencyExchangeUi...");
 
                     var wantErr = LokiPoe.InGameState.CurrencyExchangeUi.SelectCurrencyIWant(nextOrder.WantCurrency);
@@ -2346,6 +2631,7 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         string errMsg = $"SelectCurrencyIWant('{nextOrder.WantCurrency}') failed: {wantErr}";
                         Log.WarnFormat("[Poe2MarketAndMerchantEngine] {0}", errMsg);
+                        BotLearnerService.RecordFaustusPairOutcome(orderPairKey, filled: false, fillMinutes: 0.0);
                         MarketBridgeService.UpdateArbitrageOrderStatus(nextOrder.OrderId, "Failed", errMsg);
                         return true;
                     }
@@ -2356,6 +2642,7 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         string errMsg = $"SelectCurrencyIHave('{nextOrder.HaveCurrency}') failed: {haveErr}";
                         Log.WarnFormat("[Poe2MarketAndMerchantEngine] {0}", errMsg);
+                        BotLearnerService.RecordFaustusPairOutcome(orderPairKey, filled: false, fillMinutes: 0.0);
                         MarketBridgeService.UpdateArbitrageOrderStatus(nextOrder.OrderId, "Failed", errMsg);
                         return true;
                     }
@@ -2372,6 +2659,7 @@ namespace ForbiddenRitesSuite.Bot
                         {
                             string errMsg = $"Live MarketRatio moved >15% against queued order ({queuedWantPerHave:F4} < 0.85 * {liveBook.BestBlockingWantPerHave:F4}; {liveBook.Summary})";
                             Log.WarnFormat("[Poe2MarketAndMerchantEngine] Aborting arbitrage {0}: {1}", nextOrder.OrderId, errMsg);
+                            BotLearnerService.RecordFaustusPairOutcome(orderPairKey, filled: false, fillMinutes: 0.0);
                             MarketBridgeService.UpdateArbitrageOrderStatus(nextOrder.OrderId, "Rejected", errMsg);
                             return true;
                         }
@@ -2383,6 +2671,7 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         string errMsg = $"SetQuantityIWant({nextOrder.WantQuantity}) failed: {qWantErr}";
                         Log.WarnFormat("[Poe2MarketAndMerchantEngine] {0}", errMsg);
+                        BotLearnerService.RecordFaustusPairOutcome(orderPairKey, filled: false, fillMinutes: 0.0);
                         MarketBridgeService.UpdateArbitrageOrderStatus(nextOrder.OrderId, "Failed", errMsg);
                         return true;
                     }
@@ -2393,6 +2682,7 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         string errMsg = $"SetQuantityIHave({nextOrder.HaveQuantity}) failed: {qHaveErr}";
                         Log.WarnFormat("[Poe2MarketAndMerchantEngine] {0}", errMsg);
+                        BotLearnerService.RecordFaustusPairOutcome(orderPairKey, filled: false, fillMinutes: 0.0);
                         MarketBridgeService.UpdateArbitrageOrderStatus(nextOrder.OrderId, "Failed", errMsg);
                         return true;
                     }
@@ -2405,9 +2695,12 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         string errMsg = $"LockAndPlaceOrder() returned false for {pairDesc}";
                         Log.WarnFormat("[Poe2MarketAndMerchantEngine] {0}", errMsg);
+                        BotLearnerService.RecordFaustusPairOutcome(orderPairKey, filled: false, fillMinutes: 0.0);
                         MarketBridgeService.UpdateArbitrageOrderStatus(nextOrder.OrderId, "Failed", errMsg);
                         return true;
                     }
+
+                    FaustusOrderPlacedAtUtc[orderPairKey] = DateTime.UtcNow;
 
                     MarketBridgeService.UpdateArbitrageOrderStatus(nextOrder.OrderId, "Completed", $"Placed Maker order ({pairDesc}, result={placeRes})");
                     MarketBridgeService.RecordProfitLedgerEntry(new ProfitLedgerEntry
@@ -2523,9 +2816,11 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
-            var pairsToScan = (requestedPairs != null && requestedPairs.Count > 0)
-                ? requestedPairs.Select(p => (Want: p.WantCurrency, Have: p.HaveCurrency)).ToList()
-                : DefaultLiveMarketScanPairs.ToList();
+            var pairsToScan = ((requestedPairs != null && requestedPairs.Count > 0)
+                ? requestedPairs.Select(p => (Want: p.WantCurrency, Have: p.HaveCurrency))
+                : DefaultLiveMarketScanPairs)
+                .OrderByDescending(p => BotLearnerService.ScoreFaustusPairThompson($"{p.Want}<-{p.Have}"))
+                .ToList();
 
             var quotes = new List<LiveMarketRatioQuote>();
             try
@@ -2599,6 +2894,68 @@ namespace ForbiddenRitesSuite.Bot
 
             await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.CurrencyExchangeUi.IsOpened, 250, 1, "MarketEngine.LiveScan");
             return true;
+        }
+
+        private static void EnsureListedMerchantItemsLoaded()
+        {
+            if (_listedMerchantItemsLoaded)
+                return;
+
+            _listedMerchantItemsLoaded = true;
+            try
+            {
+                BotLearnerService.LoadListedMerchantItems(out var timestamps, out var stages);
+                if (timestamps != null)
+                {
+                    foreach (var kvp in timestamps)
+                    {
+                        if (!ListedItemTimestampsUtc.ContainsKey(kvp.Key))
+                            ListedItemTimestampsUtc[kvp.Key] = kvp.Value;
+                    }
+                }
+                if (stages != null)
+                {
+                    foreach (var kvp in stages)
+                    {
+                        if (!ItemRepriceStageByKey.ContainsKey(kvp.Key))
+                            ItemRepriceStageByKey[kvp.Key] = kvp.Value;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void SaveListedMerchantItemsSnapshot()
+        {
+            try
+            {
+                BotLearnerService.SaveListedMerchantItems(ListedItemTimestampsUtc, ItemRepriceStageByKey);
+            }
+            catch { }
+        }
+
+        private static (string ScoreBucket, double BaseHeuristicEx) GetRareScoreBucketAndBaseEx(double score)
+        {
+            if (score >= 220.0)
+                return ("220+", 50.0);
+            if (score >= 175.0)
+                return ("175-219", 15.0);
+            return ("<175", 5.0);
+        }
+
+        private static double GetQuoteExaltValue(
+            LokiPoe.InGameState.PriceCurrencyEnum currency,
+            int quantity,
+            double exaltsPerDivine,
+            double chaosToExalt)
+        {
+            if (quantity <= 0)
+                return 0.0;
+            if (currency == LokiPoe.InGameState.PriceCurrencyEnum.DivineOrb)
+                return quantity * (exaltsPerDivine > 0 ? exaltsPerDivine : 380.0);
+            if (currency == LokiPoe.InGameState.PriceCurrencyEnum.ChaosOrb)
+                return quantity * (chaosToExalt > 0 ? chaosToExalt : 33.5);
+            return quantity;
         }
     }
 }

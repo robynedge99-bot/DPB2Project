@@ -10,6 +10,7 @@ public sealed class SupervisorConfig
     public string Dpb2Dir { get; set; } = Path.Combine(AppContext.BaseDirectory, "DPB2_Live");
     public string Dpb2ExeName { get; set; } = "DreamPoeBot.exe";
     public string Dpb2CliArguments { get; set; } = "--autostart --bot:ForbiddenRitesBot --routine:ForbiddenRitesRoutine --mover:ForbiddenRitesMover";
+    public string MarketAppExePath { get; set; } = string.Empty;
     public string McpEvalBaseUrl { get; set; } = "http://localhost:5100";
     public int SupervisorPort { get; set; } = 5150;
     public string ReportsDir { get; set; } = Path.Combine(AppContext.BaseDirectory, "reports", "supervisor");

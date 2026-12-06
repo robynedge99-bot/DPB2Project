@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Threading;
 using Dpb2Supervisor.App.Services;
@@ -77,6 +79,20 @@ app.MapPost("/api/session/reset", async (SupervisorHostedService sup, Cancellati
     await sup.ResetSessionAsync(ct);
     return Results.Ok(new { message = "Session tracker reset." });
 });
+var learnerHttp = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1500) };
+app.MapGet("/api/learner", async (CancellationToken ct) =>
+{
+    try
+    {
+        var json = await learnerHttp.GetStringAsync("http://127.0.0.1:17889/api/learner-stats", ct);
+        return Results.Content(json, "application/json");
+    }
+    catch
+    {
+        return Results.Ok(new { available = false });
+    }
+});
+
 app.MapGet("/api/schedule", (SupervisorHostedService sup) => Results.Ok(sup.GetScheduleStatus()));
 app.MapPost("/api/schedule/override", async (ScheduleOverrideRequest req, SupervisorHostedService sup, CancellationToken ct) =>
 {
@@ -87,6 +103,181 @@ app.MapPost("/api/schedule/reroll", async (SupervisorHostedService sup, Cancella
 {
     var status = await sup.RerollScheduleTodayAsync(ct);
     return Results.Ok(status);
+});
+
+var configLock = new object();
+var configJsonOptions = new JsonSerializerOptions
+{
+    WriteIndented = true,
+    Converters = { new JsonStringEnumConverter() }
+};
+
+static object SanitizeConfig(SupervisorConfig cfg) => new
+{
+    cfg.Poe2ProcessName,
+    cfg.Dpb2ExeName,
+    cfg.Dpb2CliArguments,
+    cfg.MarketAppExePath,
+    cfg.McpEvalBaseUrl,
+    cfg.SupervisorPort,
+    cfg.PollIntervalSeconds,
+    cfg.StuckThresholdSeconds,
+    cfg.TownIdleStallSeconds,
+    cfg.CombatStallSeconds,
+    cfg.MapDeviceStallSeconds,
+    cfg.CursorStuckThresholdSeconds,
+    cfg.LoopBreakerWindowMinutes,
+    cfg.MaxCrashesInWindow,
+    cfg.MaxDeathsInWindow,
+    BackoffSeconds = cfg.BackoffSeconds.ToArray(),
+    PlaySchedule = new
+    {
+        cfg.PlaySchedule.Enabled,
+        cfg.PlaySchedule.Mode,
+        cfg.PlaySchedule.TimeZoneId,
+        cfg.PlaySchedule.MinJitterMinutes,
+        cfg.PlaySchedule.MaxJitterMinutes
+    }
+};
+
+app.MapGet("/api/config", (SupervisorConfig cfg) =>
+{
+    lock (configLock)
+    {
+        return Results.Ok(SanitizeConfig(cfg));
+    }
+});
+
+app.MapPost("/api/config", (SupervisorConfigUpdateRequest req, SupervisorConfig cfg) =>
+{
+    object sanitized;
+    lock (configLock)
+    {
+        if (!string.IsNullOrWhiteSpace(req.Dpb2CliArguments))
+            cfg.Dpb2CliArguments = req.Dpb2CliArguments.Trim();
+        if (req.MarketAppExePath is not null)
+            cfg.MarketAppExePath = req.MarketAppExePath.Trim();
+        if (!string.IsNullOrWhiteSpace(req.McpEvalBaseUrl) && Uri.TryCreate(req.McpEvalBaseUrl.Trim(), UriKind.Absolute, out _))
+            cfg.McpEvalBaseUrl = req.McpEvalBaseUrl.Trim().TrimEnd('/');
+        if (req.PollIntervalSeconds is int poll)
+            cfg.PollIntervalSeconds = Math.Clamp(poll, 1, 60);
+        if (req.StuckThresholdSeconds is int stuck)
+            cfg.StuckThresholdSeconds = Math.Clamp(stuck, 5, 600);
+        if (req.TownIdleStallSeconds is int town)
+            cfg.TownIdleStallSeconds = Math.Clamp(town, 5, 600);
+        if (req.CombatStallSeconds is int combat)
+            cfg.CombatStallSeconds = Math.Clamp(combat, 5, 600);
+        if (req.MapDeviceStallSeconds is int mapDev)
+            cfg.MapDeviceStallSeconds = Math.Clamp(mapDev, 5, 600);
+        if (req.CursorStuckThresholdSeconds is int cursor)
+            cfg.CursorStuckThresholdSeconds = Math.Clamp(cursor, 2, 120);
+        if (req.LoopBreakerWindowMinutes is int window)
+            cfg.LoopBreakerWindowMinutes = Math.Clamp(window, 1, 180);
+        if (req.MaxCrashesInWindow is int crashes)
+            cfg.MaxCrashesInWindow = Math.Clamp(crashes, 1, 50);
+        if (req.MaxDeathsInWindow is int deaths)
+            cfg.MaxDeathsInWindow = Math.Clamp(deaths, 1, 100);
+        if (req.BackoffSeconds is { Length: > 0 } backoff)
+            cfg.BackoffSeconds = backoff.Select(v => Math.Clamp(v, 1, 3600)).ToArray();
+
+        if (req.PlaySchedule is not null)
+        {
+            if (req.PlaySchedule.Enabled is bool enabled)
+                cfg.PlaySchedule.Enabled = enabled;
+            if (req.PlaySchedule.Mode is ScheduleOverrideMode mode)
+                cfg.PlaySchedule.Mode = mode;
+            if (!string.IsNullOrWhiteSpace(req.PlaySchedule.TimeZoneId))
+                cfg.PlaySchedule.TimeZoneId = req.PlaySchedule.TimeZoneId.Trim();
+            if (req.PlaySchedule.MinJitterMinutes is int minJ)
+                cfg.PlaySchedule.MinJitterMinutes = Math.Clamp(minJ, 0, 120);
+            if (req.PlaySchedule.MaxJitterMinutes is int maxJ)
+                cfg.PlaySchedule.MaxJitterMinutes = Math.Clamp(maxJ, cfg.PlaySchedule.MinJitterMinutes, 180);
+            else if (cfg.PlaySchedule.MaxJitterMinutes < cfg.PlaySchedule.MinJitterMinutes)
+                cfg.PlaySchedule.MaxJitterMinutes = cfg.PlaySchedule.MinJitterMinutes;
+        }
+
+        sanitized = SanitizeConfig(cfg);
+    }
+
+    bool persisted = false;
+    string appSettingsPath = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
+    try
+    {
+        JsonObject rootObj;
+        if (File.Exists(appSettingsPath))
+        {
+            rootObj = JsonNode.Parse(File.ReadAllText(appSettingsPath)) as JsonObject ?? new JsonObject();
+        }
+        else
+        {
+            rootObj = new JsonObject();
+        }
+
+        rootObj["Supervisor"] = JsonSerializer.SerializeToNode(cfg, configJsonOptions);
+        File.WriteAllText(appSettingsPath, rootObj.ToJsonString(configJsonOptions));
+        persisted = true;
+    }
+    catch
+    {
+        persisted = false;
+    }
+
+    return Results.Ok(new { persisted, config = sanitized });
+});
+
+var marketHttp = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1200) };
+app.MapGet("/api/market-summary", async (CancellationToken ct) =>
+{
+    static async Task<JsonNode?> FetchJsonAsync(HttpClient client, string url, CancellationToken token)
+    {
+        try
+        {
+            using var res = await client.GetAsync(url, token).ConfigureAwait(false);
+            if (!res.IsSuccessStatusCode)
+                return null;
+            string body = await res.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+            return JsonNode.Parse(body);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(1200));
+
+    var ratiosTask = FetchJsonAsync(marketHttp, "http://127.0.0.1:17889/api/live-market-ratios", timeoutCts.Token);
+    var ordersTask = FetchJsonAsync(marketHttp, "http://127.0.0.1:17889/api/arbitrage-orders", timeoutCts.Token);
+    var ledgerTask = FetchJsonAsync(marketHttp, "http://127.0.0.1:17889/api/profit-ledger", timeoutCts.Token);
+    await Task.WhenAll(ratiosTask, ordersTask, ledgerTask).ConfigureAwait(false);
+
+    var ratiosNode = await ratiosTask;
+    var ordersNode = await ordersTask;
+    var ledgerNode = await ledgerTask;
+    bool appRunning = Process.GetProcessesByName("ForbiddenRitesMarketApp").Length > 0;
+
+    if (ratiosNode is null && ordersNode is null && ledgerNode is null)
+    {
+        return Results.Ok(new { available = false, appRunning });
+    }
+
+    var quotesNode = ratiosNode?["quotes"] ?? (ratiosNode is JsonArray ? ratiosNode : new JsonArray());
+    var ordersArr = ordersNode is JsonArray ? ordersNode : new JsonArray();
+    double realizedProfitEx = ledgerNode?["totalRealizedProfitEx"]?.GetValue<double>() ?? 0.0;
+    double expectedProfitEx = ledgerNode?["totalExpectedProfitEx"]?.GetValue<double>() ?? 0.0;
+    int tradeCount = ledgerNode?["entryCount"]?.GetValue<int>() ?? 0;
+
+    return Results.Ok(new
+    {
+        available = true,
+        appRunning,
+        realizedProfitEx,
+        expectedProfitEx,
+        tradeCount,
+        ratios = quotesNode,
+        orders = ordersArr
+    });
 });
 
 static void EnsureProcessRunning(string processName, string exePath)
@@ -113,10 +304,33 @@ EnsureProcessRunning("pob-redux", Path.Combine(
 // EnsureProcessRunning("ForbiddenRitesMarketApp", Path.GetFullPath(Path.Combine(
 //     config.Dpb2Dir, "..", "ForbiddenRitesMarketApp", "bin", "Release", "net10.0-windows", "ForbiddenRitesMarketApp.exe")));
 
-var tray = new TrayIconHost(app.Services.GetRequiredService<SupervisorHostedService>(), config.SupervisorPort);
+var tray = new TrayIconHost(app.Services.GetRequiredService<SupervisorHostedService>(), app.Lifetime, config.SupervisorPort);
 tray.Start();
 
 app.Run();
 tray.Dispose();
 
 public sealed record ScheduleOverrideRequest(ScheduleOverrideMode Mode);
+
+public sealed record PlayScheduleUpdateRequest(
+    bool? Enabled,
+    ScheduleOverrideMode? Mode,
+    string? TimeZoneId,
+    int? MinJitterMinutes,
+    int? MaxJitterMinutes);
+
+public sealed record SupervisorConfigUpdateRequest(
+    string? Dpb2CliArguments,
+    string? MarketAppExePath,
+    string? McpEvalBaseUrl,
+    int? PollIntervalSeconds,
+    int? StuckThresholdSeconds,
+    int? TownIdleStallSeconds,
+    int? CombatStallSeconds,
+    int? MapDeviceStallSeconds,
+    int? CursorStuckThresholdSeconds,
+    int? LoopBreakerWindowMinutes,
+    int? MaxCrashesInWindow,
+    int? MaxDeathsInWindow,
+    int[]? BackoffSeconds,
+    PlayScheduleUpdateRequest? PlaySchedule);

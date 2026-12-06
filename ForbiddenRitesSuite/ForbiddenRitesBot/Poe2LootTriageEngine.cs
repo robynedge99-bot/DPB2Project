@@ -1876,13 +1876,13 @@ namespace ForbiddenRitesSuite.Bot
             if (item.ItemLevel >= 80 && Poe2AutoCraftingEngine.IsHighIlvlChaseCraftingBase(item))
                 return false;
 
-            // Low-iLvl Magic Relics & Magic Jewels from campaign
+            // Low-iLvl Magic Relics & Magic Jewels
             if (cls.Contains("Relic", StringComparison.OrdinalIgnoreCase))
-                return item.Rarity <= Rarity.Magic && item.ItemLevel < 60;
+                return item.Rarity <= Rarity.Magic && item.ItemLevel < 65;
 
             if (cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase))
             {
-                if (item.Rarity <= Rarity.Magic && item.ItemLevel < 60)
+                if (item.Rarity <= Rarity.Magic && item.ItemLevel < 75)
                     return true;
                 return false;
             }
@@ -1904,10 +1904,12 @@ namespace ForbiddenRitesSuite.Bot
 
             double score = ComputeWitchWeightedScore(item);
             bool isEndgameDumpPolicy = (LokiPoe.Me?.Level ?? 1) >= 65;
-            if (!IsWitchEquipCandidate(item) && score < (isEndgameDumpPolicy ? 340 : 155))
+            bool isBulkySixCell = Math.Max(1, item.Size.X) * Math.Max(1, item.Size.Y) >= 6;
+            if (!IsWitchEquipCandidate(item) && score < (isEndgameDumpPolicy ? 650 : 155))
                 return true;
 
-            return score < (isEndgameDumpPolicy ? 300 : 110);
+            double minKeep = isEndgameDumpPolicy ? (isBulkySixCell ? 550 : 350) : 110;
+            return score < minKeep;
         }
 
         /// <summary>

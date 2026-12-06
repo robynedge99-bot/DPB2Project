@@ -49,6 +49,17 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly HashSet<int> _blacklistedIds = new HashSet<int>();
         private static readonly List<Vector2i> _persistedCompletedPoiPositions = new List<Vector2i>();
         private static readonly Dictionary<int, int> _strongboxUpgradeAttempts = new Dictionary<int, int>();
+        private static readonly HashSet<int> _activatedFracturingMirrorIds = new HashSet<int>();
+        private static readonly List<(string Name, Vector2i Pos)> _fieldDroppedItems = new List<(string Name, Vector2i Pos)>();
+
+        public static void MarkFieldDroppedItem(string itemName, Vector2i pos)
+        {
+            if (string.IsNullOrWhiteSpace(itemName) || pos == Vector2i.Zero)
+                return;
+            _fieldDroppedItems.Add((itemName, pos));
+        }
+        private static readonly HashSet<int> _vaalAttemptedMonolithIds = new HashSet<int>();
+        private static readonly Dictionary<int, Stopwatch> _activeStrongboxSw = new Dictionary<int, Stopwatch>();
         private static readonly Dictionary<int, Stopwatch> _npcThrottle = new Dictionary<int, Stopwatch>();
         private static uint _lastAreaHash;
         private static readonly Dictionary<int, (Vector2i Pos, string Label)> _pendingBacktrackPois = new Dictionary<int, (Vector2i Pos, string Label)>();
@@ -64,10 +75,16 @@ namespace ForbiddenRitesSuite.Bot
         private static uint _lastCrackedEssenceHash;
         private static readonly Stopwatch _activeEssenceSw = new Stopwatch();
         private static long _lastEssenceHostileSeenMs;
+        private static Vector2i _lastActivatedStrongboxPos = Vector2i.Zero;
+        private static uint _lastActivatedStrongboxHash;
+        private static readonly Stopwatch _activeStrongboxEncounterSw = new Stopwatch();
+        private static long _lastStrongboxHostileSeenMs;
+        private static long _strongboxUnlockedAtMs;
         private static Vector2i _lastActivatedBreachPos = Vector2i.Zero;
         private static uint _lastActivatedBreachHash;
         private static readonly Stopwatch _activeBreachSw = new Stopwatch();
         private static readonly Stopwatch _breachStabilizedSw = new Stopwatch();
+        private static readonly Stopwatch _breachSkillActivateSw = new Stopwatch();
         private static bool _breachUniqueSeenAfterStabilize;
         private static Vector2i _lastActivatedAbyssPos = Vector2i.Zero;
         private static uint _lastActivatedAbyssHash;
@@ -126,6 +143,10 @@ namespace ForbiddenRitesSuite.Bot
                 _blacklistedIds.Clear();
                 _persistedCompletedPoiPositions.Clear();
                 _strongboxUpgradeAttempts.Clear();
+                _activatedFracturingMirrorIds.Clear();
+                _fieldDroppedItems.Clear();
+                _vaalAttemptedMonolithIds.Clear();
+                _activeStrongboxSw.Clear();
                 _npcThrottle.Clear();
                 _seenRitualAltarIdsThisArea.Clear();
                 _sawActiveRitualThisArea = false;
@@ -256,7 +277,11 @@ namespace ForbiddenRitesSuite.Bot
             if (pos != Vector2i.Zero && _persistedCompletedPoiPositions.All(p => p.Distance(pos) > 12f))
                 _persistedCompletedPoiPositions.Add(pos);
             if (_lastAreaHash != 0)
+            {
                 MapSessionStateStore.RecordCompletedPoi(_lastAreaHash, id, pos);
+                if (id != 0)
+                    AtlasProgressionService.RecordPoiFailed(_lastAreaHash, id);
+            }
         }
 
         private static bool IsRitualAltarEntity(NetworkObject o)
@@ -315,6 +340,50 @@ namespace ForbiddenRitesSuite.Bot
         }
 
         public static Vector2i GetActiveEssenceCenter() => _lastCrackedEssencePos;
+
+        public static Vector2i GetActiveStrongboxCenter() => _lastActivatedStrongboxPos;
+
+        public static bool HasActiveStrongboxEncounter(uint areaHash, Vector2i myPos)
+        {
+            if (!_activeStrongboxEncounterSw.IsRunning || _lastActivatedStrongboxHash != areaHash || _lastActivatedStrongboxPos == Vector2i.Zero)
+                return false;
+            long elapsed = _activeStrongboxEncounterSw.ElapsedMilliseconds;
+            if (elapsed >= 35000 || myPos.Distance(_lastActivatedStrongboxPos) > 90f)
+            {
+                _activeStrongboxEncounterSw.Stop();
+                return false;
+            }
+            // Initial wave-spawn grace period right after clicking Strongbox
+            if (elapsed < 4500)
+                return true;
+
+            bool boxStillLocked = LokiPoe.ObjectManager.GetObjectsByType<Chest>()
+                .Any(ch => ch != null && ch.IsValid && ch.IsStrongBox && !ch.IsOpened && ch.IsLocked &&
+                           ch.Position.Distance(_lastActivatedStrongboxPos) <= 20f);
+
+            bool hostilesNearBox = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                .Any(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable && !m.IsHidden && !m.CannotDie && !m.IsImprisoned &&
+                          m.Position.Distance(_lastActivatedStrongboxPos) <= 75f &&
+                          !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) && !ForbiddenRitesRoutine.IsDamageImmune(m));
+            if (hostilesNearBox)
+            {
+                _lastStrongboxHostileSeenMs = elapsed;
+                return true;
+            }
+            if (boxStillLocked)
+                return true;
+
+            if (_strongboxUnlockedAtMs == 0)
+                _strongboxUnlockedAtMs = elapsed;
+
+            // Hold 2.5s after Strongbox unlocks and last wave mob dies so loot pops and labels materialize
+            long lastEventMs = Math.Max(_strongboxUnlockedAtMs, _lastStrongboxHostileSeenMs);
+            if (elapsed - lastEventMs < 2500)
+                return true;
+
+            _activeStrongboxEncounterSw.Stop();
+            return false;
+        }
 
         public static bool HasActiveEssenceEncounter(uint areaHash, Vector2i myPos)
         {
@@ -428,7 +497,7 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         long stabMs = _breachStabilizedSw.ElapsedMilliseconds;
                         bool stillReturningToOrigin = myPos.Distance(_lastActivatedBreachPos) > 45f && stabMs < 12000;
-                        bool waitingForSpawnSettle = !_breachUniqueSeenAfterStabilize && stabMs < 4500;
+                        bool waitingForSpawnSettle = !_breachUniqueSeenAfterStabilize && stabMs < 6000;
                         if (stillReturningToOrigin || waitingForSpawnSettle)
                         {
                             breachCenter = _lastActivatedBreachPos;
@@ -697,7 +766,8 @@ namespace ForbiddenRitesSuite.Bot
             bool permanentZoneBlacklist,
             int maxMoveFails = 3,
             long stallTimeoutMs = 4000,
-            int sleepMs = 40)
+            int sleepMs = 40,
+            bool forceDirectWhenClose = false)
         {
             if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
                 return ApproachStatus.UnreachableOrStalled;
@@ -723,7 +793,9 @@ namespace ForbiddenRitesSuite.Bot
                 _approachProgressSw.Restart();
             }
 
-            bool moved = PlayerMoverManager.Current?.MoveTowards(moveDest) ?? false;
+            bool moved = (forceDirectWhenClose && currentDistance <= 260f)
+                ? (PlayerMoverManager.Current?.MoveTowards(moveDest, "force_direct") ?? false)
+                : (PlayerMoverManager.Current?.MoveTowards(moveDest) ?? false);
 
             if (LokiPoe.StateManager.IsEscapeStateActive)
             {
@@ -935,12 +1007,13 @@ namespace ForbiddenRitesSuite.Bot
                 kind = "AbyssalDepths";
                 return true;
             }
-            if (o is not Monster && o is not Effect &&
+            if (o is not Monster && o is not Effect && o is not Npc && o is not Player && o is not WorldItem && o is not Chest &&
+                !VaalTempleTask.IsInIncursionArea(LokiPoe.CurrentWorldArea) &&
                 (meta.Contains("Incursion", StringComparison.OrdinalIgnoreCase) ||
                  meta.Contains("VaalBeacon", StringComparison.OrdinalIgnoreCase) ||
                  meta.Contains("TempleConsole", StringComparison.OrdinalIgnoreCase)))
             {
-                if (o is AreaTransition && VaalTempleTask.HasVisitedVaalHubForMap(LokiPoe.LocalData.AreaHash))
+                if ((o is AreaTransition || o is Portal) && VaalTempleTask.HasVisitedVaalHubForMap(LokiPoe.LocalData.AreaHash))
                     return false;
                 kind = "VaalTemple";
                 return true;
@@ -1052,11 +1125,13 @@ namespace ForbiddenRitesSuite.Bot
             {
                 return !at.IsTargetable || ZoneExplorerTask.HasCompletedSubAreaForMap(LokiPoe.LocalData.AreaHash);
             }
-            if (o is AreaTransition vaalAt &&
-                (((vaalAt.Metadata ?? string.Empty).Contains("Incursion", StringComparison.OrdinalIgnoreCase)) ||
-                 ((vaalAt.Name ?? string.Empty).Contains("Vaal Ruins", StringComparison.OrdinalIgnoreCase))))
+            if ((o is AreaTransition || o is Portal) &&
+                (((o.Metadata ?? string.Empty).Contains("Incursion", StringComparison.OrdinalIgnoreCase)) ||
+                 ((o.Name ?? string.Empty).Contains("Vaal Ruins", StringComparison.OrdinalIgnoreCase))))
             {
-                return !vaalAt.IsTargetable || VaalTempleTask.HasVisitedVaalHubForMap(LokiPoe.LocalData.AreaHash);
+                return !o.IsTargetable ||
+                       VaalTempleTask.IsInIncursionArea(LokiPoe.CurrentWorldArea) ||
+                       VaalTempleTask.HasVisitedVaalHubForMap(LokiPoe.LocalData.AreaHash);
             }
             string meta = o.Metadata ?? string.Empty;
             if (meta.Contains("ExpeditionDetonator", StringComparison.OrdinalIgnoreCase) ||
@@ -1219,6 +1294,7 @@ namespace ForbiddenRitesSuite.Bot
                         if (existing.Position != Vector2i.Zero && _persistedCompletedPoiPositions.All(p => p.Distance(existing.Position) > 12f))
                             _persistedCompletedPoiPositions.Add(existing.Position);
                         MapSessionStateStore.RecordCompletedPoi(hash, existing.Id, existing.Position);
+                        AtlasProgressionService.RecordPoiCompleted(hash, existing.Id);
                         Log.InfoFormat("[MechanicTracker] Completed {0} '{1}' (Id={2}) @ {3}!",
                             existing.Kind, existing.Name, existing.Id, existing.Position);
                         if ((string.Equals(existing.Kind, "Brequel", StringComparison.OrdinalIgnoreCase) ||
@@ -1260,6 +1336,7 @@ namespace ForbiddenRitesSuite.Bot
                         Position = o.Position
                     };
                     areaPois[o.Id] = poi;
+                    AtlasProgressionService.RecordPoiDiscovered(hash, poi.Id, poi.Kind);
                     Log.InfoFormat("[MechanicTracker] Discovered {0} '{1}' (Id={2}) @ {3} (dist={4:F0}f).",
                         poi.Kind, poi.Name, poi.Id, poi.Position, o.Distance);
                 }
@@ -1453,6 +1530,22 @@ namespace ForbiddenRitesSuite.Bot
                         {
                             await Coroutine.Sleep(120);
                             opened = LokiPoe.InGameState.RitualFavorsUi.IsOpened;
+                        }
+
+                        if (!opened && LokiPoe.Input.Binding.generic_league_key != System.Windows.Forms.Keys.None)
+                        {
+                            Log.InfoFormat("[LootAndInteractTask] ShowRitualRewardUi.OpenRitualRewardPannel() returned {0}; pressing league hotkey '{1}' to open RitualFavorsUi...",
+                                openRes, LokiPoe.Input.Binding.generic_league_key);
+                            LokiPoe.Input.SimulateKeyEvent(LokiPoe.Input.Binding.generic_league_key, true, false, false);
+                            for (int w = 0; w < 7; w++)
+                            {
+                                await Coroutine.Sleep(110);
+                                if (LokiPoe.InGameState.RitualFavorsUi.IsOpened)
+                                {
+                                    opened = true;
+                                    break;
+                                }
+                            }
                         }
 
                         if (opened)
@@ -1795,25 +1888,41 @@ namespace ForbiddenRitesSuite.Bot
                             int tries = _attemptCounts.TryGetValue(qId, out int c) ? c + 1 : 1;
                             _attemptCounts[qId] = tries;
 
+                            bool isBossPlatformLever = qMeta.Contains("BossPlatformLever", StringComparison.OrdinalIgnoreCase);
+                            bool isTerrainLever = isBossPlatformLever ||
+                                qMeta.Contains("Platform", StringComparison.OrdinalIgnoreCase) ||
+                                qMeta.Contains("Bridge", StringComparison.OrdinalIgnoreCase) ||
+                                qMeta.Contains("Door", StringComparison.OrdinalIgnoreCase) ||
+                                qMeta.Contains("Lever", StringComparison.OrdinalIgnoreCase);
+
                             Log.InfoFormat("[LootAndInteractTask] Interacting with priority quest mechanism '{0}' ({1}) at dist={2:F1} (attempt {3}/2).",
                                 qName, qMeta, qDist, tries);
                             await Coroutines.InteractWith(priorityQuestObj, false);
                             await Coroutine.Sleep(350);
 
                             bool activatedAfter = false;
-                            if (LokiPoe.IsInGame && LokiPoe.Me != null)
+                            int pollTries = isTerrainLever ? 10 : 1;
+                            for (int p = 0; p < pollTries; p++)
                             {
+                                if (!LokiPoe.IsInGame || LokiPoe.Me == null)
+                                    break;
                                 try
                                 {
-                                    activatedAfter = !priorityQuestObj.IsValid ||
-                                                     !priorityQuestObj.IsTargetable ||
-                                                     IsStateMachineActivated(priorityQuestObj) ||
-                                                     (priorityQuestObj is Chest chAfter && chAfter.IsOpened);
+                                    activatedAfter = isBossPlatformLever
+                                        ? IsStateMachineActivated(priorityQuestObj)
+                                        : (!priorityQuestObj.IsValid ||
+                                           !priorityQuestObj.IsTargetable ||
+                                           IsStateMachineActivated(priorityQuestObj) ||
+                                           (priorityQuestObj is Chest chAfter && chAfter.IsOpened));
                                 }
                                 catch (InvalidDataException)
                                 {
-                                    activatedAfter = true;
+                                    activatedAfter = !isBossPlatformLever;
                                 }
+                                if (activatedAfter)
+                                    break;
+                                if (p + 1 < pollTries)
+                                    await Coroutine.Sleep(250);
                             }
 
                             if (activatedAfter)
@@ -1821,6 +1930,12 @@ namespace ForbiddenRitesSuite.Bot
                                 _blacklistedIds.Add(qId);
                                 _permanentlyActivatedCheckpoints.Add(qId);
                                 _attemptCounts.Remove(qId);
+                                if (isTerrainLever)
+                                {
+                                    await Coroutine.Sleep(isBossPlatformLever ? 4500 : 2500);
+                                    ExilePather.Reload(true);
+                                    Log.InfoFormat("[LootAndInteractTask] Reloaded ExilePather after activating terrain mechanism '{0}' ({1}).", qName, qMeta);
+                                }
                             }
                             else if (tries >= 2)
                             {
@@ -1848,7 +1963,7 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // 1. Loot high-value ground items within LootRange (skip during active Breach wave, or when <=60% HP / hybrid<=30% ES with active hostiles nearby)
-            bool deliriumFogSprint = AtlasProgressionService.IsTimedDeliriumMirrorSprintActive();
+            bool deliriumFogSprint = AtlasProgressionService.IsBossRushSprintActive();
             if (s.EnableLooting && !lowHpInDanger && !activeBreachEncounter && !activeRitualEncounter)
             {
                 bool speedrunLoot = CombatTask.IsCampaignSpeedrunRush();
@@ -1861,36 +1976,31 @@ namespace ForbiddenRitesSuite.Bot
                         {
                             if (wi == null || !wi.IsValid || _blacklistedIds.Contains(wi.Id) || IsTemporarilyUnreachable(wi.Id))
                                 return false;
+                            string wiDropName = wi.Item?.FullName ?? wi.Item?.Name ?? string.Empty;
+                            if (!string.IsNullOrEmpty(wiDropName) && _fieldDroppedItems.Count > 0 &&
+                                _fieldDroppedItems.Any(fd => fd.Pos.Distance(wi.Position) <= 35f &&
+                                                             string.Equals(fd.Name, wiDropName, StringComparison.OrdinalIgnoreCase)))
+                                return false;
                             if (!ShouldPickUpItem(wi.Item, s))
                                 return false;
                             float d = wi.Distance;
                             if (deliriumFogSprint)
                             {
+                                // During active timed Delirium fog sprint, ONLY stop inline (<=22f) for truly ultra-high-value drops;
+                                // everything else is tracked by MechanicTracker and looted after the Boss dies and Delirium ends.
                                 if (d > 22f || wi.Item == null)
                                     return false;
                                 string fn = wi.Item.FullName ?? wi.Item.Name ?? string.Empty;
                                 return wi.Item.Rarity == Rarity.Unique ||
-                                       fn.Contains("Divine", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Exalted", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Chaos", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Annulment", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Mirror", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Chance", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Distilled", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Liquid", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Simulacrum", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Tablet", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Splinter", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Fragment", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Logbook", StringComparison.OrdinalIgnoreCase) ||
+                                       fn.Contains("Mirror of Kalandra", StringComparison.OrdinalIgnoreCase) ||
+                                       fn.Contains("Divine Orb", StringComparison.OrdinalIgnoreCase) ||
+                                       fn.Contains("Hinekora", StringComparison.OrdinalIgnoreCase) ||
+                                       fn.Contains("Orb of Annulment", StringComparison.OrdinalIgnoreCase) ||
+                                       fn.Contains("Orb of Chance", StringComparison.OrdinalIgnoreCase) ||
+                                       fn.Contains("Fracturing Orb", StringComparison.OrdinalIgnoreCase) ||
+                                       fn.Contains("Perfect Jeweller", StringComparison.OrdinalIgnoreCase) ||
                                        fn.Contains("Audience", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Barya", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Ultimatum", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Book", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Atlas", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Greater ", StringComparison.OrdinalIgnoreCase) ||
-                                       fn.Contains("Perfect ", StringComparison.OrdinalIgnoreCase);
+                                       fn.Contains("Simulacrum", StringComparison.OrdinalIgnoreCase);
                             }
                             if (speedrunLoot)
                             {
@@ -1944,14 +2054,19 @@ namespace ForbiddenRitesSuite.Bot
 
                     if (worldItem.Distance > 22f)
                     {
+                        bool nearBreachOrigin = _lastActivatedBreachHash == currentHash &&
+                                                _lastActivatedBreachPos != Vector2i.Zero &&
+                                                worldItem.Position.Distance(_lastActivatedBreachPos) <= 220f;
                         var approach = await TryMoveTowardInteractableAsync(
                             worldItem.Id,
                             worldItem.Item?.FullName ?? worldItem.Name,
                             worldItem.Position,
                             worldItem.Distance,
                             "WorldItem",
-                            permanentZoneBlacklist: true,
-                            stallTimeoutMs: 2200);
+                            permanentZoneBlacklist: !nearBreachOrigin,
+                            maxMoveFails: nearBreachOrigin ? 6 : 3,
+                            stallTimeoutMs: nearBreachOrigin ? 4000 : 2200,
+                            forceDirectWhenClose: nearBreachOrigin);
                         return approach != ApproachStatus.UnreachableOrStalled;
                     }
 
@@ -2071,9 +2186,11 @@ namespace ForbiddenRitesSuite.Bot
             }
             if (s.OpenShrinesAndChests && !hasNearbyHostile20)
             {
-                float shrineMaxDist = deliriumFogSprint ? 14f : 85f;
+                float shrineMaxDist = deliriumFogSprint ? 0f : 85f;
 
-                var shrine = LokiPoe.ObjectManager.GetObjectsByType<Shrine>()
+                var shrine = shrineMaxDist <= 0f
+                    ? null
+                    : LokiPoe.ObjectManager.GetObjectsByType<Shrine>()
                     .Where(sh =>
                     {
                         if (sh == null || !sh.IsValid || _blacklistedIds.Contains(sh.Id) ||
@@ -2144,19 +2261,66 @@ namespace ForbiddenRitesSuite.Bot
 
                     int tries = _attemptCounts.TryGetValue(chest.Id, out int c) ? c + 1 : 1;
                     _attemptCounts[chest.Id] = tries;
-                    if (tries >= 2)
+                    if (tries >= (chest.IsStrongBox ? 4 : 2))
                         MarkObjectBlacklisted(chest.Id, chest.Position);
 
                     Log.InfoFormat("[LootAndInteractTask] Opening Chest '{0}'.", chest.Name);
+                    if (chest.IsStrongBox)
+                    {
+                        _lastActivatedStrongboxHash = currentHash;
+                        _lastActivatedStrongboxPos = chest.Position;
+                        _activeStrongboxEncounterSw.Restart();
+                        _lastStrongboxHostileSeenMs = 0;
+                        _strongboxUnlockedAtMs = 0;
+                    }
                     await Coroutines.InteractWith(chest, false);
-                    await Coroutine.Sleep(80);
+                    await Coroutine.Sleep(chest.IsStrongBox ? 250 : 80);
+                    if (chest.IsStrongBox && !_activeStrongboxSw.ContainsKey(chest.Id))
+                        _activeStrongboxSw[chest.Id] = Stopwatch.StartNew();
                     return true;
+                }
+
+                // Wait for any active locked Strongbox nearby to finish spawning & pop its rewards (up to 20s)
+                var activeStrongbox = (!deliriumFogSprint && !activeRitualEncounter)
+                    ? LokiPoe.ObjectManager.GetObjectsByType<Chest>()
+                        .Where(ch => ch != null && ch.IsValid && ch.IsStrongBox &&
+                                     ch.IsLocked && !ch.IsOpened && ch.Distance <= 55f)
+                        .OrderBy(ch => ch.Distance)
+                        .FirstOrDefault()
+                    : null;
+                if (activeStrongbox != null)
+                {
+                    if (!_activeStrongboxSw.TryGetValue(activeStrongbox.Id, out var sbSw))
+                    {
+                        sbSw = Stopwatch.StartNew();
+                        _activeStrongboxSw[activeStrongbox.Id] = sbSw;
+                    }
+                    if (sbSw.ElapsedMilliseconds < 20000)
+                    {
+                        if (activeStrongbox.Distance > 26f)
+                        {
+                            var approachSb = await TryMoveTowardInteractableAsync(
+                                activeStrongbox.Id,
+                                activeStrongbox.Name,
+                                activeStrongbox.Position,
+                                activeStrongbox.Distance,
+                                "ActiveStrongbox",
+                                permanentZoneBlacklist: false);
+                            return approachSb != ApproachStatus.UnreachableOrStalled;
+                        }
+                        await Coroutine.Sleep(150);
+                        return true;
+                    }
                 }
             }
 
             // 2b. Backtrack to any logged Chest/Shrine/WorldItem we were pulled away from during combat (suspended while tethered to an active Azmeri Wisp, Classic Expedition wave, or timed Delirium Mirror sprint!)
             bool classicWaveActive = ExpeditionRuneshapeTask.IsClassicPostDetonationWaveActive(currentHash, myPosForInteract, out _);
-            if (!hasNearbyHostile45 && !wispTetherActive && !classicWaveActive && !deliriumFogSprint && _pendingBacktrackPois.Count > 0)
+            bool activeRuneshapeNearby = LokiPoe.ObjectManager.Objects != null && LokiPoe.ObjectManager.Objects.Any(o =>
+                o != null && o.IsValid && o.IsTargetable && o.Distance <= 220f &&
+                IsRuneshapeTargetObject(o) &&
+                !ExpeditionRuneshapeTask.IsRemnantCompletedOrBlacklisted(o.Id, o.Position));
+            if (!hasNearbyHostile45 && !wispTetherActive && !classicWaveActive && !activeRuneshapeNearby && !deliriumFogSprint && _pendingBacktrackPois.Count > 0)
             {
                 bool inMapBacktrack = LokiPoe.CurrentWorldArea?.IsMap == true;
                 var eligibleBacktrackPois = _pendingBacktrackPois
@@ -2341,7 +2505,9 @@ namespace ForbiddenRitesSuite.Bot
                 }
 
                 // 3b. If FarrowEncounterMarker / Expedition2EncounterQuest is nearby and we haven't approached it yet to spawn/reveal Farrow, walk right up to it!
-                var farrowMarker = LokiPoe.ObjectManager.Objects
+                var farrowMarker = deliriumFogSprint
+                    ? null
+                    : LokiPoe.ObjectManager.Objects
                     .Where(o => o != null && o.IsValid && !_blacklistedIds.Contains(o.Id) &&
                                 o.Distance <= 250f && IsLeagueEncounterMarker(o))
                     .OrderBy(o => o.Distance)
@@ -2373,8 +2539,51 @@ namespace ForbiddenRitesSuite.Bot
                     return true;
                 }
 
-                // 3c. Campaign & League Ritual Altars (RitualRuneObject / CanopyRitualAltar) â€” skipped outside Freythorn (G1_12) during campaign speedruns
-                var ritualAltar = (allowRitualHere && !activeRitualEncounter)
+                // 3b-bis. Activate Fracturing Mirrors / Shards along the forward Delirium Boss Rush path (spawns Delirium waves / pauses fog / enables Grand Mirrors)
+                if (deliriumFogSprint)
+                {
+                    Vector2i mirrorOrigin = AtlasProgressionService.GetTimedDeliriumMirrorOrigin(currentHash);
+                    var fracturingMirror = LokiPoe.ObjectManager.Objects
+                        .Where(o => o != null && o.IsValid && !_activatedFracturingMirrorIds.Contains(o.Id) &&
+                                    !_blacklistedIds.Contains(o.Id) && !IsTemporarilyUnreachable(o.Id) &&
+                                    IsFracturingMirrorOnPath(myPosForInteract, o.Position, mirrorOrigin, o.Distance) &&
+                                    IsFracturingMirrorOrShard(o) &&
+                                    !IsStateMachineActivated(o))
+                        .OrderBy(o => o.Distance)
+                        .FirstOrDefault();
+                    if (fracturingMirror != null)
+                    {
+                        if (fracturingMirror.Distance > 12f)
+                        {
+                            var approachFm = await TryMoveTowardInteractableAsync(
+                                fracturingMirror.Id,
+                                fracturingMirror.Name ?? "Fracturing Mirror",
+                                fracturingMirror.Position,
+                                fracturingMirror.Distance,
+                                "FracturingMirror",
+                                permanentZoneBlacklist: false);
+                            return approachFm != ApproachStatus.UnreachableOrStalled;
+                        }
+
+                        _activatedFracturingMirrorIds.Add(fracturingMirror.Id);
+                        if (fracturingMirror.IsTargetable)
+                        {
+                            Log.InfoFormat("[LootAndInteractTask] Activating Fracturing Mirror/Shard '{0}' ({1}) along Delirium Boss Rush path...",
+                                fracturingMirror.Name, fracturingMirror.Metadata);
+                            await Coroutines.InteractWith(fracturingMirror, false);
+                            await Coroutine.Sleep(150);
+                        }
+                        else
+                        {
+                            Log.InfoFormat("[LootAndInteractTask] Triggered Fracturing Mirror/Shard '{0}' ({1}) by proximity along Delirium Boss Rush path.",
+                                fracturingMirror.Name, fracturingMirror.Metadata);
+                        }
+                        return true;
+                    }
+                }
+
+                // 3c. Campaign & League Ritual Altars (RitualRuneObject / CanopyRitualAltar) — skipped outside Freythorn (G1_12) during campaign speedruns and deferred during Delirium boss rush
+                var ritualAltar = (allowRitualHere && !activeRitualEncounter && !deliriumFogSprint)
                     ? LokiPoe.ObjectManager.Objects
                         .Where(o => o != null && o.IsValid && o.IsTargetable &&
                                     !(o is Monster) &&
@@ -2601,12 +2810,47 @@ namespace ForbiddenRitesSuite.Bot
                 // must be walked straight through (<= 5f) until 'interacted=1' / activated!
                 if (!wispTetherActive)
                 {
+                    if (!deliriumFogSprint)
+                    {
+                        try
+                        {
+                            if (!_breachSkillActivateSw.IsRunning || _breachSkillActivateSw.ElapsedMilliseconds >= 1000)
+                            {
+                                var readySkill = LokiPoe.ObjectManager.GetObjectsByType<BreachSkillObject>()
+                                    .Where(s => s != null && s.IsValid && s.Distance <= 120f)
+                                    .FirstOrDefault(s =>
+                                    {
+                                        var sm = s.Components?.StateMachineComponent?.StageStates;
+                                        if (sm == null) return false;
+                                        var readySt = sm.FirstOrDefault(st => st != null && st.Name.Equals("ready", StringComparison.OrdinalIgnoreCase));
+                                        var actSt = sm.FirstOrDefault(st => st != null && st.Name.Equals("activated", StringComparison.OrdinalIgnoreCase));
+                                        return (readySt != null && readySt.Value >= 1) && (actSt == null || actSt.Value == 0);
+                                    });
+                                if (readySkill != null)
+                                {
+                                    _breachSkillActivateSw.Restart();
+                                    string title = string.Empty;
+                                    try { title = readySkill.ActionTitle ?? string.Empty; } catch { }
+                                    Log.InfoFormat("[BreachTracker] Activating BreachSkillObject '{0}' (Id={1}, dist={2:F0}f)...",
+                                        title, readySkill.Id, readySkill.Distance);
+                                    readySkill.Activate();
+                                    await Coroutine.Sleep(150);
+                                    return true;
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.DebugFormat("[BreachTracker] BreachSkillObject scan/activate warning: {0}", ex.Message);
+                        }
+                    }
+
                     var walkThroughObj = LokiPoe.ObjectManager.Objects
                         .Where(o => o != null && o.IsValid && !_blacklistedIds.Contains(o.Id) && !IsTemporarilyUnreachable(o.Id) &&
                                     o.Distance <= 165f &&
                                     ((IsDeliriumMirrorInitiator(o) && !IsDeliriumMirrorInteracted(o)) ||
-                                     (IsBrequelInitiator(o) && !IsBrequelInteracted(o)) ||
-                                     (o.IsBreach && !IsStateMachineActivated(o))))
+                                     (!deliriumFogSprint && IsBrequelInitiator(o) && !IsBrequelInteracted(o)) ||
+                                     (!deliriumFogSprint && o.IsBreach && !o.IsTargetable && !IsStateMachineActivated(o))))
                         .OrderBy(o => IsDeliriumMirrorInitiator(o) ? 0 : 1)
                         .ThenBy(o => o.Distance)
                         .FirstOrDefault();
@@ -2737,12 +2981,7 @@ namespace ForbiddenRitesSuite.Bot
                                    (o.Name ?? string.Empty).Contains("Renly's Tools", StringComparison.OrdinalIgnoreCase) ||
                                    (o.Name ?? string.Empty).Contains("Blacksmith's Chest", StringComparison.OrdinalIgnoreCase)))) &&
                                 IsPriorityInteractiveWorldObject(o) && !IsStateMachineActivated(o) &&
-                                (!deliriumFogSprint ||
-                                 (o.Metadata ?? string.Empty).Contains("Checkpoint", StringComparison.OrdinalIgnoreCase) ||
-                                 (o.Name ?? string.Empty).Equals("Checkpoint", StringComparison.OrdinalIgnoreCase) ||
-                                 (o.Metadata ?? string.Empty).Contains("FlaskRefillWell", StringComparison.OrdinalIgnoreCase) ||
-                                 (o.Metadata ?? string.Empty).Contains("Delirium", StringComparison.OrdinalIgnoreCase) ||
-                                 (o.Metadata ?? string.Empty).Contains("Affliction", StringComparison.OrdinalIgnoreCase)))
+                                (!deliriumFogSprint || IsWhitelistedInDeliriumFogSprint(o.Name, o.Metadata)))
                     .OrderBy(o => o is Monster ? 1 : 0)
                     .ThenBy(o => o.Distance)
                     .FirstOrDefault();
@@ -2776,6 +3015,7 @@ namespace ForbiddenRitesSuite.Bot
                             ? interactiveObj.Position
                             : ExilePather.FastWalkablePositionFor(interactiveObj.Position, 25, true);
                         if (moveDest == Vector2i.Zero) moveDest = interactiveObj.Position;
+                        bool isBreachPriority = interactiveObj.IsBreach || IsBrequelInitiator(interactiveObj);
                         var approach = await TryMoveTowardInteractableAsync(
                             interactiveObj.Id,
                             interactiveObj.Name,
@@ -2783,7 +3023,9 @@ namespace ForbiddenRitesSuite.Bot
                             interactiveObj.Distance,
                             "PriorityObject",
                             permanentZoneBlacklist: false,
-                            stallTimeoutMs: 4500);
+                            maxMoveFails: isBreachPriority ? 6 : 3,
+                            stallTimeoutMs: isBreachPriority ? 6500 : 4500,
+                            forceDirectWhenClose: isBreachPriority);
                         return approach != ApproachStatus.UnreachableOrStalled;
                     }
 
@@ -2849,6 +3091,29 @@ namespace ForbiddenRitesSuite.Bot
                         if (dangerNearby)
                             return false; // Yield to CombatTask before cracking Essence
 
+                        if (interactiveObj is Monolith monolith && !_vaalAttemptedMonolithIds.Contains(monolith.Id))
+                        {
+                            _vaalAttemptedMonolithIds.Add(monolith.Id);
+                            try
+                            {
+                                var invItems = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                                int vaalCount = invItems?.Where(i => i != null && i.IsValid && string.Equals(i.Name, "Vaal Orb", StringComparison.OrdinalIgnoreCase)).Sum(i => i.StackCount) ?? 0;
+                                bool offersVaal = vaalCount > 3 && (monolith.UpgradeOptions?.Any(o => o != null && string.Equals(o.Name, "Vaal Orb", StringComparison.OrdinalIgnoreCase)) ?? false);
+                                if (offersVaal)
+                                {
+                                    bool vaalOk = monolith.Upgrade("Vaal Orb");
+                                    Log.InfoFormat("[LootAndInteractTask] Corrupting Essence Monolith '{0}' with 'Vaal Orb' => {1}.",
+                                        monolith.Name, vaalOk);
+                                    if (vaalOk)
+                                    {
+                                        await Coroutine.Sleep(250);
+                                        return true;
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+
                         int clicks = _attemptCounts.TryGetValue(interactiveObj.Id, out int c) ? c + 1 : 1;
                         _attemptCounts[interactiveObj.Id] = clicks;
                         // PoE2 Essence Monoliths require 3-5 clicks to break the crystal and activate
@@ -2885,7 +3150,7 @@ namespace ForbiddenRitesSuite.Bot
                     else
                     {
                         uint preInteractHash = LokiPoe.LocalData.AreaHash;
-                        bool isVaalHubTransition = interactiveObj is AreaTransition &&
+                        bool isVaalHubTransition = (interactiveObj is AreaTransition || interactiveObj is Portal) &&
                                                    TryClassifyMechanic(interactiveObj, out string mechKind) &&
                                                    string.Equals(mechKind, "VaalTemple", StringComparison.OrdinalIgnoreCase);
                         bool isPrecursorRelay = (interactiveObj.Metadata ?? string.Empty).Contains("AtlasPointDoodad", StringComparison.OrdinalIgnoreCase) ||
@@ -3008,12 +3273,19 @@ namespace ForbiddenRitesSuite.Bot
                                 MarkObjectBlacklisted(interactiveObj.Id, interactiveObj.Position);
                             }
                         }
-                        if (isVaalHubTransition &&
-                            preInteractHash != 0 &&
-                            (!LokiPoe.IsInGame || LokiPoe.LocalData.AreaHash != preInteractHash))
+                        if (isVaalHubTransition && preInteractHash != 0)
                         {
-                            VaalTempleTask.MarkVaalHubVisitedForMap(preInteractHash);
-                            MarkObjectBlacklisted(interactiveObj.Id, interactiveObj.Position);
+                            for (int w = 0; w < 8; w++)
+                            {
+                                if (!LokiPoe.IsInGame || LokiPoe.StateManager.IsAreaLoadingStateActive || LokiPoe.LocalData.AreaHash != preInteractHash)
+                                    break;
+                                await Coroutine.Sleep(250);
+                            }
+                            if (!LokiPoe.IsInGame || LokiPoe.StateManager.IsAreaLoadingStateActive || LokiPoe.LocalData.AreaHash != preInteractHash)
+                            {
+                                VaalTempleTask.MarkVaalHubVisitedForMap(preInteractHash);
+                                MarkObjectBlacklisted(interactiveObj.Id, interactiveObj.Position);
+                            }
                         }
                         if (isWellOfSouls && LokiPoe.InGameState.TheGenesisTreeUi.IsOpened)
                             await HandleWellOfSoulsUnveilingUiAsync();
@@ -3038,6 +3310,8 @@ namespace ForbiddenRitesSuite.Bot
 
                         if (objActivated)
                         {
+                            if (interactiveObj.IsValid && (interactiveObj.IsBreach || IsBrequelInitiator(interactiveObj)))
+                                NotifyBreachActivated(currentHash, interactiveObj.Position);
                             MarkObjectBlacklisted(interactiveObj.Id, interactiveObj.Position);
                             _permanentlyActivatedCheckpoints.Add(interactiveObj.Id);
                             _attemptCounts.Remove(interactiveObj.Id);
@@ -3176,6 +3450,16 @@ namespace ForbiddenRitesSuite.Bot
                                          activeBreachEncounter ||
                                          activeRitualEncounter ||
                                          ExpeditionRuneshapeTask.IsClassicPostDetonationWaveActive(currentHash, LokiPoe.MyPosition, out _);
+            if (deliriumFogSprint &&
+                _discoveredMechanicsByArea.TryGetValue(currentHash, out var deferredPois) &&
+                deferredPois.Count > 0)
+            {
+                foreach (var dp in deferredPois.Values)
+                {
+                    if (!dp.Completed && !_blacklistedIds.Contains(dp.Id))
+                        AtlasProgressionService.RecordPoiDeferred(currentHash, dp.Id);
+                }
+            }
             if (!skipMechanicBacktrack &&
                 _discoveredMechanicsByArea.TryGetValue(currentHash, out var pendingPois) && pendingPois.Count > 0)
             {
@@ -3186,7 +3470,7 @@ namespace ForbiddenRitesSuite.Bot
                 var nextPoi = pendingPois.Values
                     .Where(p =>
                     {
-                        if (p.Completed || _blacklistedIds.Contains(p.Id))
+                        if (p.Completed || _blacklistedIds.Contains(p.Id) || IsTemporarilyUnreachable(p.Id))
                             return false;
                         if (string.Equals(p.Kind, "GroundLoot", StringComparison.OrdinalIgnoreCase) &&
                             p.Position.Distance(myPos) <= 160f)
@@ -3248,6 +3532,7 @@ namespace ForbiddenRitesSuite.Bot
                         if (nextPoi.Position != Vector2i.Zero && _persistedCompletedPoiPositions.All(p => p.Distance(nextPoi.Position) > 12f))
                             _persistedCompletedPoiPositions.Add(nextPoi.Position);
                         MapSessionStateStore.RecordCompletedPoi(currentHash, nextPoi.Id, nextPoi.Position);
+                        AtlasProgressionService.RecordPoiCompleted(currentHash, nextPoi.Id);
                         Log.InfoFormat("[MechanicTracker] Completed {0} '{1}' (Id={2}) @ {3}!",
                             nextPoi.Kind, nextPoi.Name, nextPoi.Id, nextPoi.Position);
                         if ((string.Equals(nextPoi.Kind, "Brequel", StringComparison.OrdinalIgnoreCase) ||
@@ -3285,6 +3570,7 @@ namespace ForbiddenRitesSuite.Bot
                                 ZoneExplorerTask.MarkSubAreaCompletedForMap(parentHash);
                                 nextPoi.Completed = true;
                                 MapSessionStateStore.RecordCompletedPoi(parentHash, nextPoi.Id, nextPoi.Position);
+                                AtlasProgressionService.RecordPoiCompleted(parentHash, nextPoi.Id);
                                 break;
                             }
                         }
@@ -3300,6 +3586,7 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         nextPoi.Completed = true;
                         MapSessionStateStore.RecordCompletedPoi(currentHash, nextPoi.Id, nextPoi.Position);
+                        AtlasProgressionService.RecordPoiCompleted(currentHash, nextPoi.Id);
                         Log.InfoFormat("[MechanicTracker] Arrived at {0} '{1}' @ {2} (already cleared/gone).",
                             nextPoi.Kind, nextPoi.Name, nextPoi.Position);
                     }
@@ -3309,6 +3596,7 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         nextPoi.Completed = true;
                         MapSessionStateStore.RecordCompletedPoi(currentHash, nextPoi.Id, nextPoi.Position);
+                        AtlasProgressionService.RecordPoiCompleted(currentHash, nextPoi.Id);
                         Log.InfoFormat("[MechanicTracker] Marked Runeshape '{0}' (Id={1}) @ {2} completed/handled (dist={3:F0}f).",
                             nextPoi.Name, nextPoi.Id, nextPoi.Position, dist);
                     }
@@ -3332,22 +3620,28 @@ namespace ForbiddenRitesSuite.Bot
                             ? nextPoi.Position
                             : ExilePather.FastWalkablePositionFor(nextPoi.Position, 25, true);
                         if (moveDest == Vector2i.Zero) moveDest = nextPoi.Position;
+                        bool isBreachLikePoi =
+                            string.Equals(nextPoi.Kind, "Breach", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(nextPoi.Kind, "Brequel", StringComparison.OrdinalIgnoreCase);
+                        bool usePermanentBlacklist = !(isBreachLikePoi && dist > 120f);
                         var approach = await TryMoveTowardInteractableAsync(
                             nextPoi.Id,
                             nextPoi.Name,
                             moveDest,
                             dist,
                             "MechanicPoi",
-                            permanentZoneBlacklist: true,
-                            maxMoveFails: 3,
-                            stallTimeoutMs: 4500,
-                            sleepMs: 50);
+                            permanentZoneBlacklist: usePermanentBlacklist,
+                            maxMoveFails: isBreachLikePoi ? 6 : 3,
+                            stallTimeoutMs: isBreachLikePoi ? 6500 : 4500,
+                            sleepMs: 50,
+                            forceDirectWhenClose: isBreachLikePoi);
                         if (approach != ApproachStatus.UnreachableOrStalled)
                             return true;
                         if (_blacklistedIds.Contains(nextPoi.Id))
                         {
                             nextPoi.Completed = true;
                             MapSessionStateStore.RecordCompletedPoi(currentHash, nextPoi.Id, nextPoi.Position);
+                            AtlasProgressionService.RecordPoiFailed(currentHash, nextPoi.Id);
                         }
                     }
                 }
@@ -3407,13 +3701,18 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
 
             string boxName = ch.Name ?? string.Empty;
-            bool shouldJuiceStrongbox =
+            bool fullJuiceStrongbox =
+                boxName.Contains("Ornate", StringComparison.OrdinalIgnoreCase) ||
                 boxName.Contains("Researcher", StringComparison.OrdinalIgnoreCase) ||
                 boxName.Contains("Cartographer", StringComparison.OrdinalIgnoreCase) ||
-                boxName.Contains("Arcanist", StringComparison.OrdinalIgnoreCase);
+                boxName.Contains("Arcane", StringComparison.OrdinalIgnoreCase) ||
+                boxName.Contains("Arcanist", StringComparison.OrdinalIgnoreCase) ||
+                boxName.Contains("Jeweller", StringComparison.OrdinalIgnoreCase) ||
+                boxName.Contains("Diviner", StringComparison.OrdinalIgnoreCase);
 
-            // Per PoE2 Strongbox rules: currency-juice Researcher's, Cartographer's & Arcanist's Strongboxes to 6-mod + Vaal; open Ornate/Large/Standard naked.
-            if (!shouldJuiceStrongbox)
+            // Per PoE2 Strongbox rules: full-juice Ornate/Researcher's/Cartographer's/Arcane/Jeweller's/Diviner's to Rare+Exalt+Vaal;
+            // Transmute+Augment all other Normal/Magic Strongboxes (Blacksmith's, Armourer's, Large, Standard).
+            if (!fullJuiceStrongbox && ch.Rarity != Rarity.Normal && ch.Rarity != Rarity.Magic)
                 return false;
 
             if (_strongboxUpgradeAttempts.TryGetValue(ch.Id, out int upgTries) && upgTries >= 8)
@@ -3436,9 +3735,13 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
 
             string orbName = null;
-            if (ch.Rarity == Rarity.Normal)
+            if (!ch.IsIdentified && options.Any(n => n.Equals("Scroll of Wisdom", StringComparison.OrdinalIgnoreCase)))
             {
-                if (options.Any(n => n.Equals("Orb of Alchemy", StringComparison.OrdinalIgnoreCase)))
+                orbName = "Scroll of Wisdom";
+            }
+            else if (ch.Rarity == Rarity.Normal)
+            {
+                if (fullJuiceStrongbox && options.Any(n => n.Equals("Orb of Alchemy", StringComparison.OrdinalIgnoreCase)))
                     orbName = "Orb of Alchemy";
                 else if (options.Any(n => n.Equals("Orb of Transmutation", StringComparison.OrdinalIgnoreCase)))
                     orbName = "Orb of Transmutation";
@@ -3457,17 +3760,17 @@ namespace ForbiddenRitesSuite.Bot
                         await Coroutine.Sleep(250);
                         return true;
                     }
-                    if (options.Any(n => n.Equals("Regal Orb", StringComparison.OrdinalIgnoreCase)))
+                    if (fullJuiceStrongbox && options.Any(n => n.Equals("Regal Orb", StringComparison.OrdinalIgnoreCase)))
                         orbName = "Regal Orb";
                     else
                         return false;
                 }
-                else if (options.Any(n => n.Equals("Regal Orb", StringComparison.OrdinalIgnoreCase)))
+                else if (fullJuiceStrongbox && options.Any(n => n.Equals("Regal Orb", StringComparison.OrdinalIgnoreCase)))
                 {
                     orbName = "Regal Orb";
                 }
             }
-            else if (ch.Rarity == Rarity.Rare)
+            else if (ch.Rarity == Rarity.Rare && fullJuiceStrongbox)
             {
                 var mainInvItems = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
                 if (options.Any(n => n.Equals("Exalted Orb", StringComparison.OrdinalIgnoreCase)))
@@ -3774,6 +4077,31 @@ namespace ForbiddenRitesSuite.Bot
                     !string.Equals(id, "G3_10_Airlock", StringComparison.OrdinalIgnoreCase)) ||
                    name.Contains("Trial of Chaos", StringComparison.OrdinalIgnoreCase) ||
                    id.Contains("Ultimatum", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsFracturingMirrorOnPath(Vector2i myPos, Vector2i objPos, Vector2i mirrorOrigin, float objDist)
+        {
+            if (objDist <= 18f)
+                return true;
+            if (objDist > 40f || mirrorOrigin == Vector2i.Zero)
+                return false;
+            return objPos.Distance(mirrorOrigin) >= myPos.Distance(mirrorOrigin) + 6f;
+        }
+
+        public static bool IsWhitelistedInDeliriumFogSprint(string name, string metadata)
+        {
+            string n = name ?? string.Empty;
+            string m = metadata ?? string.Empty;
+            return m.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase) ||
+                   n.Equals("Checkpoint", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("FlaskRefillWell", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("Delirium", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("Affliction", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("DoorLever", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("WaterLevelLever", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("PrisonLever", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("CryptSecretDoorSwitch", StringComparison.OrdinalIgnoreCase) ||
+                   IsGenericLever(n, m);
         }
 
         private static bool IsGenericLever(string name, string meta)
@@ -4114,6 +4442,8 @@ namespace ForbiddenRitesSuite.Bot
                              st.Name.Equals("opened", StringComparison.OrdinalIgnoreCase) ||
                              st.Name.Equals("pulled", StringComparison.OrdinalIgnoreCase) ||
                              st.Name.Equals("interacted", StringComparison.OrdinalIgnoreCase) ||
+                             st.Name.Equals("interaction_state", StringComparison.OrdinalIgnoreCase) ||
+                             st.Name.Equals("encounter_state", StringComparison.OrdinalIgnoreCase) ||
                              st.Name.Equals("current_state", StringComparison.OrdinalIgnoreCase) ||
                              st.Name.Equals("water_level", StringComparison.OrdinalIgnoreCase)) &&
                             st.Value >= 1)
@@ -4128,6 +4458,26 @@ namespace ForbiddenRitesSuite.Bot
         }
 
         // exCore2/Radar/targets.json, syrairc/ExileCampaigns2, & ExiledBot2 v0.11.0b priority interactive objects (Checkpoints, Wells, Tower Beacons, Levers, Ancient Gateway)
+        private static bool IsFracturingMirrorOrShard(NetworkObject o)
+        {
+            if (o == null || o is Monster || o is WorldItem || o is AreaTransition)
+                return false;
+            string meta = o.Metadata ?? string.Empty;
+            string name = o.Name ?? string.Empty;
+            if (meta.Contains("Daemon", StringComparison.OrdinalIgnoreCase) ||
+                meta.Contains("DeliriumInitiator", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return meta.Contains("Fracturing", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Fracturing", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("MirrorShard", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Mirror Shard", StringComparison.OrdinalIgnoreCase) ||
+                   ((meta.Contains("LeagueAffliction", StringComparison.OrdinalIgnoreCase) ||
+                     meta.Contains("Delirium", StringComparison.OrdinalIgnoreCase)) &&
+                    (meta.Contains("Shard", StringComparison.OrdinalIgnoreCase) ||
+                     meta.Contains("Mirror", StringComparison.OrdinalIgnoreCase) ||
+                     meta.Contains("Pool", StringComparison.OrdinalIgnoreCase)));
+        }
+
         public static bool IsPriorityInteractiveWorldObject(NetworkObject obj)
         {
             if (obj == null || obj is Player || obj is WorldItem || obj is AreaTransition)
@@ -4353,7 +4703,9 @@ namespace ForbiddenRitesSuite.Bot
                 name.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Tablet", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Ultimatum", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Djinn Barya", StringComparison.OrdinalIgnoreCase))
+                name.Contains("Djinn Barya", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Omen", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Omen", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -4415,6 +4767,34 @@ namespace ForbiddenRitesSuite.Bot
             return false;
         }
 
+        public static bool HasNearbyLootableWorldItem(float maxDistance = 60f)
+        {
+            try
+            {
+                var s = ForbiddenRitesSettings.Instance;
+                foreach (var w in LokiPoe.ObjectManager.GetObjectsByType<WorldItem>())
+                {
+                    if (w == null || !w.IsValid || !w.IsTargetable || w.Distance > maxDistance)
+                        continue;
+                    if (_blacklistedIds.Contains(w.Id) || w.Item == null)
+                        continue;
+
+                    string wName = w.Item.FullName ?? w.Item.Name ?? string.Empty;
+                    bool isGoldPile = string.Equals(wName.Trim(), "Gold", StringComparison.OrdinalIgnoreCase) ||
+                                      ((w.Item.Metadata ?? string.Empty).Contains("GoldCoin", StringComparison.OrdinalIgnoreCase));
+                    if (isGoldPile)
+                        continue;
+
+                    bool hasLabel = false;
+                    try { hasLabel = w.HasVisibleHighlightLabel; } catch { hasLabel = false; }
+                    if ((hasLabel || IsAlwaysLootableEvenWhenLabelHidden(w.Item)) && ShouldPickUpItem(w.Item, s))
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public static bool IsAlwaysLootableEvenWhenLabelHidden(Item item)
         {
             if (item == null || !item.IsValid)
@@ -4453,7 +4833,9 @@ namespace ForbiddenRitesSuite.Bot
                    name.Contains("Djinn Barya", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Logbook", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Essence", StringComparison.OrdinalIgnoreCase) ||
-                   meta.Contains("Essence", StringComparison.OrdinalIgnoreCase);
+                   meta.Contains("Essence", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Omen", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Omen", StringComparison.OrdinalIgnoreCase);
         }
 
         internal static double EstimateItemExValue(Item item)
@@ -4586,13 +4968,15 @@ namespace ForbiddenRitesSuite.Bot
                 name.Contains("Logbook", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Essence", StringComparison.OrdinalIgnoreCase) ||
                 meta.Contains("Essence", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Omen", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Omen", StringComparison.OrdinalIgnoreCase) ||
                 Poe2LootTriageEngine.IsHighValueSpecialDrop(name, cls, meta) ||
                 ((!isRushPastLv18 || item.Rarity >= Rarity.Rare) && Poe2LootTriageEngine.IsExoticOrChanceBase(item)))
             {
                 return true;
             }
 
-            // 2. Uniques (StashUnid protection + PHILter2 RenderArt + poe2scout Exalted Orb check) & Witch Rares
+            // 2. Uniques (StashUnid protection + RenderArt + poe2scout Exalted Orb check) & Gear Rares
             if (item.Rarity == Rarity.Unique)
             {
                 if (Poe2LootTriageEngine.IsStashUnidUnique(item))
@@ -4804,6 +5188,14 @@ namespace ForbiddenRitesSuite.Bot
                     if (ctrl == null || items == null || items.Count == 0 || availableTribute <= 0)
                         break;
 
+                    // Always hover/view all Ritual offerings first so GetItemTributeCostEx never returns NoTooltip for unhovered slots.
+                    ctrl.ViewItemsInInventory((inv, itm) => itm != null && itm.IsValid, () => LokiPoe.InGameState.RitualFavorsUi.IsOpened);
+                    await Coroutine.Sleep(250);
+                    ctrl = LokiPoe.InGameState.RitualFavorsUi.InventoryControl;
+                    items = ctrl?.Inventory?.Items?.Where(i => i != null && i.IsValid).ToList();
+                    if (ctrl == null || items == null || items.Count == 0)
+                        break;
+
                     // Score & sort descending so jackpots (Divine/Omen/Audience) are always bought or deferred before mid-tier buys!
                     var scored = new List<(Item Item, int Cost, bool CanAfford, double Score, bool ShouldBuy, bool ShouldDefer)>();
                     for (int viewAttempt = 0; viewAttempt < 2; viewAttempt++)
@@ -4820,7 +5212,7 @@ namespace ForbiddenRitesSuite.Bot
                             scored.Add((item, tributeCost, canAfford, score, shouldBuyNow, shouldDefer));
                         }
 
-                        if (scored.Count > 0 || viewAttempt > 0)
+                        if (scored.Count == items.Count || viewAttempt > 0)
                             break;
 
                         ctrl.ViewItemsInInventory((inv, itm) => itm != null && itm.IsValid, () => LokiPoe.InGameState.RitualFavorsUi.IsOpened);

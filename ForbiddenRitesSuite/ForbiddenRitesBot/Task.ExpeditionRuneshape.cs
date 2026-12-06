@@ -183,6 +183,30 @@ namespace ForbiddenRitesSuite.Bot
             return false;
         }
 
+        private static int ScoreClassicExpeditionRelic(ExpeditionRemnant rem, string fallbackText)
+        {
+            string combined = fallbackText ?? string.Empty;
+            try
+            {
+                if (rem?.Infos != null)
+                    combined += " " + string.Join(" ", rem.Infos.Where(s => !string.IsNullOrWhiteSpace(s)));
+            }
+            catch { }
+
+            if (combined.Contains("Logbook", StringComparison.OrdinalIgnoreCase) ||
+                combined.Contains("Quantity of Items", StringComparison.OrdinalIgnoreCase))
+                return 360;
+            if (combined.Contains("Currency", StringComparison.OrdinalIgnoreCase) ||
+                combined.Contains("Runic Monster", StringComparison.OrdinalIgnoreCase) ||
+                combined.Contains("Additional", StringComparison.OrdinalIgnoreCase))
+                return 310;
+            if (combined.Contains("Rarity of Items", StringComparison.OrdinalIgnoreCase) ||
+                combined.Contains("Artifact", StringComparison.OrdinalIgnoreCase) ||
+                combined.Contains("Pack Size", StringComparison.OrdinalIgnoreCase))
+                return 260;
+            return 160;
+        }
+
         private static void CollectClassicExpeditionMarkers(
             out List<(Vector2i Pos, int Weight, string Kind)> targets,
             out List<Vector2i> forbiddenRelicPositions)
@@ -275,7 +299,7 @@ namespace ForbiddenRitesSuite.Bot
                     continue;
 
                 if (isRelic)
-                    targets.Add((pos, 180, "Relic"));
+                    targets.Add((pos, ScoreClassicExpeditionRelic(obj as ExpeditionRemnant, $"{name} {meta}"), "Relic"));
                 else if (obj is ExpeditionRemnant ||
                          meta.Contains("Expedition2", StringComparison.OrdinalIgnoreCase) ||
                          meta.Contains("RuneEncounter", StringComparison.OrdinalIgnoreCase) ||
@@ -420,7 +444,7 @@ namespace ForbiddenRitesSuite.Bot
                             continue;
 
                         int adjustedWeight = t.Kind == "Relic"
-                            ? (earlyChain ? 260 : 90)
+                            ? (earlyChain ? (int)(t.Weight * 1.45) : (int)(t.Weight * 0.55))
                             : (earlyChain ? (int)(t.Weight * 0.7) : (int)(t.Weight * 1.25));
                         score += adjustedWeight;
                     }
@@ -431,6 +455,34 @@ namespace ForbiddenRitesSuite.Bot
                         float minUncoveredDist = uncoveredTargets.Min(t => t.Pos.Distance(evalPos));
                         score += (int)Math.Max(0, 25f - minUncoveredDist * 0.1f);
                     }
+
+                    // Hypothetical 2-hop chain look-ahead (EvaluatePosition(chainStart, candidate, plannedExplosives))
+                    // so greedy early placements don't dead-end the remaining explosive chain.
+                    if (planner != null && currentEnc.ExplosivesRemaining > 1)
+                    {
+                        var nextTargets = uncoveredTargets
+                            .Where(t => t.Pos.Distance(evalPos) > 32f && t.Pos.Distance(evalPos) <= maxChainDist + 10)
+                            .OrderByDescending(t => t.Weight)
+                            .Take(3)
+                            .ToList();
+
+                        if (nextTargets.Count > 0)
+                        {
+                            var hypotheticalPlanned = new[] { evalPos };
+                            bool hasValidNextHop = false;
+                            foreach (var nt in nextTargets)
+                            {
+                                var nextEval = planner.EvaluatePosition(evalPos, nt.Pos, hypotheticalPlanned);
+                                if (nextEval.CanPlace)
+                                {
+                                    hasValidNextHop = true;
+                                    break;
+                                }
+                            }
+                            score += hasValidNextHop ? 35 : -30;
+                        }
+                    }
+
                     if (score > bestScore)
                     {
                         bestScore = score;
@@ -1157,8 +1209,8 @@ namespace ForbiddenRitesSuite.Bot
             if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
                 return false;
 
-            // Defer Expedition placement/detonation while timed Delirium Mirror fog is active so we don't lose the fog timer.
-            if (AtlasProgressionService.IsTimedDeliriumMirrorSprintActive())
+            // Defer Expedition placement/detonation while timed Delirium Mirror fog or Travel-Node BossRush is active.
+            if (AtlasProgressionService.IsBossRushSprintActive())
                 return false;
 
             try
@@ -1421,6 +1473,40 @@ namespace ForbiddenRitesSuite.Bot
                         var indicator = LokiPoe.ObjectManager.GetExpeditionPlacementIndicator();
                         indicatorEnabled = indicator != null && indicator.IsMarkerEnabled;
                         indicatorPos = indicator?.Position ?? Vector2i.Zero;
+
+                        if (!indicatorEnabled)
+                        {
+                            // Fast radial nudge when bestPos hits a tiny obstacle or edge of MaxPlacementDistance
+                            var toStart = new Vector2(enc.ChainStartPosition.X - bestPos.X, enc.ChainStartPosition.Y - bestPos.Y);
+                            float len = (float)Math.Sqrt(toStart.X * toStart.X + toStart.Y * toStart.Y);
+                            Vector2i inward = len > 1f
+                                ? new Vector2i(bestPos.X + (int)(toStart.X / len * 12f), bestPos.Y + (int)(toStart.Y / len * 12f))
+                                : bestPos;
+                            var nudges = new[]
+                            {
+                                inward,
+                                new Vector2i(bestPos.X + 12, bestPos.Y),
+                                new Vector2i(bestPos.X - 12, bestPos.Y),
+                                new Vector2i(bestPos.X, bestPos.Y + 12),
+                                new Vector2i(bestPos.X, bestPos.Y - 12),
+                                new Vector2i(bestPos.X + 16, bestPos.Y + 16),
+                                new Vector2i(bestPos.X - 16, bestPos.Y - 16),
+                                new Vector2i(bestPos.X + 16, bestPos.Y - 16),
+                                new Vector2i(bestPos.X - 16, bestPos.Y + 16)
+                            };
+                            foreach (var nudgePos in nudges)
+                            {
+                                LokiPoe.Input.MoveMouseToWorldPos("Expedition", nudgePos);
+                                await Coroutine.Sleep(65);
+                                indicator = LokiPoe.ObjectManager.GetExpeditionPlacementIndicator();
+                                if (indicator != null && indicator.IsMarkerEnabled)
+                                {
+                                    indicatorEnabled = true;
+                                    indicatorPos = indicator.Position;
+                                    break;
+                                }
+                            }
+                        }
                         int maxChainDist = expSnap.MaxPlacementDistance > 0 ? expSnap.MaxPlacementDistance : 90;
                         bool indicatorValid = indicatorEnabled &&
                             (planner != null
@@ -1703,8 +1789,8 @@ namespace ForbiddenRitesSuite.Bot
             // because PoE2 Runes of Aldur remnants inside an Expedition site cannot complete until the explosive chain detonates and waves clear!
             Vector2i myPos = LokiPoe.MyPosition;
 
-            // Yield Expedition/Runeshapes during active timed Delirium Mirror Boss Rush so we push straight to the Map Boss
-            if (AtlasProgressionService.IsTimedDeliriumMirrorSprintActive())
+            // Yield Expedition/Runeshapes during active timed Delirium Mirror or Travel-Node BossRush so we push straight to the Map Boss
+            if (AtlasProgressionService.IsBossRushSprintActive())
             {
                 if (LokiPoe.InGameState.RuneshapeConbinationsUi.IsOpened)
                 {

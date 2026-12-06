@@ -30,10 +30,19 @@ description: >-
   - `LokiPoe.InGameState.RelicLockerUi`: `IsOpened`, `InventoryControl`, `Close()`.
   - `StashUi.RelicTab` / `GuildStashUi.RelicTab` (7 relic types: `Urn`, `Amphora`, `Vase`, `Seal`, `Coffer`, `Tapestry`, `Incense`).
 - **Floor Map & Room Selection**:
-  - `LokiPoe.Elements.TrialOfSeckhemasMapElement`: `Title`, `Rooms`, `EnterButtonElement`, `LeaveButtonElement`, `RelicEffects`.
+  - `LokiPoe.InGameState.TrialOfSeckhemasMapUi` (**`static` class** — never assign to a local `var`): `IsOpened`, `Title`, `Rooms`, `SacredWater`, `BronzeKeys`, `SilverKeys`, `GoldKeys`, `CanEnter`, `CanLeave`, `SelectRoom(int col, int row)`, `Enter()`, `Leave()`, `Close()`.
   - `LokiPoe.Elements.TrialOfSeckhemasRoom`: `Column`, `Row`, `Name`, `HasDetails`, `Descriptions`, `CanSelect`.
-- **Implementation Blueprint (`SekhemasTrialTask`)**:
-  1. Interact with `Relic Altar` (`{874, 418}`) -> insert Barya + Honour-Res/Max-Honour Relics -> `Confirm()` -> enter Trial Portal.
-  2. On each room transition, read `TrialOfSeckhemasMapElement.Rooms` (`CanSelect == true`), score by `Ritual > Chalice > Hourglass` while filtering lethal Afflictions, click `EnterButtonElement`.
-  3. Clear room objective (`Ritual`/`Chalice`/`Hourglass` combat kiting; `Gauntlet`/`Escape` lever/crystal Sprint pathing).
-  4. At Floor Boss end: interact with `Altar of Ascendancy`, open Bronze/Silver/Gold/Royal Key Chests, exit via portal.
+- **Balbala Boon Shop & Ascendancy**:
+  - `LokiPoe.InGameState.NPCBuyWindowUi`: `IsOpened`, `InventoryControl`, `HighlightedItems` (PoE2 merchant/Boon window — **not** `PurchaseUi`, which does not exist, and **not** `ShopUi`).
+  - `LokiPoe.InstanceInfo.TotalAscendencyPoints` (`uint`, spelled `Ascendency` — cast to `(int)` when comparing).
+  - `LokiPoe.InGameState.AscendancyUi`: `IsOpened`, `AvailableClasses`, `Ascend(...)`.
+  - `LokiPoe.InGameState.WorldUi`: `TakeWaypoint("G2_13", false, 5, true)` with `GoToSekhemaTrial()` fallback.
+
+## 4. Implementation & Compiler Gotchas (`Task.SekhemasTrial.cs`)
+- **Namespace Ambiguities**: When `DreamPoeBot.Loki.Components`, `DreamPoeBot.Loki.Game.Objects`, and `System.Windows.Forms` (for `Keys`) are imported together, explicitly qualify:
+  - `DreamPoeBot.Loki.Game.Objects.AreaTransition` and `DreamPoeBot.Loki.Game.Objects.Chest`
+  - `DreamPoeBot.Loki.Bot.Message` in `ITask.Message(...)` (plus `Logic(Logic)` for `ILogicProvider`).
+- **Mouse Positioning**: `LokiPoe.Input` has no `SetMousePos`; use `MouseManager.SetMousePos("Tag", new Vector2(x, y), false)` before directional `Keys.Space` dodge-rolls.
+- **Auto-Trigger & Routing Contract**:
+  - `SekhemasTrialTask.IsActivelySeekingSekhemas()` returns `true` when `EnableSekhemasTrial` is enabled with a qualifying Barya, **or** when `AutoRunCampaignSekhemasAscendancy` is enabled, `TotalAscendencyPoints < 8`, and inventory holds a `Balbala's Barya` or `Djinn Barya` matching an uncompleted Ascendancy tier (`0` pts at Lv `22+`, `< 4` at Lv `45+`, `< 6` at Lv `60+`, `< 8` at Lv `75+`).
+  - Keep `!SekhemasTrialTask.IsActivelySeekingSekhemas()` guards in `Task.TownQuest.cs` and `Task.ZoneExplorer.cs` alongside `!TrialOfChaosTask.IsActivelySeekingTempleOfChaos()` so speedrun/endgame routing does not override `G2_13` travel.

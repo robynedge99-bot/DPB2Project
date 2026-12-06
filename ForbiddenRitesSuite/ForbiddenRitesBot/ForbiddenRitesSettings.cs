@@ -75,6 +75,7 @@ namespace ForbiddenRitesSuite.Bot
         private bool _enableAutoCrafting = true;
         private bool _enableTier2OmenAndPerfectOrbCrafting = true;
         private bool _enableTier3ProfitPlanHighCurrency = false;
+        private bool _autoActivateOmenOfAmelioration = true;
         private int _craftingBatchMapInterval = 5;
         private int _craftingBatchMinCandidates = 6;
         private int _minExaltReserveForTier2Crafting = 50;
@@ -83,6 +84,7 @@ namespace ForbiddenRitesSuite.Bot
         private string _targetAmuletInstilNotable = string.Empty;
         private bool _prioritizeDeliriumDecanterUnlock = true;
         private string _atlasStrategyProfile = "AutoFromFlags";
+        private bool _farmDuplicateBossKeys = false;
 
         // Autonomous Whisper Trade Seller Settings
         private TradeSellerMode _tradeSellerMode = TradeSellerMode.DryRunLogOnly;
@@ -663,6 +665,13 @@ namespace ForbiddenRitesSuite.Bot
             set { if (_enableTier3ProfitPlanHighCurrency != value) { _enableTier3ProfitPlanHighCurrency = value; NotifyPropertyChanged(() => EnableTier3ProfitPlanHighCurrency); } }
         }
 
+        [DefaultValue(true)]
+        public bool AutoActivateOmenOfAmelioration
+        {
+            get => _autoActivateOmenOfAmelioration;
+            set { if (_autoActivateOmenOfAmelioration != value) { _autoActivateOmenOfAmelioration = value; NotifyPropertyChanged(() => AutoActivateOmenOfAmelioration); } }
+        }
+
         [DefaultValue(5)]
         public int CraftingBatchMapInterval
         {
@@ -730,6 +739,13 @@ namespace ForbiddenRitesSuite.Bot
                     NotifyPropertyChanged(() => AtlasStrategyProfile);
                 }
             }
+        }
+
+        [DefaultValue(false)]
+        public bool FarmDuplicateBossKeys
+        {
+            get => _farmDuplicateBossKeys;
+            set { if (_farmDuplicateBossKeys != value) { _farmDuplicateBossKeys = value; NotifyPropertyChanged(() => FarmDuplicateBossKeys); } }
         }
 
         [DefaultValue(TradeSellerMode.DryRunLogOnly)]

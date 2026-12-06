@@ -150,6 +150,7 @@ namespace ForbiddenRitesSuite.Bot
         private readonly Stopwatch _wrongZonePortalSw = new Stopwatch();
         private static ZoneExplorerTask _activeInstance;
         private bool _frontierExhaustedForCurrentArea;
+        private readonly Stopwatch _frontierZeroHoldSw = new Stopwatch();
         private readonly Stopwatch _gridExhaustedCooldownSw = new Stopwatch();
         private Vector2i _gridExhaustedPos = Vector2i.Zero;
         private Vector2i _activeMinimapPoiPos = Vector2i.Zero;
@@ -669,7 +670,7 @@ namespace ForbiddenRitesSuite.Bot
         {
             // During Delirium Mirror Sprint or when a Unique Map Boss is visible, fast-travel ONLY toward the Boss/BossArena,
             // never backward to a stale grid waypoint (which can teleport out of the fog or away from the boss!).
-            bool deliriumSprint = LokiPoe.CurrentWorldArea?.IsMap == true && AtlasProgressionService.IsTimedDeliriumMirrorSprintActive();
+            bool deliriumSprint = LokiPoe.CurrentWorldArea?.IsMap == true && AtlasProgressionService.IsBossRushSprintActive();
             var liveBoss = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
                 .Where(m => m != null && m.IsValid && !m.IsDead && m.IsHostile && m.Rarity == Rarity.Unique &&
                             !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) &&
@@ -679,6 +680,28 @@ namespace ForbiddenRitesSuite.Bot
             if (liveBoss != null)
             {
                 return liveBoss.Distance > 300f ? liveBoss.Position : Vector2i.Zero;
+            }
+            if (LokiPoe.CurrentWorldArea?.IsMap == true)
+            {
+                try
+                {
+                    var bossIcon = LokiPoe.InstanceInfo.MinimapIcons?
+                        .FirstOrDefault(i => i != null && i.MinimapIcon != null && i.LastSeenPosition != Vector2i.Zero &&
+                                             IsValidLiveBossMinimapIcon(i.MinimapIcon.Name, i.NetworkObject) &&
+                                             !LootAndInteractTask.IsPoiCompletedOrBlacklisted(i.NetworkObject?.Id ?? 0, i.LastSeenPosition) &&
+                                             !IsAlreadyVisited(i.LastSeenPosition, 55) &&
+                                             !IsUnreachablePosition(i.LastSeenPosition, 42));
+                    if (bossIcon != null)
+                        return myPos.Distance(bossIcon.LastSeenPosition) > 300f ? bossIcon.LastSeenPosition : Vector2i.Zero;
+
+                    if (!deliriumSprint &&
+                        _activeMinimapPoiPos != Vector2i.Zero &&
+                        !IsAlreadyVisited(_activeMinimapPoiPos, 55) &&
+                        !LootAndInteractTask.IsPoiCompletedOrBlacklisted(0, _activeMinimapPoiPos) &&
+                        !IsUnreachablePosition(_activeMinimapPoiPos, 42))
+                        return myPos.Distance(_activeMinimapPoiPos) > 300f ? _activeMinimapPoiPos : Vector2i.Zero;
+                }
+                catch { }
             }
             if (deliriumSprint)
             {
@@ -697,7 +720,9 @@ namespace ForbiddenRitesSuite.Bot
             {
                 var questLm = _zoneLandmarks
                     .Where(l => l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus)
-                    .Where(l => !IsQuestOrBossLandmarkVisited(l, 55))
+                    .Where(l => !IsQuestOrBossLandmarkVisited(l, 55) &&
+                                !IsLandmarkSuppressed(l.WalkablePosition) &&
+                                !IsUnreachablePosition(l.WalkablePosition, 42))
                     .OrderBy(l => myPos.Distance(l.WalkablePosition))
                     .FirstOrDefault();
                 if (questLm != null)
@@ -1158,6 +1183,83 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
             return false;
+        }
+
+        public static bool IsLiveBossMinimapIconName(string iconName)
+        {
+            if (string.IsNullOrEmpty(iconName))
+                return false;
+            if (!iconName.Contains("Boss", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (iconName.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase) ||
+                iconName.Contains("Arena", StringComparison.OrdinalIgnoreCase) ||
+                iconName.Contains("Door", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return true;
+        }
+
+        public static bool IsValidLiveBossMinimapIcon(string iconName, NetworkObject networkObject)
+        {
+            if (!IsLiveBossMinimapIconName(iconName))
+                return false;
+            if (networkObject != null)
+            {
+                if (!(networkObject is Monster bm) || !bm.IsValid || bm.IsDead)
+                    return false;
+            }
+            return true;
+        }
+
+        public static bool IsDeliriumBossRushLandmark(Poe2RadarLandmarkScanner.DiscoveredLandmark landmark)
+        {
+            if (landmark == null || landmark.Category != Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus)
+                return false;
+            string label = landmark.Label ?? string.Empty;
+            string tilePath = landmark.TilePath ?? string.Empty;
+            return label.Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
+                   label.Contains("Arena", StringComparison.OrdinalIgnoreCase) ||
+                   label.Contains("BossLeaguePrecursorBeacon", StringComparison.OrdinalIgnoreCase) ||
+                   tilePath.Contains("BossLeaguePrecursorBeacon", StringComparison.OrdinalIgnoreCase) ||
+                   tilePath.Contains("Boss", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsBossLeaguePrecursorBeaconLandmark(Poe2RadarLandmarkScanner.DiscoveredLandmark landmark)
+        {
+            if (landmark == null)
+                return false;
+            string label = landmark.Label ?? string.Empty;
+            string tilePath = landmark.TilePath ?? string.Empty;
+            return label.Contains("BossLeaguePrecursorBeacon", StringComparison.OrdinalIgnoreCase) ||
+                   tilePath.Contains("BossLeaguePrecursorBeacon", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsFalseMapBossArenaArrival(
+            Poe2RadarLandmarkScanner.DiscoveredLandmark landmark,
+            Vector2i myPos,
+            IEnumerable<Vector2i> aliveUniqueBossPositions)
+        {
+            if (landmark == null || landmark.WalkablePosition == Vector2i.Zero)
+                return false;
+            string label = landmark.Label ?? string.Empty;
+            string tilePath = landmark.TilePath ?? string.Empty;
+            bool isMapBossArena = label.Contains("MapBossArena", StringComparison.OrdinalIgnoreCase) ||
+                                  tilePath.Contains("MapBossArena", StringComparison.OrdinalIgnoreCase);
+            if (!isMapBossArena)
+                return false;
+            if (myPos.Distance(landmark.WalkablePosition) > 100f)
+                return false;
+            if (aliveUniqueBossPositions != null)
+            {
+                foreach (var bossPos in aliveUniqueBossPositions)
+                {
+                    if (bossPos != Vector2i.Zero &&
+                        (landmark.WalkablePosition.Distance(bossPos) <= 140f || myPos.Distance(bossPos) <= 140f))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
 
         private static Vector2i GetQuestOrBossLandmarkTarget(Poe2RadarLandmarkScanner.DiscoveredLandmark lm)
@@ -1652,6 +1754,7 @@ namespace ForbiddenRitesSuite.Bot
 
             bool activeRuneshapeEncounter = !speedrunExplorerRush && ExpeditionRuneshapeTask.HasActiveRuneshapeEncounter(LokiPoe.LocalData.AreaHash, myPos);
             bool activeEssenceEncounter = LootAndInteractTask.HasActiveEssenceEncounter(LokiPoe.LocalData.AreaHash, myPos);
+            bool activeStrongboxEncounter = !speedrunExplorerRush && LootAndInteractTask.HasActiveStrongboxEncounter(LokiPoe.LocalData.AreaHash, myPos);
             Vector2i activeBreachAnchor = Vector2i.Zero;
             Vector2i activeAbyssAnchor = Vector2i.Zero;
             if (!speedrunExplorerRush)
@@ -1660,7 +1763,7 @@ namespace ForbiddenRitesSuite.Bot
                 LootAndInteractTask.HasActiveAbyssEncounter(LokiPoe.LocalData.AreaHash, myPos, out activeAbyssAnchor);
             }
 
-            bool localEncounterActive = activeBossNearby || activeRuneshapeEncounter || activeEssenceEncounter || activeBreachAnchor != Vector2i.Zero || activeAbyssAnchor != Vector2i.Zero || LokiPoe.ObjectManager.Objects.Any(o =>
+            bool localEncounterActive = activeBossNearby || activeRuneshapeEncounter || activeEssenceEncounter || activeStrongboxEncounter || activeBreachAnchor != Vector2i.Zero || activeAbyssAnchor != Vector2i.Zero || LokiPoe.ObjectManager.Objects.Any(o =>
                 o != null && o.IsValid &&
                 ((!speedrunExplorerRush && o.Distance <= 35f && o is ExpeditionRemnant rem &&
                   !ExpeditionRuneshapeTask.IsRemnantCompletedOrBlacklisted(rem.Id, rem.Position) &&
@@ -1699,15 +1802,17 @@ namespace ForbiddenRitesSuite.Bot
                     await Coroutine.Sleep(40);
                     return true;
                 }
-                if ((activeRuneshapeEncounter || activeEssenceEncounter || activeBreachAnchor != Vector2i.Zero || activeAbyssAnchor != Vector2i.Zero || activeRitualHold) && !hasNearbyHostiles)
+                if ((activeRuneshapeEncounter || activeEssenceEncounter || activeStrongboxEncounter || activeBreachAnchor != Vector2i.Zero || activeAbyssAnchor != Vector2i.Zero || activeRitualHold) && !hasNearbyHostiles)
                 {
                     Vector2i anchorCenter = activeRuneshapeEncounter
                         ? ExpeditionRuneshapeTask.GetActiveRuneshapeCenter()
                         : (activeEssenceEncounter
                             ? LootAndInteractTask.GetActiveEssenceCenter()
-                            : (activeBreachAnchor != Vector2i.Zero
-                                ? activeBreachAnchor
-                                : (activeAbyssAnchor != Vector2i.Zero ? activeAbyssAnchor : activeRitualCenter)));
+                            : (activeStrongboxEncounter
+                                ? LootAndInteractTask.GetActiveStrongboxCenter()
+                                : (activeBreachAnchor != Vector2i.Zero
+                                    ? activeBreachAnchor
+                                    : (activeAbyssAnchor != Vector2i.Zero ? activeAbyssAnchor : activeRitualCenter))));
                     float stragglerRadius = activeBreachAnchor != Vector2i.Zero
                         ? 140f
                         : (activeAbyssAnchor != Vector2i.Zero
@@ -2222,7 +2327,18 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         _zoneLandmarks.Add(poi);
                     }
-                    if (myPos.Distance(poi.WalkablePosition) <= 450f &&
+                    bool deferSleepingPoiForDelirium = inEndgameMapZone &&
+                        AtlasProgressionService.IsBossRushSprintActive() &&
+                        poi.Category != Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus;
+                    if (deferSleepingPoiForDelirium)
+                    {
+                        int deferKey = poi.WalkablePosition != Vector2i.Zero
+                            ? HashCode.Combine(poi.WalkablePosition.X, poi.WalkablePosition.Y, poi.Label ?? string.Empty)
+                            : (poi.Label ?? string.Empty).GetHashCode();
+                        AtlasProgressionService.RecordPoiDeferred(currentHash, deferKey);
+                    }
+                    if (!deferSleepingPoiForDelirium &&
+                        myPos.Distance(poi.WalkablePosition) <= 450f &&
                         !IsAlreadyVisited(poi.WalkablePosition, 45) &&
                         _waypoints.All(w => w.Distance(poi.WalkablePosition) > 45))
                     {
@@ -2507,6 +2623,81 @@ namespace ForbiddenRitesSuite.Bot
                                 LokiPoe.CurrentWorldArea?.Name, returnExit.Name, returnExit.Position);
                             if (await TryTakeAreaTransitionAsync(returnExit, $"Sub-Area return exit '{returnExit.Name}'"))
                                 return true;
+                        }
+                        else if (string.Equals(subId, "IncursionTemple", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(subName, "Atziri's Temple", StringComparison.OrdinalIgnoreCase))
+                        {
+                            NetworkObject portalExit = LokiPoe.ObjectManager.GetObjectsByType<Portal>()
+                                .FirstOrDefault(p => p != null && p.IsValid && p.IsTargetable);
+                            if (portalExit == null)
+                            {
+                                portalExit = LokiPoe.ObjectManager.Objects
+                                    .FirstOrDefault(p =>
+                                    {
+                                        if (p == null || !p.IsValid || !p.IsTargetable)
+                                            return false;
+                                        if (p is Monster || p is Effect || p is Npc || p is WorldItem || p is Player || p is Chest)
+                                            return false;
+                                        string n = p.Name ?? string.Empty;
+                                        string m = p.Metadata ?? string.Empty;
+                                        return n.Contains("Vaal Ruins", StringComparison.OrdinalIgnoreCase) ||
+                                               m.Contains("HubTransition", StringComparison.OrdinalIgnoreCase) ||
+                                               m.Contains("IncursionHub", StringComparison.OrdinalIgnoreCase);
+                                    });
+                            }
+                            if (portalExit != null)
+                            {
+                                if (portalExit.Distance > 25f)
+                                {
+                                    Vector2i pDest = ExilePather.IsWalkable(portalExit.Position)
+                                        ? portalExit.Position
+                                        : ExilePather.FastWalkablePositionFor(portalExit.Position, 25, true);
+                                    if (pDest == Vector2i.Zero) pDest = portalExit.Position;
+                                    PlayerMoverManager.Current?.MoveTowards(pDest);
+                                    await Coroutine.Sleep(100);
+                                    return true;
+                                }
+                                Log.InfoFormat("[ZoneExplorerTask] IncursionTemple cleared — taking return portal '{0}' (Type={1}) @ {2}.",
+                                    portalExit.Name, portalExit.GetType().Name, portalExit.Position);
+                                await Coroutines.FinishCurrentAction(true);
+                                await Coroutines.InteractWith(portalExit, false);
+                                for (int w = 0; w < 8; w++)
+                                {
+                                    await Coroutine.Sleep(250);
+                                    if (!LokiPoe.IsInGame || LokiPoe.StateManager.IsAreaLoadingStateActive || LokiPoe.LocalData.AreaHash != currentHash)
+                                        break;
+                                }
+                                return true;
+                            }
+
+                            Vector2i exitWalkTarget = Vector2i.Zero;
+                            try
+                            {
+                                var entranceIcon = LokiPoe.InstanceInfo.MinimapIcons?
+                                    .FirstOrDefault(i => i != null && i.MinimapIcon != null &&
+                                                         i.LastSeenPosition != Vector2i.Zero &&
+                                                         string.Equals(i.MinimapIcon.Name, "Entrance", StringComparison.OrdinalIgnoreCase));
+                                if (entranceIcon != null)
+                                    exitWalkTarget = entranceIcon.LastSeenPosition;
+                            }
+                            catch { }
+                            if (exitWalkTarget == Vector2i.Zero)
+                                exitWalkTarget = _zoneEntryOrigin;
+
+                            if (exitWalkTarget != Vector2i.Zero && myPos.Distance(exitWalkTarget) > 35f && PlayerMoverManager.Current != null)
+                            {
+                                Vector2i originWalk = ExilePather.IsWalkable(exitWalkTarget)
+                                    ? exitWalkTarget
+                                    : ExilePather.FastWalkablePositionFor(exitWalkTarget, 35, true);
+                                if (originWalk != Vector2i.Zero && originWalk.Distance(myPos) > 15f)
+                                {
+                                    Log.InfoFormat("[ZoneExplorerTask] IncursionTemple cleared — walking back toward Entrance/origin {0} (dist={1:F0}) to find Vaal Ruins exit...",
+                                        originWalk, originWalk.Distance(myPos));
+                                    PlayerMoverManager.Current.MoveTowards(originWalk);
+                                    await Coroutine.Sleep(150);
+                                    return true;
+                                }
+                            }
                         }
                     }
                 }
@@ -2810,7 +3001,9 @@ namespace ForbiddenRitesSuite.Bot
                     Vector2i pathStart = ExilePather.IsWalkable(myPos) ? myPos : ExilePather.FastWalkablePositionFor(myPos, 25, true);
                     if (pathStart == Vector2i.Zero) pathStart = myPos;
 
-                    var mainForwardTransition = LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
+                    var mainForwardTransition = (isEndgameMap && AtlasProgressionService.IsBossRushSprintActive())
+                        ? null
+                        : LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
                         .Where(t => t != null && t.IsValid && t.IsTargetable &&
                                     !_visitedTransitions.Contains(t.Id) &&
                                     !IsArrivalOriginTransition(t) &&
@@ -3265,6 +3458,15 @@ namespace ForbiddenRitesSuite.Bot
                 !(ForbiddenRitesSettings.Instance.EnableDedicatedFarm &&
                   string.Equals(LokiPoe.CurrentWorldArea?.Id, "G4_10", StringComparison.OrdinalIgnoreCase)))
             {
+                bool blockedByPlatformLever = LokiPoe.ObjectManager.Objects.Any(o =>
+                    o != null && o.IsValid && o.IsTargetable && o.Distance <= 120f &&
+                    (o.Metadata ?? string.Empty).Contains("BossPlatformLever", StringComparison.OrdinalIgnoreCase) &&
+                    !LootAndInteractTask.IsStateMachineActivated(o));
+                if (blockedByPlatformLever)
+                {
+                    _inactiveBossCooldownUntilMs[reachableUniqueBoss.Id] = bossNowMs + 5000;
+                    return false;
+                }
                 Vector2i bossWalk = ExilePather.IsWalkable(reachableUniqueBoss.Position)
                     ? reachableUniqueBoss.Position
                     : ExilePather.FastWalkablePositionFor(reachableUniqueBoss.Position, 35, true);
@@ -3288,7 +3490,74 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
-            bool deliriumBossRush = inEndgameMapZone && AtlasProgressionService.IsTimedDeliriumMirrorSprintActive();
+            // 1c-ter. IncursionTemple Active-Room Rush: directly target Incursion*Active / Boss MinimapIcons instead of blind grid wandering
+            if (string.Equals(LokiPoe.CurrentWorldArea?.Id, "IncursionTemple", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var activeRoomIcon = LokiPoe.InstanceInfo.MinimapIcons?
+                        .Where(i =>
+                        {
+                            if (i == null || i.MinimapIcon == null || i.LastSeenPosition == Vector2i.Zero)
+                                return false;
+                            string iconName = i.MinimapIcon.Name ?? string.Empty;
+                            if (iconName.Contains("Inactive", StringComparison.OrdinalIgnoreCase) ||
+                                iconName.Equals("Entrance", StringComparison.OrdinalIgnoreCase) ||
+                                iconName.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase) ||
+                                iconName.Contains("StoryGlyph", StringComparison.OrdinalIgnoreCase))
+                                return false;
+                            bool isBoss = iconName.Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
+                                          iconName.Contains("Atziri", StringComparison.OrdinalIgnoreCase) ||
+                                          iconName.Contains("Architect", StringComparison.OrdinalIgnoreCase);
+                            bool isActiveRoom = iconName.StartsWith("Incursion", StringComparison.OrdinalIgnoreCase) &&
+                                                iconName.EndsWith("Active", StringComparison.OrdinalIgnoreCase);
+                            if (!isBoss && !isActiveRoom)
+                                return false;
+                            int objId = i.NetworkObject?.Id ?? 0;
+                            if (LootAndInteractTask.IsPoiCompletedOrBlacklisted(objId, i.LastSeenPosition))
+                                return false;
+                            return myPos.Distance(i.LastSeenPosition) > 45f &&
+                                   !IsAlreadyVisited(i.LastSeenPosition, 55) &&
+                                   !IsUnreachablePosition(i.LastSeenPosition, 42) &&
+                                   !_stuckPocketZones.Any(z => z.Pos.Distance(i.LastSeenPosition) <= 85f);
+                        })
+                        .OrderByDescending(i =>
+                        {
+                            string n = i.MinimapIcon.Name ?? string.Empty;
+                            return (n.Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
+                                    n.Contains("Atziri", StringComparison.OrdinalIgnoreCase) ||
+                                    n.Contains("Architect", StringComparison.OrdinalIgnoreCase)) ? 1 : 0;
+                        })
+                        .ThenBy(i => myPos.Distance(i.LastSeenPosition))
+                        .FirstOrDefault();
+
+                    if (activeRoomIcon != null && PlayerMoverManager.Current != null)
+                    {
+                        Vector2i targetPos = activeRoomIcon.LastSeenPosition;
+                        Vector2i walkPos = ExilePather.IsWalkable(targetPos)
+                            ? targetPos
+                            : ExilePather.FastWalkablePositionFor(targetPos, 30, true);
+                        if (walkPos != Vector2i.Zero && ExilePather.PathExistsBetween(myPos, walkPos))
+                        {
+                            if (PlayerMoverManager.Current.MoveTowards(walkPos))
+                            {
+                                if (!_bossHuntLogSw.IsRunning || _bossHuntLogSw.ElapsedMilliseconds >= 5000)
+                                {
+                                    _bossHuntLogSw.Restart();
+                                    Log.InfoFormat("[ZoneExplorerTask] [IncursionTemple] Rushing active room '{0}' @ {1} (dist={2:F0})...",
+                                        activeRoomIcon.MinimapIcon.Name, walkPos, myPos.Distance(walkPos));
+                                }
+                                await Coroutine.Sleep(40);
+                                return true;
+                            }
+                            RecordUnreachablePosition(walkPos);
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            bool deliriumBossRush = inEndgameMapZone && AtlasProgressionService.IsBossRushSprintActive();
             if (deliriumBossRush && _deliriumBossRushRebuiltHash != currentHash)
             {
                 _deliriumBossRushRebuiltHash = currentHash;
@@ -3297,7 +3566,7 @@ namespace ForbiddenRitesSuite.Bot
                 Log.InfoFormat("[ZoneExplorerTask] [DeliriumBossRush] Active timed Delirium Mirror detected — clearing stale waypoints to rush straight toward the Map Boss!");
             }
 
-            // 1c-bis. Delirium Boss Rush: Rush Boss MinimapIcon or Boss Landmark FIRST ahead of Rares and Side POIs
+            // 1c-bis. Delirium Boss Rush: Rush Boss MinimapIcon or Boss/Beacon Landmark FIRST ahead of Rares and Side POIs
             if (deliriumBossRush &&
                 !TrialOfChaosTask.IsActivelySeekingTempleOfChaos() &&
                 !SekhemasTrialTask.IsActivelySeekingSekhemas() &&
@@ -3305,15 +3574,53 @@ namespace ForbiddenRitesSuite.Bot
             {
                 try
                 {
+                    // Ensure BossLeaguePrecursorBeacon / Boss SleepingObject landmarks are merged immediately during DeliriumBossRush
+                    try
+                    {
+                        var sleepingBossPois = Poe2RadarLandmarkScanner.ScanSleepingPois(_zoneEntryOrigin);
+                        string rushZoneId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
+                        bool skipVenomRush = Poe2CampaignSpeedrunRouter.GetActiveQuestTrackerTexts().Any(q =>
+                            q.Contains("Take a Venom Draught", StringComparison.OrdinalIgnoreCase));
+                        foreach (var sp in sleepingBossPois)
+                        {
+                            if (sp == null || ShouldIgnoreSleepingPoi(sp, rushZoneId, skipVenomRush))
+                                continue;
+                            if (IsDeliriumBossRushLandmark(sp) &&
+                                !_zoneLandmarks.Any(l => l != null && l.WalkablePosition.Distance(sp.WalkablePosition) <= 45f))
+                            {
+                                _zoneLandmarks.Add(sp);
+                            }
+                        }
+                    }
+                    catch { }
+
+                    // Collect alive Unique monster positions so false MapBossArena tile clusters can be dismissed immediately on arrival
+                    var aliveUniqueBossPositions = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                        .Where(m => m != null && m.IsValid && !m.IsDead && m.HealthPercent > 0f &&
+                                    m.IsHostile && m.Rarity == Rarity.Unique &&
+                                    !ForbiddenRitesSuite.Routine.ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m))
+                        .Select(m => m.Position)
+                        .ToList();
+
+                    foreach (var lm in _zoneLandmarks)
+                    {
+                        if (lm == null || IsQuestOrBossLandmarkVisited(lm, 48))
+                            continue;
+                        if (IsFalseMapBossArenaArrival(lm, myPos, aliveUniqueBossPositions))
+                        {
+                            _visitedQuestLandmarkPositions.Add(lm.WalkablePosition);
+                            _visitedPositions.Add(lm.WalkablePosition);
+                            Log.InfoFormat("[ZoneExplorerTask] [DeliriumBossRush] Arrived within 100f of '{0}' @ {1} (dist={2:F0}) with no Unique monster within 140f — marking visited and pivoting to next boss/beacon/frontier.",
+                                lm.Label, lm.WalkablePosition, myPos.Distance(lm.WalkablePosition));
+                        }
+                    }
+
                     var bossIcon = LokiPoe.InstanceInfo.MinimapIcons
                         .Where(i =>
                         {
                             if (i == null || i.MinimapIcon == null || i.LastSeenPosition == Vector2i.Zero)
                                 return false;
-                            string iconName = i.MinimapIcon.Name ?? string.Empty;
-                            if (!iconName.Contains("Boss", StringComparison.OrdinalIgnoreCase))
-                                return false;
-                            if (i.NetworkObject != null && i.NetworkObject.IsValid && !i.NetworkObject.IsTargetable)
+                            if (!IsValidLiveBossMinimapIcon(i.MinimapIcon.Name, i.NetworkObject))
                                 return false;
                             int objId = i.NetworkObject?.Id ?? 0;
                             if (LootAndInteractTask.IsPoiCompletedOrBlacklisted(objId, i.LastSeenPosition) ||
@@ -3359,15 +3666,14 @@ namespace ForbiddenRitesSuite.Bot
 
                     var bossLandmark = _zoneLandmarks
                         .Where(l => l != null &&
-                                    l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus &&
-                                    ((l.Label ?? string.Empty).Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
-                                     (l.Label ?? string.Empty).Contains("Arena", StringComparison.OrdinalIgnoreCase)) &&
+                                    IsDeliriumBossRushLandmark(l) &&
                                     !IsQuestOrBossLandmarkVisited(l, 48) &&
                                     !IsLandmarkSuppressed(l.WalkablePosition) &&
                                     !IsUnreachablePosition(l.WalkablePosition, 42) &&
                                     myPos.Distance(l.WalkablePosition) > 35f &&
                                     ExilePather.PathExistsBetween(myPos, l.WalkablePosition))
-                        .OrderBy(l => myPos.Distance(l.WalkablePosition))
+                        .OrderBy(l => IsBossLeaguePrecursorBeaconLandmark(l) ? 0 : 1)
+                        .ThenBy(l => myPos.Distance(l.WalkablePosition))
                         .FirstOrDefault();
                     if (bossLandmark != null && PlayerMoverManager.Current != null)
                     {
@@ -3386,13 +3692,70 @@ namespace ForbiddenRitesSuite.Bot
                         await Coroutine.Sleep(40);
                         return true;
                     }
+
+                    // Fallback for large/multi-tile maps (e.g. Digsite) where ExilePather.PathExistsBetween returns false at 1000f+ range:
+                    // advance toward the discovered Boss/Beacon landmark via the reachable frontier waypoint closest to it, or a 220f directional step.
+                    var distantBossLandmark = _zoneLandmarks
+                        .Where(l => l != null &&
+                                    IsDeliriumBossRushLandmark(l) &&
+                                    !IsQuestOrBossLandmarkVisited(l, 48) &&
+                                    !IsLandmarkSuppressed(l.WalkablePosition) &&
+                                    myPos.Distance(l.WalkablePosition) > 35f)
+                        .OrderBy(l => IsBossLeaguePrecursorBeaconLandmark(l) ? 0 : 1)
+                        .ThenBy(l => myPos.Distance(l.WalkablePosition))
+                        .FirstOrDefault();
+                    if (distantBossLandmark != null && PlayerMoverManager.Current != null)
+                    {
+                        Vector2i targetBossPos = distantBossLandmark.WalkablePosition;
+                        Vector2i stepDest = _waypoints
+                            .Where(w => w != Vector2i.Zero && myPos.Distance(w) >= 25f &&
+                                        !IsUnreachablePosition(w, 42) &&
+                                        w.Distance(targetBossPos) + 30f < myPos.Distance(targetBossPos) &&
+                                        ExilePather.PathExistsBetween(myPos, w))
+                            .OrderBy(w => w.Distance(targetBossPos))
+                            .FirstOrDefault();
+
+                        if (stepDest == Vector2i.Zero)
+                        {
+                            float dx = targetBossPos.X - myPos.X;
+                            float dy = targetBossPos.Y - myPos.Y;
+                            float len = (float)Math.Sqrt(dx * dx + dy * dy);
+                            if (len > 1f)
+                            {
+                                float stepLen = Math.Min(220f, len);
+                                var rawStep = new Vector2i(
+                                    myPos.X + (int)(dx / len * stepLen),
+                                    myPos.Y + (int)(dy / len * stepLen));
+                                var walkStep = ExilePather.FastWalkablePositionFor(rawStep, 60, true);
+                                if (walkStep != Vector2i.Zero &&
+                                    !IsUnreachablePosition(walkStep, 42) &&
+                                    ExilePather.PathExistsBetween(myPos, walkStep))
+                                {
+                                    stepDest = walkStep;
+                                }
+                            }
+                        }
+
+                        if (stepDest != Vector2i.Zero && PlayerMoverManager.Current.MoveTowards(stepDest))
+                        {
+                            if (!_bossHuntLogSw.IsRunning || _bossHuntLogSw.ElapsedMilliseconds >= 5000)
+                            {
+                                _bossHuntLogSw.Restart();
+                                Log.InfoFormat("[ZoneExplorerTask] [DeliriumBossRush] Advancing toward Boss Landmark '{0}' @ {1} via {2} (dist={3:F0})...",
+                                    distantBossLandmark.Label, targetBossPos, stepDest, myPos.Distance(targetBossPos));
+                            }
+                            await Coroutine.Sleep(40);
+                            return true;
+                        }
+                    }
                 }
                 catch { }
             }
 
             // 1d. Endgame Map Rushing: Beeline to any reachable alive Rare monster in ObjectManager (45f..260f) so Rares are never skipped
-            // (During Delirium Boss Rush, restrict Rare detours to close forward targets <= 115f so we never pull away from the Boss route.)
+            // (Skip Rare detours completely during Delirium Boss Rush so the bot sprints straight to the Map Boss without losing fog time.)
             if (inEndgameMapZone &&
+                !deliriumBossRush &&
                 !TrialOfChaosTask.IsActivelySeekingTempleOfChaos() &&
                 !SekhemasTrialTask.IsActivelySeekingSekhemas() &&
                 !TryGetActiveAzmeriWispTether(out _, out _, out _))
@@ -3594,11 +3957,13 @@ namespace ForbiddenRitesSuite.Bot
                 _farmZoneSw.Restart();
             }
 
-            // Advance waypoint if timed out (10s for normal grid nodes, 25s when pursuing a distant QuestOrBossBonus landmark)
+            // Advance waypoint if timed out (10s for nearby grid nodes, 25s when pursuing a distant QuestOrBossBonus or >250f cross-map frontier node)
             bool isQuestLandmarkWp = _currentWaypointIndex < _waypoints.Count && _zoneLandmarks.Any(qLm =>
                 qLm != null && qLm.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus &&
                 qLm.WalkablePosition.Distance(_waypoints[_currentWaypointIndex]) <= 45f);
-            long wpTimeoutMs = isQuestLandmarkWp ? 25000 : 10000;
+            bool isDistantFrontierWp = _currentWaypointIndex < _waypoints.Count &&
+                myPos.Distance(_waypoints[_currentWaypointIndex]) > 250f;
+            long wpTimeoutMs = (isQuestLandmarkWp || isDistantFrontierWp) ? 25000 : 10000;
             if (_currentWaypointIndex < _waypoints.Count && _waypointSw.IsRunning && _waypointSw.ElapsedMilliseconds > wpTimeoutMs)
             {
                 Vector2i timedOutWp = _waypoints[_currentWaypointIndex];
@@ -3749,6 +4114,43 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         PlayerMoverManager.Current?.MoveTowards(benedictus.Position);
                         await Coroutine.Sleep(40);
+                        return true;
+                    }
+                }
+            }
+
+            // Precursor Tower (MapPrecursorTowerDesert) proximity-triggered EntranceDoor:
+            // Walk up to the closed TriggerableBlockage so it slides open, then reload ExilePather.
+            if (inEndgameMapZone && (LokiPoe.CurrentWorldArea?.Id ?? string.Empty).Contains("PrecursorTower", StringComparison.OrdinalIgnoreCase))
+            {
+                var closedTowerDoor = LokiPoe.ObjectManager.GetObjectsByType<TriggerableBlockage>()
+                    .Where(b => b != null && b.IsValid && !b.IsOpened && !b.IsTargetable &&
+                                b.Distance <= 180f &&
+                                (b.Metadata ?? string.Empty).Contains("EntranceDoor", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(b => b.Distance)
+                    .FirstOrDefault();
+                if (closedTowerDoor != null && PlayerMoverManager.Current != null)
+                {
+                    Vector2i doorApproach = ExilePather.FastWalkablePositionFor(closedTowerDoor.Position, 35, true);
+                    if (doorApproach != Vector2i.Zero &&
+                        myPos.Distance(doorApproach) > 16f &&
+                        ExilePather.PathExistsBetween(myPos, doorApproach))
+                    {
+                        if (PlayerMoverManager.Current.MoveTowards(doorApproach))
+                        {
+                            await Coroutine.Sleep(40);
+                            return true;
+                        }
+                    }
+                    else if (closedTowerDoor.Distance <= 45f)
+                    {
+                        await Coroutine.Sleep(150);
+                        if (closedTowerDoor.IsOpened)
+                        {
+                            ExilePather.Reload(true);
+                            _waypoints.Clear();
+                            _currentWaypointIndex = 0;
+                        }
                         return true;
                     }
                 }
@@ -4910,8 +5312,11 @@ namespace ForbiddenRitesSuite.Bot
                             break;
                     }
 
-                    // Last resort ONLY if wide-ring connected scan also found 0 unvisited tiles (skip in Endgame Maps so frontierExhausted can trigger cleanly)
-                    if (candidates.Count == 0 && _visitedPositions.Count > 10 && LokiPoe.CurrentWorldArea?.IsMap != true)
+                    // Last resort ONLY if wide-ring connected scan also found 0 unvisited tiles (skip in Endgame Maps & special sub-areas like IncursionTemple so frontierExhausted can exit cleanly)
+                    if (candidates.Count == 0 && _visitedPositions.Count > 10 &&
+                        LokiPoe.CurrentWorldArea?.IsMap != true &&
+                        !string.Equals(LokiPoe.CurrentWorldArea?.Id, "IncursionTemple", StringComparison.OrdinalIgnoreCase) &&
+                        !AtlasProgressionService.IsEndgameExemptSpecialArea(LokiPoe.CurrentWorldArea))
                     {
                         int removeCount = Math.Max(1, (int)(_visitedPositions.Count * 0.4));
                         _visitedPositions.RemoveRange(0, removeCount);
@@ -5046,7 +5451,7 @@ namespace ForbiddenRitesSuite.Bot
                     orderedMapTour.Add(d.Pos);
                     tourCursor = d.Pos;
                 }
-                if (AtlasProgressionService.IsTimedDeliriumMirrorSprintActive())
+                if (AtlasProgressionService.IsBossRushSprintActive())
                 {
                     // During active timed Delirium Mirror fog, push toward the Boss Arena FIRST before sweeping saved League POIs.
                     foreach (var b in bossStage.OrderBy(p => tourCursor.Distance(p.Pos)))
@@ -5073,7 +5478,7 @@ namespace ForbiddenRitesSuite.Bot
                     orderedMapTour.Add(picked);
                     tourCursor = picked;
                 }
-                if (!AtlasProgressionService.IsTimedDeliriumMirrorSprintActive())
+                if (!AtlasProgressionService.IsBossRushSprintActive())
                 {
                     foreach (var b in bossStage.OrderBy(p => tourCursor.Distance(p.Pos)))
                     {
@@ -5213,7 +5618,7 @@ namespace ForbiddenRitesSuite.Bot
             Vector2i cursorStart = (isEndgameMapZone || _waypoints.Count == 0) ? origin : _waypoints[_waypoints.Count - 1];
             Vector2i frontierSeedOrigin = _zoneEntryOrigin;
             bool frontierIsFarmZone = isFarmZone;
-            if (isEndgameMapZone && AtlasProgressionService.IsTimedDeliriumMirrorSprintActive())
+            if (isEndgameMapZone && AtlasProgressionService.IsBossRushSprintActive())
             {
                 Vector2i mirrorOrigin = AtlasProgressionService.GetTimedDeliriumMirrorOrigin(areaHash);
                 if (mirrorOrigin != Vector2i.Zero)
@@ -5334,7 +5739,16 @@ namespace ForbiddenRitesSuite.Bot
                 _waypoints.Clear();
             }
 
-            _frontierExhaustedForCurrentArea = (_waypoints.Count == 0 && _visitedPositions.Count >= 4);
+            if (_waypoints.Count == 0)
+            {
+                if (!_frontierZeroHoldSw.IsRunning)
+                    _frontierZeroHoldSw.Start();
+            }
+            else
+            {
+                _frontierZeroHoldSw.Reset();
+            }
+            _frontierExhaustedForCurrentArea = (_waypoints.Count == 0 && (_visitedPositions.Count >= 4 || _frontierZeroHoldSw.ElapsedMilliseconds >= 18000));
             if (_waypoints.Count == 0)
             {
                 _gridExhaustedCooldownSw.Restart();

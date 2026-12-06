@@ -30,13 +30,15 @@ public sealed class HttpMcpEvalClient : IMcpEvalClient
     {
         try
         {
-            using var res = await _http.GetAsync($"{_baseUrl}/health", ct).ConfigureAwait(false);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+            using var res = await _http.GetAsync($"{_baseUrl}/health", timeoutCts.Token).ConfigureAwait(false);
             if (!res.IsSuccessStatusCode)
             {
                 return null;
             }
 
-            return await res.Content.ReadFromJsonAsync<HealthSnapshot>(JsonOptions, ct).ConfigureAwait(false);
+            return await res.Content.ReadFromJsonAsync<HealthSnapshot>(JsonOptions, timeoutCts.Token).ConfigureAwait(false);
         }
         catch
         {
@@ -81,6 +83,8 @@ public sealed class HttpMcpEvalClient : IMcpEvalClient
     {
         try
         {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
             var payload = new
             {
                 jsonrpc = "2.0",
@@ -95,7 +99,7 @@ public sealed class HttpMcpEvalClient : IMcpEvalClient
 
             string json = JsonSerializer.Serialize(payload);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            using var res = await _http.PostAsync($"{_baseUrl}/mcp", content, ct).ConfigureAwait(false);
+            using var res = await _http.PostAsync($"{_baseUrl}/mcp", content, timeoutCts.Token).ConfigureAwait(false);
             return res.IsSuccessStatusCode;
         }
         catch

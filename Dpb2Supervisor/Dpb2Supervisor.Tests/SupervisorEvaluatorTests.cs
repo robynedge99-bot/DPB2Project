@@ -536,4 +536,27 @@ public class SupervisorEvaluatorTests
         };
         Assert.Equal(RecoveryAction.None, eval.Evaluate(resumedSnap, true, true, t0.AddSeconds(62)).Action);
     }
+
+    [Fact]
+    public void HealthSnapshot_DeserializesPoiAndDeliriumTelemetry()
+    {
+        const string json = """
+        {
+          "InGame": true,
+          "AreaName": "Caldera",
+          "AreaHash": 123456,
+          "MonstersRemaining": 42,
+          "DeliriumActive": true,
+          "DeliriumBossRushActive": true,
+          "MapPoiSummary": "Delirium=BossRush | Disc=3 Comp=1 Def=1 Fail=0"
+        }
+        """;
+
+        var snap = System.Text.Json.JsonSerializer.Deserialize<HealthSnapshot>(json);
+        Assert.NotNull(snap);
+        Assert.Equal(42, snap!.MonstersRemaining);
+        Assert.True(snap.DeliriumActive);
+        Assert.True(snap.DeliriumBossRushActive);
+        Assert.Equal("Delirium=BossRush | Disc=3 Comp=1 Def=1 Fail=0", snap.MapPoiSummary);
+    }
 }

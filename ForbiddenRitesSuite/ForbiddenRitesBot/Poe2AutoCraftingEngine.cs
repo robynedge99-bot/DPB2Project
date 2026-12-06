@@ -1014,6 +1014,7 @@ namespace ForbiddenRitesSuite.Bot
                 var activeOmens = items
                     .Where(i => i != null && i.IsValid &&
                                 (i.Name ?? string.Empty).Contains("Omen", StringComparison.OrdinalIgnoreCase) &&
+                                !(i.Name ?? string.Empty).Contains("Amelioration", StringComparison.OrdinalIgnoreCase) &&
                                 SafeIsItemActivated(i))
                     .Select(i => i.LocalId)
                     .ToList();
@@ -1496,7 +1497,8 @@ namespace ForbiddenRitesSuite.Bot
                 catch { }
             }
 
-            double undercutMult = 0.85; // 15% undercut Instant Buyout for fast turnover
+            int undercutPct = Math.Clamp(BotLearnerService.SelectUndercutPercent("ProfitStop"), 5, 25);
+            double undercutMult = 1.0 - (undercutPct / 100.0); // Adaptive Instant Buyout undercut for fast turnover
             double listPriceEx = Math.Max(minProfitEx, Math.Round(estValueEx * undercutMult, 1));
 
             Poe2MarketAndMerchantEngine.RecordFlipPurchaseForRelist(
@@ -2356,6 +2358,198 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             return (3, 3);
+        }
+
+        private static uint _preAngeBoostAreaHash;
+
+        /// <summary>
+        /// Pre-Ange Value-Boost Pass: finishes open-affix Rare Jewels / high-score Rares (Exalt slams)
+        /// and applies 20% Quality / Artificer sockets to high-value (&gt;= 30–40 Ex) sellable gear before Ange lists them.
+        /// Runs at most once per Hideout/Town visit.
+        /// </summary>
+        public static async Task<bool> TryBoostSellableBackpackItemsBeforeAngeAsync(ForbiddenRitesSettings settings)
+        {
+            var s = settings ?? ForbiddenRitesSettings.Instance;
+            if (s == null || !s.EnableAutoCrafting || !s.EnableMarketAndMerchantAutomation)
+                return false;
+            if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+                return false;
+            if (LokiPoe.InGameState.IsLeaveHideoutButtonShowing || LokiPoe.InGameState.MerchantUI.IsOpened)
+                return false;
+
+            uint curHash = LokiPoe.LocalData.AreaHash;
+            if (_preAngeBoostAreaHash == curHash)
+                return false;
+
+            var mainItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items;
+            if (mainItems == null || mainItems.Count == 0)
+            {
+                _preAngeBoostAreaHash = curHash;
+                return false;
+            }
+
+            var sellableAnchors = mainItems
+                .Where(i => i != null && i.IsValid && !i.IsCorrupted && !i.IsMirrored && i.IsIdentified &&
+                            Poe2MarketAndMerchantEngine.IsMerchantSellableItem(i, s))
+                .Select(i => i.LocationTopLeft)
+                .Distinct()
+                .ToList();
+
+            if (sellableAnchors.Count == 0)
+            {
+                _preAngeBoostAreaHash = curHash;
+                return false;
+            }
+
+            _preAngeBoostAreaHash = curHash;
+
+            if (!LokiPoe.InGameState.InventoryUi.IsOpened)
+            {
+                LokiPoe.Input.SimulateKeyEvent(Keys.I, true, false, false);
+                await Coroutine.Sleep(240);
+            }
+
+            var bankroll = Poe2MarketAndMerchantEngine.AuditBankroll(s);
+            int exaltReserve = Math.Max(10, s.MinExaltReserveForTier2Crafting);
+            bool boostedAny = false;
+
+            foreach (var anchorPos in sellableAnchors)
+            {
+                var item = FindItemAtBackpackAnchor(anchorPos);
+                if (item == null || !item.IsValid || item.IsCorrupted || item.IsMirrored || !item.IsIdentified)
+                    continue;
+
+                string cls = item.Class ?? string.Empty;
+                bool isJewel = cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase);
+
+                // 1. Finish open-affix Rare Jewels and strong Rare gear with Exalted Orbs
+                if (item.Rarity == Rarity.Rare && bankroll.ExaltedOrbs > exaltReserve)
+                {
+                    HasDesecratedModifier(item, out bool unrevealed);
+                    if (!unrevealed)
+                    {
+                        var (maxP, maxS) = GetBaseAffixSlotLimits(item.Name, isJewel);
+                        int maxAffixes = maxP + maxS;
+                        double rareScore = Poe2LootTriageEngine.ComputeWitchWeightedScore(item);
+                        int slams = 0;
+
+                        while (slams < 2 && bankroll.ExaltedOrbs > exaltReserve)
+                        {
+                            item = FindItemAtBackpackAnchor(anchorPos);
+                            if (item == null) break;
+                            int affixes = SafeCountAffixes(item);
+                            if (affixes >= maxAffixes || !(isJewel || rareScore >= 105.0))
+                                break;
+
+                            if (!await TryApplyCurrencyFromBackpackOrStashAsync("Exalted Orb", item.LocalId, InventoryTabType.Currency))
+                                break;
+
+                            slams++;
+                            boostedAny = true;
+                            bankroll.ExaltedOrbs--;
+                            RecordCraftSpend("Exalted Orb", $"Pre-Ange Exalt slam on '{item.FullName ?? item.Name}'");
+                            item = FindItemAtBackpackAnchor(anchorPos);
+                            if (item != null)
+                                TryRouteProfitStopHitToMerchantQueue(item, s);
+                        }
+                    }
+                }
+
+                item = FindItemAtBackpackAnchor(anchorPos);
+                if (item == null) continue;
+
+                double estEx = Poe2MarketAndMerchantEngine.ComputeMerchantPrice(item, s)?.ListedPriceEx ?? 0.0;
+
+                // 2. Apply 20% Quality to high-value (>= 30 Ex) armour/weapons
+                if (estEx >= 30.0)
+                {
+                    int quality = 0;
+                    try { quality = item.Quality; } catch { }
+                    if (quality < 20)
+                    {
+                        string qualOrb = GetQualityCurrencyForClass(cls);
+                        if (!string.IsNullOrEmpty(qualOrb))
+                        {
+                            for (int q = 0; q < 4; q++)
+                            {
+                                item = FindItemAtBackpackAnchor(anchorPos);
+                                if (item == null) break;
+                                int curQ = 20;
+                                try { curQ = item.Quality; } catch { }
+                                if (curQ >= 20) break;
+
+                                if (!await TryApplyCurrencyFromBackpackOrStashAsync(qualOrb, item.LocalId, InventoryTabType.Currency))
+                                    break;
+                                boostedAny = true;
+                            }
+                        }
+                    }
+                }
+
+                // 3. Add sockets via Artificer's Orb on high-value (>= 40 Ex) gear
+                if (estEx >= 40.0)
+                {
+                    int curSockets = 0;
+                    try { curSockets = item.SocketCount; } catch { }
+                    int targetSockets = cls.Contains("Body", StringComparison.OrdinalIgnoreCase) ||
+                                        cls.Contains("Two Hand", StringComparison.OrdinalIgnoreCase) ||
+                                        cls.Contains("Bow", StringComparison.OrdinalIgnoreCase) ||
+                                        cls.Contains("Crossbow", StringComparison.OrdinalIgnoreCase) ||
+                                        cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) ||
+                                        cls.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+
+                    bool socketable = cls.Contains("Armour", StringComparison.OrdinalIgnoreCase) ||
+                                      cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
+                                      cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
+                                      cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
+                                      cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                                      cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
+                                      cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
+                                      cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) ||
+                                      cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
+                                      cls.Contains("Bow", StringComparison.OrdinalIgnoreCase) ||
+                                      cls.Contains("Crossbow", StringComparison.OrdinalIgnoreCase);
+
+                    if (socketable && curSockets < targetSockets)
+                    {
+                        if (await TryApplyCurrencyFromBackpackOrStashAsync("Artificer's Orb", item.LocalId, InventoryTabType.Currency))
+                        {
+                            boostedAny = true;
+                            RecordCraftSpend("Artificer's Orb", $"Pre-Ange socket on '{item.FullName ?? item.Name}'");
+                        }
+                    }
+                }
+            }
+
+            if (boostedAny)
+                Log.Info("[Poe2AutoCraftingEngine] Completed Pre-Ange Value-Boost Pass on sellable backpack items.");
+            return boostedAny;
+        }
+
+        private static string GetQualityCurrencyForClass(string cls)
+        {
+            if (string.IsNullOrEmpty(cls)) return null;
+            if (cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase))
+                return "Arcanist's Etcher";
+            if (cls.Contains("Sword", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Axe", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Mace", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Bow", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Crossbow", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Spear", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Flail", StringComparison.OrdinalIgnoreCase))
+                return "Blacksmith's Whetstone";
+            if (cls.Contains("Body", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Focus", StringComparison.OrdinalIgnoreCase))
+                return "Armourer's Scrap";
+            return null;
         }
 
         private static int SafeCountAffixes(Item item)

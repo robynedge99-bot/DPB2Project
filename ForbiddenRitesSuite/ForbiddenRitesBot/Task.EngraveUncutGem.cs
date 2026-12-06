@@ -1285,25 +1285,20 @@ namespace ForbiddenRitesSuite.Bot
                 StringComparer.OrdinalIgnoreCase);
 
             int playerSkillLevel = LokiPoe.Me?.Level ?? 1;
-            int maxSkillSlots = Math.Min(_observedPanelFullAtCount, Math.Max(9, _cachedPanelMaxSlots));
+            int maxSkillSlots = Math.Min(_observedPanelFullAtCount, 9);
             bool panelSnapshotted = _cachedHostGems.Count > 0;
             bool panelHasOpenSlot = panelSnapshotted && _cachedHostGems.Count < maxSkillSlots;
-            int lowestEquippedPriority = panelSnapshotted
-                ? _cachedHostGems.Min(g => GetGemBuildPriority(g.Name))
-                : int.MaxValue;
             bool hasDespairSocketed = socketedNames.Any(n => n.Contains("Despair", StringComparison.OrdinalIgnoreCase));
 
             bool CanSocketOrReplaceInPanel(string candidateName)
             {
-                if (!panelSnapshotted)
+                if (!panelSnapshotted || !panelHasOpenSlot)
                     return false;
                 if (_failedCutGemNames.Contains(candidateName))
                     return false;
                 if (candidateName.Equals("Temporal Chains", StringComparison.OrdinalIgnoreCase) && hasDespairSocketed)
                     return false;
-                if (panelHasOpenSlot)
-                    return true;
-                return GetGemBuildPriority(candidateName) > lowestEquippedPriority;
+                return true;
             }
 
             DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade targetSkill = null;

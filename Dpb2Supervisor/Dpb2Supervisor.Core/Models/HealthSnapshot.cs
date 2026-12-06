@@ -40,4 +40,12 @@ public sealed class HealthSnapshot
     public int Mana { get; set; }
     public int MaxMana { get; set; }
     public uint Gold { get; set; }
+    public string AtlasPhase { get; set; } = "Unknown";
+    public string TargetTierRange { get; set; } = "T1-T16";
+    public string CurrentAtlasGoal { get; set; } = "None";
+    public List<string> ActiveEndgameQuests { get; set; } = new();
+    public int MonstersRemaining { get; set; } = -1;
+    public bool DeliriumActive { get; set; }
+    public bool DeliriumBossRushActive { get; set; }
+    public string MapPoiSummary { get; set; } = "None";
 }

@@ -24,9 +24,27 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly ILog Log = DreamPoeBot.Loki.Common.Logger.GetLoggerInstanceForType();
         private static readonly Stopwatch _cooldownSw = new Stopwatch();
         private static uint _visitedHubHash;
+        private static uint _lastIncursionHubHash;
+        private static Vector2i _hubEntryOrigin = Vector2i.Zero;
+        private static bool _sawIncursionTempleThisSession;
         private static int _hubAttempts;
         private static int _runTempleAttempts;
+        private static int _templePortalAttempts;
+        private static readonly HashSet<uint> _enteredTempleForHubHash = new HashSet<uint>();
         private static readonly Stopwatch _exitLogSw = new Stopwatch();
+
+        public static bool IsInIncursionArea(DreamPoeBot.Loki.Game.GameData.DatWorldAreaWrapper area)
+        {
+            if (area == null || area.IsTown || area.IsHideoutArea)
+                return false;
+            string id = area.Id ?? string.Empty;
+            string name = area.Name ?? string.Empty;
+            return string.Equals(id, "IncursionHub", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(id, "IncursionHubEndgame", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(id, "IncursionTemple", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "Vaal Ruins", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "Atziri's Temple", StringComparison.OrdinalIgnoreCase);
+        }
 
         public string Name => "VaalTempleTask";
         public string Description => "Builds Vaal Temple layouts via VaalTempleConsoleUi and runs Atziri's Temple when ready.";
@@ -37,8 +55,12 @@ namespace ForbiddenRitesSuite.Bot
         {
             _cooldownSw.Reset();
             _visitedHubHash = 0;
+            _lastIncursionHubHash = 0;
+            _hubEntryOrigin = Vector2i.Zero;
+            _sawIncursionTempleThisSession = false;
             _hubAttempts = 0;
             _runTempleAttempts = 0;
+            _templePortalAttempts = 0;
             _exitLogSw.Reset();
         }
 
@@ -54,6 +76,18 @@ namespace ForbiddenRitesSuite.Bot
             if (area == null || area.IsTown)
                 return false;
 
+            bool isIncursionTemple = string.Equals(area.Id, "IncursionTemple", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(area.Name, "Atziri's Temple", StringComparison.OrdinalIgnoreCase);
+            if (isIncursionTemple)
+            {
+                _sawIncursionTempleThisSession = true;
+                if (_lastIncursionHubHash != 0 && _enteredTempleForHubHash.Add(_lastIncursionHubHash))
+                {
+                    MapSessionStateStore.RecordVaalHubVisited(_lastIncursionHubHash);
+                }
+                return false;
+            }
+
             bool isIncursionHub = string.Equals(area.Id, "IncursionHub", StringComparison.OrdinalIgnoreCase) ||
                                   string.Equals(area.Id, "IncursionHubEndgame", StringComparison.OrdinalIgnoreCase) ||
                                   string.Equals(area.Name, "Vaal Ruins", StringComparison.OrdinalIgnoreCase);
@@ -65,32 +99,72 @@ namespace ForbiddenRitesSuite.Bot
             if (_visitedHubHash != hash)
             {
                 _visitedHubHash = hash;
+                _lastIncursionHubHash = hash;
                 _hubAttempts = 0;
                 _runTempleAttempts = 0;
+                _templePortalAttempts = 0;
+                if (_sawIncursionTempleThisSession)
+                {
+                    _enteredTempleForHubHash.Add(hash);
+                    MapSessionStateStore.RecordVaalHubVisited(hash);
+                    _sawIncursionTempleThisSession = false;
+                }
+                else if (!_enteredTempleForHubHash.Contains(hash) &&
+                         !(MapSessionStateStore.TryGet(hash, out var persistedHub) && persistedHub.VisitedVaalHub))
+                {
+                    _hubEntryOrigin = LokiPoe.MyPosition;
+                }
+            }
+            else if (_sawIncursionTempleThisSession)
+            {
+                _enteredTempleForHubHash.Add(hash);
+                MapSessionStateStore.RecordVaalHubVisited(hash);
+                _sawIncursionTempleThisSession = false;
             }
 
-            // 1. Always check for an active Temple run portal FIRST (even if _hubAttempts >= 3), so we never leave without entering!
-            var templeRunPortal = LokiPoe.ObjectManager.Objects
-                .OfType<AreaTransition>()
-                .FirstOrDefault(p => p != null && p.IsValid && p.IsTargetable &&
-                                     ((p.Name ?? string.Empty).Contains("Temple", StringComparison.OrdinalIgnoreCase) ||
-                                      (p.Metadata ?? string.Empty).Contains("IncursionTemple", StringComparison.OrdinalIgnoreCase) ||
-                                      (p.Metadata ?? string.Empty).Contains("VaalTemple", StringComparison.OrdinalIgnoreCase)));
-            if (templeRunPortal != null)
+            bool alreadyEnteredTempleForHub = _enteredTempleForHubHash.Contains(hash) ||
+                                              (MapSessionStateStore.TryGet(hash, out var hubState) && hubState.VisitedVaalHub);
+
+            // 1. Always check for an active Temple run portal FIRST (even if _hubAttempts >= 3),
+            //    unless we already entered Atziri's Temple from this hub instance.
+            // Note: 'Atziri's Temple' (Metadata/.../Incursion/Objects/HubTransition) is a plain NetworkObject, not an AreaTransition.
+            var templeRunPortal = !alreadyEnteredTempleForHub ? FindTempleRunPortal() : null;
+            if (templeRunPortal != null && _templePortalAttempts < 5)
             {
                 if (templeRunPortal.Distance > 25f)
                 {
-                    PlayerMoverManager.Current?.MoveTowards(templeRunPortal.Position);
+                    Vector2i portalWalk = ExilePather.IsWalkable(templeRunPortal.Position)
+                        ? templeRunPortal.Position
+                        : ExilePather.FastWalkablePositionFor(templeRunPortal.Position, 25, true);
+                    if (portalWalk == Vector2i.Zero)
+                        portalWalk = templeRunPortal.Position;
+                    PlayerMoverManager.Current?.MoveTowards(portalWalk);
                     await Coroutine.Sleep(100);
                     return true;
                 }
-                Log.InfoFormat("[VaalTempleTask] Entering active Vaal Temple portal '{0}'...", templeRunPortal.Name);
+                _templePortalAttempts++;
+                Log.InfoFormat("[VaalTempleTask] Entering active Vaal Temple portal '{0}' (Id={1}, Type={2}, attempt {3}/5)...",
+                    templeRunPortal.Name, templeRunPortal.Id, templeRunPortal.GetType().Name, _templePortalAttempts);
+                await Coroutines.FinishCurrentAction(true);
                 await Coroutines.InteractWith(templeRunPortal, false);
-                await Coroutine.Sleep(600);
+                for (int w = 0; w < 8; w++)
+                {
+                    await Coroutine.Sleep(250);
+                    if (!LokiPoe.IsInGame || LokiPoe.StateManager.IsAreaLoadingStateActive || LokiPoe.LocalData.AreaHash != hash)
+                    {
+                        _enteredTempleForHubHash.Add(hash);
+                        MapSessionStateStore.RecordVaalHubVisited(hash);
+                        break;
+                    }
+                }
                 return true;
             }
 
-            if (_hubAttempts >= 3 && !LokiPoe.InGameState.VaalTempleConsoleUi.IsOpened)
+            bool shouldExitHub = (_hubAttempts >= 3 ||
+                                  alreadyEnteredTempleForHub ||
+                                  _templePortalAttempts >= 5) &&
+                                 !LokiPoe.InGameState.VaalTempleConsoleUi.IsOpened;
+            if (shouldExitHub)
             {
                 // Finished configuring/checking console; exit IncursionHub via return portal if present
                 var returnPortal = FindReturnPortal();
@@ -98,25 +172,36 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     if (returnPortal.Distance > 25f)
                     {
-                        PlayerMoverManager.Current?.MoveTowards(returnPortal.Position);
+                        Vector2i retWalk = ExilePather.IsWalkable(returnPortal.Position)
+                            ? returnPortal.Position
+                            : ExilePather.FastWalkablePositionFor(returnPortal.Position, 25, true);
+                        if (retWalk == Vector2i.Zero)
+                            retWalk = returnPortal.Position;
+                        PlayerMoverManager.Current?.MoveTowards(retWalk);
                         await Coroutine.Sleep(100);
                         return true;
                     }
                     Log.InfoFormat("[VaalTempleTask] Leaving Vaal Ruins via '{0}'...", returnPortal.Name);
+                    await Coroutines.FinishCurrentAction(true);
                     await Coroutines.InteractWith(returnPortal, false);
                     await Coroutine.Sleep(500);
                     return true;
                 }
-                // Return portal in Vaal Ruins is on the west side (~{302, 264}), out of ObjectManager bubble from Temple Console (~{561, 264}); walk west!
+                // Return portal in Vaal Ruins may be out of ObjectManager bubble from Temple Console (~{561, 264});
+                // walk back toward _hubEntryOrigin if captured, else west toward {302, 264}.
                 Vector2i myPos = LokiPoe.MyPosition;
-                Vector2i exitSearchDest = ExilePather.FastWalkablePositionFor(
-                    new Vector2i(Math.Max(50, myPos.X - 200), 264), 40, true);
+                Vector2i rawExitTarget = (_hubEntryOrigin != Vector2i.Zero && _hubEntryOrigin.Distance(myPos) > 25f)
+                    ? _hubEntryOrigin
+                    : new Vector2i(Math.Max(50, Math.Min(302, myPos.X - 200)), 264);
+                Vector2i exitSearchDest = ExilePather.IsWalkable(rawExitTarget)
+                    ? rawExitTarget
+                    : ExilePather.FastWalkablePositionFor(rawExitTarget, 40, true);
                 if (exitSearchDest != Vector2i.Zero && exitSearchDest.Distance(myPos) > 15f && PlayerMoverManager.Current != null)
                 {
                     if (!_exitLogSw.IsRunning || _exitLogSw.ElapsedMilliseconds >= 3000)
                     {
                         _exitLogSw.Restart();
-                        Log.InfoFormat("[VaalTempleTask] Seeking out-of-bubble Vaal Ruins return portal west toward {0} (dist={1:F0})...",
+                        Log.InfoFormat("[VaalTempleTask] Seeking out-of-bubble Vaal Ruins return portal toward {0} (dist={1:F0})...",
                             exitSearchDest, exitSearchDest.Distance(myPos));
                     }
                     PlayerMoverManager.Current.MoveTowards(exitSearchDest);
@@ -138,7 +223,31 @@ namespace ForbiddenRitesSuite.Bot
                                           (o.Metadata ?? string.Empty).Contains("TempleConsole", StringComparison.OrdinalIgnoreCase) ||
                                           (o.Metadata ?? string.Empty).Contains("IncursionConsole", StringComparison.OrdinalIgnoreCase)));
                 if (console == null)
-                    return false;
+                {
+                    Vector2i myPos = LokiPoe.MyPosition;
+                    Vector2i hubCenter = new Vector2i(561, 264);
+                    if (myPos.Distance(hubCenter) > 45f && PlayerMoverManager.Current != null)
+                    {
+                        Vector2i walkCenter = ExilePather.FastWalkablePositionFor(hubCenter, 30, true);
+                        if (walkCenter != Vector2i.Zero)
+                        {
+                            PlayerMoverManager.Current.MoveTowards(walkCenter);
+                            await Coroutine.Sleep(150);
+                            return true;
+                        }
+                    }
+
+                    if (!_cooldownSw.IsRunning)
+                        _cooldownSw.Restart();
+                    if (_cooldownSw.ElapsedMilliseconds >= 3000)
+                    {
+                        Log.Warn("[VaalTempleTask] Neither Atziri's Temple portal nor Temple Console found in Vaal Ruins; exiting via return portal.");
+                        _hubAttempts = 3;
+                        return true;
+                    }
+                    await Coroutine.Sleep(250);
+                    return true;
+                }
 
                 if (console.Distance > 25f)
                 {
@@ -319,15 +428,9 @@ namespace ForbiddenRitesSuite.Bot
                             LokiPoe.InGameState.VaalTempleConsoleUi.Close();
                             await Coroutine.Sleep(250);
                         }
-                        for (int w = 0; w < 6; w++)
+                        for (int w = 0; w < 20; w++)
                         {
-                            bool portalSpawned = LokiPoe.ObjectManager.Objects
-                                .OfType<AreaTransition>()
-                                .Any(p => p != null && p.IsValid && p.IsTargetable &&
-                                          ((p.Name ?? string.Empty).Contains("Temple", StringComparison.OrdinalIgnoreCase) ||
-                                           (p.Metadata ?? string.Empty).Contains("IncursionTemple", StringComparison.OrdinalIgnoreCase) ||
-                                           (p.Metadata ?? string.Empty).Contains("VaalTemple", StringComparison.OrdinalIgnoreCase)));
-                            if (portalSpawned)
+                            if (FindTempleRunPortal() != null)
                                 break;
                             await Coroutine.Sleep(250);
                         }
@@ -482,18 +585,39 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        private static bool IsTempleRunPortalObject(NetworkObject p)
+        {
+            if (p == null || !p.IsValid || !p.IsTargetable)
+                return false;
+            if (p is Monster || p is Effect || p is Npc || p is WorldItem || p is Player || p is Chest)
+                return false;
+            string name = p.Name ?? string.Empty;
+            string meta = p.Metadata ?? string.Empty;
+            if (name.Contains("Console", StringComparison.OrdinalIgnoreCase) ||
+                meta.Contains("TempleConsole", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return name.Contains("Atziri's Temple", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("IncursionTemple", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("VaalTemple", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("HubTransition", StringComparison.OrdinalIgnoreCase) ||
+                   ((p is AreaTransition || p is Portal) && name.Contains("Temple", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static NetworkObject FindTempleRunPortal()
+        {
+            return LokiPoe.ObjectManager.Objects.FirstOrDefault(IsTempleRunPortalObject);
+        }
+
         private static NetworkObject FindReturnPortal()
         {
             NetworkObject transition = LokiPoe.ObjectManager.Objects
                 .OfType<AreaTransition>()
-                .FirstOrDefault(p => p != null && p.IsValid && p.IsTargetable &&
-                                     !((p.Name ?? string.Empty).Contains("Temple", StringComparison.OrdinalIgnoreCase)));
+                .FirstOrDefault(p => p != null && p.IsValid && p.IsTargetable && !IsTempleRunPortalObject(p));
             if (transition != null)
                 return transition;
 
             return LokiPoe.ObjectManager.GetObjectsByType<Portal>()
-                .FirstOrDefault(p => p != null && p.IsValid && p.IsTargetable &&
-                                     !((p.Name ?? string.Empty).Contains("Temple", StringComparison.OrdinalIgnoreCase)));
+                .FirstOrDefault(p => p != null && p.IsValid && p.IsTargetable && !IsTempleRunPortalObject(p));
         }
 
         public Task<LogicResult> Logic(Logic logic) => Task.FromResult(LogicResult.Unprovided);

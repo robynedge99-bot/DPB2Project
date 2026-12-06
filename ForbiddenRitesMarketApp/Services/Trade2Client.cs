@@ -106,9 +106,18 @@ namespace ForbiddenRitesMarketApp.Services
             }
         }
 
-        private async Task<Trade2SearchResponse> ExecuteSearchAsync(string league, JObject payload, CancellationToken ct)
+        private async Task<Trade2SearchResponse> ExecuteSearchAsync(string league, JObject payload, CancellationToken ct, TimeSpan? maxLimiterWait = null)
         {
-            await _limiter.WaitTurnAsync("trade-search-request-limit", ct);
+            if (maxLimiterWait.HasValue)
+            {
+                bool ok = await _limiter.TryAcquireTurnAsync("trade-search-request-limit", maxLimiterWait.Value, ct).ConfigureAwait(false);
+                if (!ok)
+                    throw new InvalidOperationException("Trade2 search HTTP 429: Rate limiter window near capacity (fast fail)");
+            }
+            else
+            {
+                await _limiter.WaitTurnAsync("trade-search-request-limit", ct);
+            }
 
             using var client = CreateHttpClient();
             string url = $"https://www.pathofexile.com/api/trade2/search/poe2/{Uri.EscapeDataString(league)}";
@@ -208,7 +217,7 @@ namespace ForbiddenRitesMarketApp.Services
                     .ToList();
 
             Trade2SearchResponse? search = null;
-            int[] filterCaps = isUnique ? new[] { 0 } : new[] { trimmedFilters.Count, Math.Min(2, trimmedFilters.Count), 0 };
+            int[] filterCaps = isUnique ? new[] { 0 } : new[] { trimmedFilters.Count, 0 };
             int lastCap = -1;
 
             foreach (int cap in filterCaps)
@@ -219,7 +228,7 @@ namespace ForbiddenRitesMarketApp.Services
                 var payload = BuildPriceCheckPayload(itemName, baseType, isUnique, category, itemLevel, trimmedFilters.Take(cap).ToList());
                 try
                 {
-                    search = await ExecuteSearchAsync(league, payload, ct);
+                    search = await ExecuteSearchAsync(league, payload, ct, TimeSpan.FromSeconds(2.5));
                     break;
                 }
                 catch (InvalidOperationException ex) when (ex.Message.Contains("HTTP 429"))

@@ -88,4 +88,27 @@ public class ProcessLifecycleManagerTests
         await Assert.ThrowsAsync<System.InvalidOperationException>(() => mgr.RestartDpb2Async());
         Assert.Empty(procs.Calls);
     }
+
+    [Fact]
+    public async Task StopAllAsync_StopsBothDpb2AndPoe2WhenRunning()
+    {
+        var cfg = new SupervisorConfig
+        {
+            Dpb2Dir = @"C:\DPB2",
+            Dpb2ExeName = "DreamPoeBot.exe",
+            Poe2ProcessName = "PathOfExile"
+        };
+        var procs = new FakeProcessRunner();
+        procs.Running.Add("DreamPoeBot");
+        procs.Running.Add("PathOfExile");
+        var mcp = new FakeMcpClient();
+        var mgr = new ProcessLifecycleManager(cfg, procs, mcp);
+
+        await mgr.StopAllAsync();
+
+        Assert.Contains("McpStop", mcp.Calls);
+        Assert.Equal(2, procs.Calls.Count);
+        Assert.Equal("Stop:DreamPoeBot", procs.Calls[0]);
+        Assert.Equal("Stop:PathOfExile", procs.Calls[1]);
+    }
 }

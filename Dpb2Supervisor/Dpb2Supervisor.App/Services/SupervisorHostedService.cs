@@ -294,6 +294,15 @@ public sealed class SupervisorHostedService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        try
+        {
+            _lifecycle.EnsureMarketAppRunning();
+        }
+        catch (Exception ex)
+        {
+            EnqueueLog($"[MarketApp Startup] {ex.Message}");
+        }
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try

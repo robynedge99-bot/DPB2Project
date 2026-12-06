@@ -495,6 +495,7 @@ namespace ForbiddenRitesSuite.Bot
             AddCheck(root, "Auto-Stash Currency & Vendor Junk in Town", s.AutoStashAndVendorInTown, v => s.AutoStashAndVendorInTown = v);
             AddCheck(root, "Auto-Resurrect at Checkpoint on Death", s.AutoResurrectAtCheckpoint, v => s.AutoResurrectAtCheckpoint = v);
             AddCheck(root, "Auto-Use Life/Mana Flasks & Convalescence (ES Recharge)", s.AutoUseFlasksAndConvalescence, v => s.AutoUseFlasksAndConvalescence = v);
+            AddCheck(root, "Auto-Activate Omen of Amelioration in Maps (XP Loss Protection)", s.AutoActivateOmenOfAmelioration, v => s.AutoActivateOmenOfAmelioration = v);
 
             AddIntRow(root, "Life Flask Trigger % (15-95):", s.LifeFlaskPercent, v => s.LifeFlaskPercent = v);
             AddIntRow(root, "Mana Flask Trigger % (10-90):", s.ManaFlaskPercent, v => s.ManaFlaskPercent = v);
@@ -511,7 +512,7 @@ namespace ForbiddenRitesSuite.Bot
             AddCheck(root, "Auto-Open nearby Shrines & Chests", s.OpenShrinesAndChests, v => s.OpenShrinesAndChests = v);
             AddCheck(root, "Auto-Advance open NPC Quest Dialogs (AcceptQuest / Continue)", s.AutoAdvanceNpcDialogs, v => s.AutoAdvanceNpcDialogs = v);
 
-            AddCheck(root, "Enable PHILter2 Ground Unique Filter (RenderArt + poe2scout Price)", s.EnablePhilter2UniqueFilter, v => s.EnablePhilter2UniqueFilter = v);
+            AddCheck(root, "Enable RenderArt Ground Unique Filter (poe2scout Price)", s.EnablePhilter2UniqueFilter, v => s.EnablePhilter2UniqueFilter = v);
             AddIntRow(root, "Min Unique Value (Exalted Orbs) to Show/Loot:", s.MinUniqueExaltValue, v => s.MinUniqueExaltValue = v);
             AddCheck(root, "Loot low-value Uniques (< Min Ex) for Chance Shards", s.LootJunkUniquesForChanceShards, v => s.LootJunkUniquesForChanceShards = v);
             AddIntRow(root, "Min Weighted Score to Keep Identified Rares:", s.MinKeepRareScore, v => s.MinKeepRareScore = v);
@@ -520,11 +521,11 @@ namespace ForbiddenRitesSuite.Bot
             AddIntRow(root, "Dedicated Farm Target Level:", s.DedicatedFarmTargetLevel, v => s.DedicatedFarmTargetLevel = v);
             AddTextRow(root, "Dedicated Farm Area ID (e.g. G4_8b):", s.DedicatedFarmAreaId, v => s.DedicatedFarmAreaId = v);
 
-            // --- ExPlugins Production Architecture & Stash/Market Section ---
+            // --- Economy, Market & Stock Caps Section ---
             root.Children.Add(new Separator { Margin = new Thickness(0, 10, 0, 10) });
             root.Children.Add(new TextBlock
             {
-                Text = "ExPlugins Production Architecture â€” Economy & Stock Caps",
+                Text = "Economy, Market & Stock Caps",
                 FontSize = 13,
                 FontWeight = FontWeights.Bold,
                 Margin = new Thickness(0, 0, 0, 6)

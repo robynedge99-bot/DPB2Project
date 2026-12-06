@@ -63,6 +63,9 @@ namespace ForbiddenRitesMarketApp.Services
             // 2. Fetch poe.ninja PoE2 exchange baselines across liquid categories
             await FetchPoeNinjaBaselinesAsync(league, rates, ct);
 
+            // 2b. Supplement with EODdb daily arbitrage snapshot (Catalysts, Refined Catalysts, Soul Cores, Delirium, Socketables)
+            await TryFetchEoddbBaselinesAsync(league, ct);
+
             // 3. Ensure curated high-velocity Uniques exist in target list even if external APIs are partial
             foreach (string u in DefaultHighVelocityUniques)
             {
@@ -144,6 +147,78 @@ namespace ForbiddenRitesMarketApp.Services
                 {
                     // Try next endpoint / fallback to poe.ninja
                 }
+            }
+        }
+
+        private async Task TryFetchEoddbBaselinesAsync(string league, CancellationToken ct)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, "https://eoddb.com/poe2/eoddb_poe2_arbitrage_rates.json");
+                req.Headers.UserAgent.ParseAdd("ForbiddenRitesMarketApp/1.0");
+                using var resp = await _http.SendAsync(req, ct);
+                if (!resp.IsSuccessStatusCode) return;
+
+                string body = await resp.Content.ReadAsStringAsync(ct);
+                if (string.IsNullOrWhiteSpace(body) || body.TrimStart().StartsWith("<")) return;
+
+                var root = JObject.Parse(body);
+                string feedLeague = root["league"]?.ToString() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(league) &&
+                    !string.IsNullOrWhiteSpace(feedLeague) &&
+                    !feedLeague.Equals(league, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                void UpsertEoddbItem(JObject obj, string category)
+                {
+                    string apiName = obj["api_name"]?.ToString() ?? obj["name"]?.ToString() ?? string.Empty;
+                    if (string.IsNullOrWhiteSpace(apiName)) return;
+
+                    double exVal = obj["price_exalt"]?.Value<double?>() ?? 0;
+                    if (exVal <= 0) return;
+
+                    double vol = obj["volume_traded"]?.Value<double?>() ?? 0;
+                    double stock = obj["highest_stock"]?.Value<double?>() ?? 0;
+                    double velocity = Math.Max(vol, stock > 0 ? Math.Min(25.0, stock / 10.0) : 0);
+
+                    if (!_baselines.TryGetValue(apiName, out var existing) || existing.BaselineMedianEx <= 0)
+                    {
+                        _baselines[apiName] = new FlipTarget
+                        {
+                            Name = apiName,
+                            Category = category,
+                            BaselineMedianEx = Math.Round(exVal, 2),
+                            VelocityScore = Math.Round(velocity, 1),
+                            IsUnique = false
+                        };
+                    }
+                }
+
+                if (root["socketables"] is JArray socketables)
+                {
+                    foreach (var obj in socketables.OfType<JObject>())
+                        UpsertEoddbItem(obj, "Socketables");
+                }
+
+                if (root["families"] is JObject families)
+                {
+                    foreach (var famProp in families.Properties())
+                    {
+                        if (famProp.Value is not JObject famObj) continue;
+                        string famLabel = famObj["label"]?.ToString() ?? famProp.Name;
+                        if (famObj["items"] is JArray items)
+                        {
+                            foreach (var obj in items.OfType<JObject>())
+                                UpsertEoddbItem(obj, famLabel);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // EODdb feed is supplemental; ignore transient errors
             }
         }
 
@@ -576,13 +651,218 @@ namespace ForbiddenRitesMarketApp.Services
                 // Return any collected opportunities
             }
 
-            // Include 3-to-1 Reforging Bench arbitrage across Essences, Runes, and Liquid Emotions
+            // Include 3-to-1 Reforging Bench arbitrage across Essences, Runes, Liquid Emotions,
+            // plus empirical EODdb weighted families (Catalysts, Refined Catalysts, Soul Cores) and Rune Extraction.
             opportunities.AddRange(ScanReforgeArbitrage(_baselines, snapshot, cfg));
+            opportunities.AddRange(ScanEmpiricalWeightedReforgeArbitrage(_baselines, snapshot, cfg));
+            opportunities.AddRange(ScanExtractionArbitrage(_baselines, snapshot, cfg));
 
             return opportunities
                 .OrderByDescending(o => o.ProfitPer1kGold)
                 .ThenByDescending(o => o.NetProfitEx)
                 .ToList();
+        }
+
+        // Default uniform family member lists; if the user has linked their own EODdb membership and saved
+        // evidence/eoddb-arbitrage-model.json locally, LoadLocalReforgeWeights() applies those weights at runtime.
+        private static readonly string[] CatalystFamilyNames =
+        {
+            "Flesh Catalyst", "Neural Catalyst", "Carapace Catalyst", "Adaptive Catalyst",
+            "Xoph's Catalyst", "Tul's Catalyst", "Esh's Catalyst", "Uul-Netol's Catalyst",
+            "Reaver Catalyst", "Sibilant Catalyst", "Necrotic Catalyst", "Chayula's Catalyst",
+            "Skittering Catalyst"
+        };
+
+        private static readonly string[] SoulCoreFamilyNames =
+        {
+            "Soul Core of Topotante", "Soul Core of Tacati", "Soul Core of Opiloti", "Soul Core of Jiquani",
+            "Soul Core of Citaqualotl", "Soul Core of Puhuarte", "Soul Core of Zalati", "Soul Core of Quipolatl",
+            "Soul Core of Ticaba", "Soul Core of Tzamoto", "Soul Core of Xopec", "Soul Core of Azcapa",
+            "Soul Core of Zantipi", "Soul Core of Cholotl", "Soul Core of Atmohua"
+        };
+
+        private static IReadOnlyDictionary<string, double> LoadLocalReforgeWeights(string familyKey, string[] defaultNames)
+        {
+            try
+            {
+                string dir = AppContext.BaseDirectory;
+                for (int i = 0; i < 6 && !string.IsNullOrEmpty(dir); i++)
+                {
+                    string candidate = System.IO.Path.Combine(dir, "evidence", "eoddb-arbitrage-model.json");
+                    if (System.IO.File.Exists(candidate))
+                    {
+                        var root = JObject.Parse(System.IO.File.ReadAllText(candidate));
+                        if (root["families"]?[familyKey] is JObject famObj)
+                        {
+                            var loaded = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var p in famObj.Properties())
+                            {
+                                double w = p.Value?.Value<double?>() ?? 0;
+                                if (w > 0) loaded[p.Name] = w;
+                            }
+                            if (loaded.Count > 0) return loaded;
+                        }
+                        break;
+                    }
+                    dir = System.IO.Directory.GetParent(dir)?.FullName ?? string.Empty;
+                }
+            }
+            catch { }
+
+            double uniform = 1.0 / Math.Max(1, defaultNames.Length);
+            return defaultNames.ToDictionary(n => n, _ => uniform, StringComparer.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// EODdb Salvage formula: salvaging a quality ring yields round(quality / 5) catalysts
+        /// across trade search bands 3-7 (1), 8-12 (2), 13-17 (3), 18-20 (4).
+        /// </summary>
+        public static int EstimateCatalystSalvageCount(int qualityPct)
+            => qualityPct < 3 ? 0 : (int)Math.Round(qualityPct / 5.0, MidpointRounding.AwayFromZero);
+
+        /// <summary>
+        /// Evaluates 3-to-1 Reforging Bench arbitrage for Catalyst, Refined Catalyst, and Soul Core families
+        /// using EODdb empirical outcome weights and 3x cheapest family input cost.
+        /// </summary>
+        public static List<ArbitrageOrder> ScanEmpiricalWeightedReforgeArbitrage(
+            IReadOnlyDictionary<string, FlipTarget> baselines,
+            LiveCharacterSnapshot snapshot,
+            FlipGuardrailConfig cfg)
+        {
+            var results = new List<ArbitrageOrder>();
+            if (baselines == null || baselines.Count == 0)
+                return results;
+
+            int bankrollEx = snapshot?.Bankroll?.ExaltedOrbs ?? 100;
+            double maxCostEx = Math.Max(10.0, bankrollEx * (cfg.MaxBankrollPct / 100.0));
+            int goldFloor = snapshot?.EffectiveGoldReserveFloor ?? cfg.GoldReserveFloor;
+            int availGold = snapshot != null ? Math.Max(0, snapshot.Bankroll.Gold - goldFloor) : 100000;
+
+            void EvaluateFamily(string familyLabel, IReadOnlyDictionary<string, double> weights, string prefix = "")
+            {
+                FlipTarget cheapest = null;
+                double weightedEvEx = 0.0;
+                double coveredWeight = 0.0;
+
+                foreach (var kvp in weights)
+                {
+                    string itemName = string.IsNullOrEmpty(prefix) ? kvp.Key : prefix + kvp.Key;
+                    if (!baselines.TryGetValue(itemName, out var target) || target.BaselineMedianEx <= 0)
+                        continue;
+
+                    if (target.VelocityScore >= 5.0 && (cheapest == null || target.BaselineMedianEx < cheapest.BaselineMedianEx))
+                        cheapest = target;
+
+                    weightedEvEx += target.BaselineMedianEx * kvp.Value;
+                    coveredWeight += kvp.Value;
+                }
+
+                if (cheapest == null || coveredWeight < 0.70)
+                    return;
+
+                double normalizedEvEx = weightedEvEx / coveredWeight;
+                double cost3Ex = cheapest.BaselineMedianEx * 3.0;
+                if (cost3Ex <= 0 || cost3Ex > maxCostEx)
+                    return;
+
+                double profitEx = normalizedEvEx - cost3Ex;
+                double marginPct = (profitEx / cost3Ex) * 100.0;
+                if (profitEx < Math.Max(1.0, cfg.MinProfitEx) || marginPct < 15.0)
+                    return;
+
+                int estGoldFee = EstimateCurrencyExchangeGoldFee(cheapest.Name, 3.0, cheapest.BaselineMedianEx)
+                               + EstimateCurrencyExchangeGoldFee("exalted", normalizedEvEx, 1.0);
+                if (snapshot != null && estGoldFee > availGold)
+                    return;
+
+                double profitPer1kGold = estGoldFee > 0 ? (profitEx / estGoldFee) * 1000.0 : 0;
+
+                results.Add(new ArbitrageOrder
+                {
+                    HaveCurrency = "exalted",
+                    WantCurrency = cheapest.Name,
+                    GiveAmount = Math.Round(cost3Ex, 2),
+                    ExpectedReceiveAmount = 3,
+                    BidRate = Math.Round(cheapest.BaselineMedianEx, 2),
+                    AskRate = Math.Round(normalizedEvEx, 2),
+                    SpreadPct = Math.Round(marginPct, 1),
+                    NetProfitEx = Math.Round(profitEx, 2),
+                    ProfitMarginPct = Math.Round(marginPct, 1),
+                    GoldFee = estGoldFee,
+                    ProfitPer1kGold = Math.Round(profitPer1kGold, 2),
+                    HourlyVolumeEx = Math.Round(cheapest.VelocityScore, 0),
+                    StatusMessage = $"{familyLabel} Weighted Reforge: 3x {cheapest.Name} ({cost3Ex:0.##}Ex) -> EV {normalizedEvEx:0.##}Ex"
+                });
+            }
+
+            var catalystWeights = LoadLocalReforgeWeights("catalysts", CatalystFamilyNames);
+            var soulCoreWeights = LoadLocalReforgeWeights("soul_cores", SoulCoreFamilyNames);
+
+            EvaluateFamily("Catalysts", catalystWeights);
+            EvaluateFamily("Refined Catalysts", catalystWeights, "Refined ");
+            EvaluateFamily("Soul Cores", soulCoreWeights);
+
+            return results;
+        }
+
+        /// <summary>
+        /// Evaluates EODdb Rune Extraction arbitrage: N-socketed base + N Greater Iron Runes + N Masterwork Runes + Orb of Extraction -> N Perfect Iron Runes.
+        /// </summary>
+        public static List<ArbitrageOrder> ScanExtractionArbitrage(
+            IReadOnlyDictionary<string, FlipTarget> baselines,
+            LiveCharacterSnapshot snapshot,
+            FlipGuardrailConfig cfg,
+            int sockets = 4,
+            double baseCostEx = 0.0)
+        {
+            var results = new List<ArbitrageOrder>();
+            if (baselines == null || sockets < 1 || sockets > 6)
+                return results;
+
+            if (!baselines.TryGetValue("Greater Iron Rune", out var greater) || greater.BaselineMedianEx <= 0) return results;
+            if (!baselines.TryGetValue("Masterwork Rune", out var masterwork) || masterwork.BaselineMedianEx <= 0) return results;
+            if (!baselines.TryGetValue("Orb of Extraction", out var extraction) || extraction.BaselineMedianEx <= 0) return results;
+            if (!baselines.TryGetValue("Perfect Iron Rune", out var perfect) || perfect.BaselineMedianEx <= 0) return results;
+
+            double totalCostEx = baseCostEx + (sockets * (greater.BaselineMedianEx + masterwork.BaselineMedianEx)) + extraction.BaselineMedianEx;
+            double totalSaleEx = sockets * perfect.BaselineMedianEx;
+            double profitEx = totalSaleEx - totalCostEx;
+            if (totalCostEx <= 0 || profitEx < Math.Max(2.0, cfg.MinProfitEx))
+                return results;
+
+            double marginPct = (profitEx / totalCostEx) * 100.0;
+            if (marginPct < 15.0)
+                return results;
+
+            int goldFloor = snapshot?.EffectiveGoldReserveFloor ?? cfg.GoldReserveFloor;
+            int availGold = snapshot != null ? Math.Max(0, snapshot.Bankroll.Gold - goldFloor) : 100000;
+            int estGoldFee = EstimateCurrencyExchangeGoldFee("Greater Iron Rune", sockets, greater.BaselineMedianEx)
+                           + EstimateCurrencyExchangeGoldFee("Masterwork Rune", sockets, masterwork.BaselineMedianEx)
+                           + EstimateCurrencyExchangeGoldFee("Orb of Extraction", 1, extraction.BaselineMedianEx)
+                           + EstimateCurrencyExchangeGoldFee("exalted", totalSaleEx, 1.0);
+            if (snapshot != null && estGoldFee > availGold)
+                return results;
+
+            double profitPer1kGold = estGoldFee > 0 ? (profitEx / estGoldFee) * 1000.0 : 0;
+
+            results.Add(new ArbitrageOrder
+            {
+                HaveCurrency = "exalted",
+                WantCurrency = "Perfect Iron Rune",
+                GiveAmount = Math.Round(totalCostEx, 2),
+                ExpectedReceiveAmount = sockets,
+                BidRate = Math.Round(totalCostEx / sockets, 2),
+                AskRate = Math.Round(perfect.BaselineMedianEx, 2),
+                SpreadPct = Math.Round(marginPct, 1),
+                NetProfitEx = Math.Round(profitEx, 2),
+                ProfitMarginPct = Math.Round(marginPct, 1),
+                GoldFee = estGoldFee,
+                ProfitPer1kGold = Math.Round(profitPer1kGold, 2),
+                HourlyVolumeEx = Math.Round(perfect.VelocityScore, 0),
+                StatusMessage = $"Rune Extraction ({sockets}S): Cost {totalCostEx:0.##}Ex -> {sockets}x Perfect Iron Rune ({totalSaleEx:0.##}Ex)"
+            });
+
+            return results;
         }
 
         private static readonly string[] LiquidEmotionChain =

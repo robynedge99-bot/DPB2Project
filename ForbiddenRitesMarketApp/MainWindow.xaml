@@ -227,7 +227,7 @@
                             <TextBlock Text="Gold Floor:" VerticalAlignment="Center" Margin="0,0,4,4" />
                             <TextBox x:Name="TxtFlipGoldFloor" Text="30000" Width="60" Margin="0,0,12,4" />
 
-                            <CheckBox x:Name="ChkAutoScanFlips" Content="Auto-Scan (90s)" IsChecked="True" Foreground="#58A6FF" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,4" Checked="ChkAutoScanFlips_Changed" Unchecked="ChkAutoScanFlips_Changed" />
+                            <CheckBox x:Name="ChkAutoScanFlips" Content="Auto-Scan (5m)" IsChecked="False" Foreground="#58A6FF" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,4" Checked="ChkAutoScanFlips_Changed" Unchecked="ChkAutoScanFlips_Changed" />
                             <CheckBox x:Name="ChkFullAutoFlip" Content="Full-Auto (Max 3/10m)" Foreground="#F0883E" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,4" />
                             <TextBlock x:Name="TxtSniperStatus" Text="Sniper: Idle" Foreground="#8B949E" VerticalAlignment="Center" Margin="0,0,0,4" />
                         </WrapPanel>

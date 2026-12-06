@@ -29,7 +29,22 @@ namespace ForbiddenRitesSuite.Bot
 
         private static bool _activeMapCompleted;
         private static bool _mapOpenedAndUnfinished;
+        private static bool _activeMapOutcomeRecorded;
         private static string _activeMapAreaName = string.Empty;
+        private static string _activeMapAreaId = string.Empty;
+        private static uint _activeMapAreaHash;
+        private static DateTime _activeMapStartUtc;
+        private static int _activeMapWaystoneTier = 1;
+        private static bool _activeMapIsSixMod;
+        private static bool _activeMapIsVaalCorrupted;
+        private static bool _activeMapHasBoss;
+        private static bool _activeMapIsIrradiated;
+        private static bool _activeMapIsCorrupted;
+        private static int _activeMapLeagueCount;
+        private static long _activeMapStartXp;
+        private static double _activeMapStartProfitEx;
+        private static int _activeMapStartT15Waystones;
+        private static List<string> _activeMapModStats = new List<string>();
         public static bool IsMapOpenedAndUnfinished => _mapOpenedAndUnfinished;
 
         public static void NotifyEnteredMapInstance()
@@ -40,17 +55,108 @@ namespace ForbiddenRitesSuite.Bot
             _unenterablePortalIds.Clear();
             try
             {
-                string curName = LokiPoe.CurrentWorldArea?.Name;
+                var area = LokiPoe.CurrentWorldArea;
+                uint curHash = LokiPoe.LocalData.AreaHash;
+                string curName = area?.Name;
                 if (!string.IsNullOrWhiteSpace(curName))
                     _activeMapAreaName = curName.Trim();
+
+                if (_activeMapAreaHash != curHash || _activeMapOutcomeRecorded)
+                {
+                    _activeMapOutcomeRecorded = false;
+                    _activeMapAreaHash = curHash;
+                    _activeMapAreaId = area?.Id ?? string.Empty;
+                    _activeMapStartUtc = DateTime.UtcNow;
+                    _activeMapStartXp = LokiPoe.Me?.Experience ?? 0L;
+                    _activeMapStartProfitEx = MarketBridgeService.GetFarmingProfitExSnapshot();
+                    _activeMapStartT15Waystones = MarketBridgeService.GetT15PlusWaystonesLootedSnapshot();
+                    _activeMapModStats = new List<string>();
+                    try
+                    {
+                        var mods = LokiPoe.LocalData.MapMods;
+                        if (mods != null)
+                        {
+                            int inferredLeagues = 0;
+                            foreach (var kvp in mods)
+                            {
+                                string statName = kvp.Key.ToString();
+                                _activeMapModStats.Add(statName);
+                                if (statName.Contains("PowerfulMapBoss", StringComparison.OrdinalIgnoreCase))
+                                    _activeMapHasBoss = true;
+                                if (statName.Equals("MapIsCorrupted", StringComparison.OrdinalIgnoreCase) && kvp.Value > 0)
+                                    _activeMapIsCorrupted = true;
+                                if ((statName.Equals("MapContainsBreach", StringComparison.OrdinalIgnoreCase) ||
+                                     statName.Equals("MapContainsRitual", StringComparison.OrdinalIgnoreCase) ||
+                                     statName.Equals("MapContainsExpedition", StringComparison.OrdinalIgnoreCase) ||
+                                     statName.Equals("MapContainsDelirium", StringComparison.OrdinalIgnoreCase)) && kvp.Value > 0)
+                                {
+                                    inferredLeagues++;
+                                }
+                            }
+                            if (_activeMapLeagueCount == 0 && inferredLeagues > 0)
+                                _activeMapLeagueCount = inferredLeagues;
+                        }
+                    }
+                    catch { }
+                }
             }
             catch { }
             TownVendorAndStashTask.ResetEndgameSustainPasses();
         }
 
+        private static void RecordActiveMapOutcome(string outcome)
+        {
+            if (_activeMapOutcomeRecorded)
+                return;
+            _activeMapOutcomeRecorded = true;
+
+            try
+            {
+                double durationSec = _activeMapStartUtc != default
+                    ? Math.Max(0.0, (DateTime.UtcNow - _activeMapStartUtc).TotalSeconds)
+                    : 0.0;
+                long endXp = LokiPoe.Me?.Experience ?? _activeMapStartXp;
+                long xpDelta = Math.Max(0L, endXp - _activeMapStartXp);
+                double profitExDelta = Math.Max(0.0, MarketBridgeService.GetFarmingProfitExSnapshot() - _activeMapStartProfitEx);
+                int t15Dropped = Math.Max(0, MarketBridgeService.GetT15PlusWaystonesLootedSnapshot() - _activeMapStartT15Waystones);
+                var dps = DpsTracker.GetSnapshot();
+
+                BotLearnerService.RecordMapOutcome(new MapOutcomeRecord
+                {
+                    TimestampUtc = DateTime.UtcNow,
+                    AreaId = _activeMapAreaId ?? string.Empty,
+                    AreaName = _activeMapAreaName ?? string.Empty,
+                    AreaHash = _activeMapAreaHash,
+                    WaystoneTier = Math.Max(1, _activeMapWaystoneTier),
+                    IsSixMod = _activeMapIsSixMod,
+                    IsVaalCorrupted = _activeMapIsVaalCorrupted,
+                    Outcome = string.IsNullOrWhiteSpace(outcome) ? "Completed" : outcome,
+                    DeathsInMap = ResurrectionTask.DeathsInCurrentMap,
+                    DurationSeconds = durationSec,
+                    XpDelta = xpDelta,
+                    FarmingProfitExDelta = Math.Round(profitExDelta, 2),
+                    T15PlusWaystonesDropped = t15Dropped,
+                    HasBoss = _activeMapHasBoss,
+                    IsIrradiated = _activeMapIsIrradiated,
+                    IsCorrupted = _activeMapIsCorrupted,
+                    LeagueMechanicCount = _activeMapLeagueCount,
+                    MapModStats = _activeMapModStats != null ? new List<string>(_activeMapModStats) : new List<string>(),
+                    GeneralAverageDps = dps.GeneralAverageDps,
+                    BossAverageDps = dps.BossAverageDps
+                });
+                BotLearnerService.FlushToDisk();
+            }
+            catch (Exception ex)
+            {
+                Log.DebugFormat("[MapDeviceTask] RecordActiveMapOutcome note: {0}", ex.Message);
+            }
+        }
+
         public static void NotifyActiveMapCompleted()
         {
             bool wasAlreadyCompleted = _activeMapCompleted;
+            if (!wasAlreadyCompleted)
+                RecordActiveMapOutcome("Completed");
             _activeMapCompleted = true;
             _mapOpenedAndUnfinished = false;
             _activeMapAreaName = string.Empty;
@@ -63,6 +169,9 @@ namespace ForbiddenRitesSuite.Bot
 
         public static void NotifyActiveMapTerminated(string reason = null)
         {
+            bool wasAlreadyCompleted = _activeMapCompleted;
+            if (!wasAlreadyCompleted)
+                RecordActiveMapOutcome(string.IsNullOrWhiteSpace(reason) ? "Terminated" : reason);
             _activeMapCompleted = true;
             _mapOpenedAndUnfinished = false;
             _activeMapAreaName = string.Empty;
@@ -82,10 +191,14 @@ namespace ForbiddenRitesSuite.Bot
         private readonly HashSet<int> _craftedTabletIds = new HashSet<int>();
         private readonly Stopwatch _noWaystoneLogSw = new Stopwatch();
         private readonly Stopwatch _mapDeviceOperationSw = new Stopwatch();
+        private readonly Dictionary<Vector2i, int> _towerRelayAttempts = new Dictionary<Vector2i, int>();
+        private readonly Dictionary<Vector2i, int> _contentIconAttempts = new Dictionary<Vector2i, int>();
+        private bool _hildaAllocAttemptedThisOpen;
         private readonly Stopwatch _returnMoveLogSw = new Stopwatch();
         private bool _pannedAtlasThisOpen;
         private bool _activeNodeIsTower;
         private int _activeNodeMinTier = 1;
+        private AtlasPanel2.BiomeEnum? _activeNodeBiome;
         private Vector2i _activeNodeCoord = Vector2i.Zero;
         private int _slotAttemptsOnActiveNode;
         private int _traverseAttemptsOnActiveNode;
@@ -107,6 +220,7 @@ namespace ForbiddenRitesSuite.Bot
             _pannedAtlasThisOpen = false;
             _activeNodeIsTower = false;
             _activeNodeMinTier = 1;
+            _activeNodeBiome = null;
             _activeNodeCoord = Vector2i.Zero;
             _slotAttemptsOnActiveNode = 0;
             _traverseAttemptsOnActiveNode = 0;
@@ -256,6 +370,16 @@ namespace ForbiddenRitesSuite.Bot
                     // Inactive pillar placeholders around the Ziggurat Map Device are named "Map Portal".
                     if (string.Equals(pName.Trim(), "Map Portal", StringComparison.OrdinalIgnoreCase))
                         return false;
+                    // Never treat leftover Endgame League Hub portals at the Map Device as unfinished combat maps.
+                    if (string.IsNullOrWhiteSpace(requiredMapName) &&
+                        (pName.Contains("Monastery of the Keepers", StringComparison.OrdinalIgnoreCase) ||
+                         pName.Contains("Well of Souls", StringComparison.OrdinalIgnoreCase) ||
+                         pName.Contains("Caer Tarth", StringComparison.OrdinalIgnoreCase) ||
+                         pName.Contains("Withered Willow", StringComparison.OrdinalIgnoreCase) ||
+                         pName.Contains("Ruins of Kingsmarch", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return false;
+                    }
                     if (!string.IsNullOrWhiteSpace(requiredMapName) &&
                         !pName.Contains(requiredMapName, StringComparison.OrdinalIgnoreCase))
                     {
@@ -586,27 +710,51 @@ namespace ForbiddenRitesSuite.Bot
             AtlasProgressionService.UpdatePhase(highestRunnableTier, LokiPoe.Me.Level);
             var (minTier, maxTier) = AtlasProgressionService.GetTargetTierRange();
 
+            bool preferJuicedWaystone = _activeNodeBiome.HasValue &&
+                (AtlasProgressionService.IsCityBiome(_activeNodeBiome.Value) ||
+                 AtlasProgressionService.IsCurrencyRichBiome(_activeNodeBiome.Value));
+
             Item waystone;
             if (ForbiddenRitesSettings.Instance.DrainTier1WaystonesFirst)
             {
-                waystone = WaystoneManager.SelectBestWaystone(invItems, 1, 1, allowUnidentified: hasWisdomScroll);
+                waystone = WaystoneManager.SelectBestWaystone(invItems, 1, 1, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone);
             }
             else if (ForbiddenRitesSettings.Instance.RunHighestStashWaystonesAfterDrain)
             {
                 int highestCap = (AtlasProgressionService.DeathTierStepDownMapsRemaining > 0 && AtlasProgressionService.TemporaryMaxTierCap.HasValue)
                     ? Math.Max(1, AtlasProgressionService.TemporaryMaxTierCap.Value)
                     : 16;
-                waystone = WaystoneManager.SelectBestWaystone(invItems, Math.Max(1, _activeNodeMinTier), highestCap, allowUnidentified: hasWisdomScroll);
+                int invRunnableT15Count = invItems?.Count(w =>
+                    WaystoneManager.CanIdentifyOrUseInMapDevice(w, hasWisdomScroll) &&
+                    !WaystoneManager.HasLethalModifier(w) &&
+                    WaystoneManager.GetWaystoneTier(w) >= 15) ?? 0;
+
+                if (AtlasProgressionService.IsActiveNodeTravelBossRush && _activeNodeMinTier <= 10 && invRunnableT15Count < 4)
+                {
+                    int travelCap = Math.Min(highestCap, 13);
+                    waystone = WaystoneManager.SelectBestWaystone(invItems, Math.Max(10, _activeNodeMinTier), travelCap, allowUnidentified: hasWisdomScroll)
+                        ?? WaystoneManager.SelectBestWaystone(invItems, Math.Max(1, _activeNodeMinTier), travelCap, allowUnidentified: hasWisdomScroll);
+                    if (waystone != null)
+                        Log.InfoFormat("[MapDeviceTask] Conserving T15s (stock={0} < 4) on travel node — selected T{1} Waystone '{2}'.",
+                            invRunnableT15Count, WaystoneManager.GetWaystoneTier(waystone), waystone.FullName ?? waystone.Name);
+                }
+                else
+                {
+                    waystone = null;
+                }
+
+                if (waystone == null)
+                    waystone = WaystoneManager.SelectBestWaystone(invItems, Math.Max(1, _activeNodeMinTier), highestCap, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone);
                 if (waystone == null && highestCap < 16 && TownVendorAndStashTask.HasExhaustedSustainPassesForCurrentArea())
-                    waystone = WaystoneManager.SelectBestWaystone(invItems, Math.Max(1, _activeNodeMinTier), 16, allowUnidentified: hasWisdomScroll);
+                    waystone = WaystoneManager.SelectBestWaystone(invItems, Math.Max(1, _activeNodeMinTier), 16, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone);
             }
             else
             {
-                waystone = WaystoneManager.SelectBestWaystone(invItems, minTier, maxTier, allowUnidentified: hasWisdomScroll);
+                waystone = WaystoneManager.SelectBestWaystone(invItems, minTier, maxTier, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone);
                 if (waystone == null &&
                     (AtlasProgressionService.DeathTierStepDownMapsRemaining <= 0 || TownVendorAndStashTask.HasExhaustedSustainPassesForCurrentArea()))
                 {
-                    waystone = WaystoneManager.SelectBestWaystone(invItems, 1, 16, allowUnidentified: hasWisdomScroll);
+                    waystone = WaystoneManager.SelectBestWaystone(invItems, 1, 16, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone);
                 }
             }
 
@@ -710,9 +858,20 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 catch { }
 
+                int runnableT15Count = invItems?.Count(w =>
+                    WaystoneManager.CanIdentifyOrUseInMapDevice(w, hasWisdomScroll) &&
+                    !WaystoneManager.HasLethalModifier(w) &&
+                    WaystoneManager.GetWaystoneTier(w) >= 15) ?? 0;
+                int runnableT14PlusCount = invItems?.Count(w =>
+                    WaystoneManager.CanIdentifyOrUseInMapDevice(w, hasWisdomScroll) &&
+                    !WaystoneManager.HasLethalModifier(w) &&
+                    WaystoneManager.GetWaystoneTier(w) >= 14) ?? 0;
+                bool blockSixModOrVaal = BotLearnerService.ShouldBlockSixModOrVaal(runnableT15Count);
                 bool wantRareWaystone = wsTier >= 6 || isJuicedNode;
-                bool wantSixModWaystone = wsTier >= 14 || (isJuicedNode && wsTier >= 11);
-                bool wantVaalWaystone = isJuicedNode && wsTier == 15;
+                bool wantSixModWaystone = !blockSixModOrVaal && (wsTier >= 14 || (isJuicedNode && wsTier >= 11));
+                bool wantVaalWaystone = !blockSixModOrVaal && runnableT15Count >= 4 &&
+                                        ((wsTier == 14 && runnableT14PlusCount >= 2) ||
+                                         (wsTier >= 15 && runnableT15Count >= 4));
 
                 var transmute = invItems?.FirstOrDefault(i => i != null && i.IsValid &&
                     string.Equals(i.Name, "Orb of Transmutation", StringComparison.OrdinalIgnoreCase) && i.StackCount > 1);
@@ -806,7 +965,8 @@ namespace ForbiddenRitesSuite.Bot
 
                         if (wantSixModWaystone)
                         {
-                            for (int exStep = 0; exStep < 4; exStep++)
+                            const int maxSlams = 2;
+                            for (int exStep = 0; exStep < maxSlams; exStep++)
                             {
                                 var liveExalt = mainCtrl?.Inventory?.Items?.FirstOrDefault(i => i != null && i.IsValid &&
                                     string.Equals(i.Name, "Exalted Orb", StringComparison.OrdinalIgnoreCase) && i.StackCount > 5);
@@ -904,6 +1064,7 @@ namespace ForbiddenRitesSuite.Bot
             // 3. Open Map Device (AtlasUi) if not yet open
             if (!LokiPoe.InGameState.AtlasUi.IsOpened)
             {
+                _hildaAllocAttemptedThisOpen = false;
                 if (LokiPoe.InGameState.InventoryUi.IsOpened || LokiPoe.InGameState.WorldUi.IsOpened)
                 {
                     await ForbiddenRitesSuite.Bot.UiEscapeGuard.SafeCloseUiAsync(
@@ -1002,17 +1163,38 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
+            if (LokiPoe.InGameState.AtlasUi.IsOpened &&
+                !LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsOpened &&
+                !_hildaAllocAttemptedThisOpen)
+            {
+                _hildaAllocAttemptedThisOpen = true;
+                await TryAllocateMasterPointsAsync();
+            }
+
+            if (LokiPoe.InGameState.AtlasUi.IsOpened &&
+                !LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsOpened)
+            {
+                if (await TryActivateTowerRelaysAsync())
+                    return true;
+                if (await TryRevealEndgameContentIconAsync())
+                    return true;
+            }
+
             // 4. If AtlasMapDeviceUi is already open, clean stale items, slot Waystone (+ optional Tablet), Traverse(), and enter Portal!
             if (LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsOpened)
             {
+                string mapDeviceTitle = LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.MapName ?? "Unknown";
                 var waystoneSlot = LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.Waystone_InventoryControl;
-                if (waystoneSlot == null)
+                bool isNoWaystoneNode = mapDeviceTitle.Contains("Hilda's Campsite", StringComparison.OrdinalIgnoreCase) ||
+                    (waystoneSlot == null && (mapDeviceTitle.Contains("Breach", StringComparison.OrdinalIgnoreCase) ||
+                                              mapDeviceTitle.Contains("Twisted Domain", StringComparison.OrdinalIgnoreCase)));
+                if (waystoneSlot == null && !isNoWaystoneNode)
                 {
                     _slotAttemptsOnActiveNode++;
                     if (_slotAttemptsOnActiveNode >= 2 && _activeNodeCoord != Vector2i.Zero)
                     {
                         Log.WarnFormat("[MapDeviceTask] Node '{0}' @ {1} has no Waystone slot (Waystone_InventoryControl is null after {2} attempts); skipping to next node.",
-                            LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.MapName ?? "Unknown",
+                            mapDeviceTitle,
                             _activeNodeCoord,
                             _slotAttemptsOnActiveNode);
                         MarkNodeFailed(_activeNodeCoord, "WaystoneSlotNull");
@@ -1031,6 +1213,8 @@ namespace ForbiddenRitesSuite.Bot
                     return true;
                 }
 
+                if (waystoneSlot != null)
+                {
                 var slottedItems = waystoneSlot.Inventory?.Items?.Where(i => i != null && i.IsValid).ToList()
                     ?? new List<Item>();
 
@@ -1067,11 +1251,23 @@ namespace ForbiddenRitesSuite.Bot
                     var mainCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
                     var liveItems = mainCtrl?.Inventory?.Items;
                     int effectiveMinTier = Math.Max(minTier, _activeNodeMinTier);
-                    var liveWaystone = (waystone != null && WaystoneManager.GetWaystoneTier(waystone) >= _activeNodeMinTier
+                    int liveT15Count = liveItems?.Count(i =>
+                        WaystoneManager.CanUseDirectlyInMapDevice(i) &&
+                        !WaystoneManager.HasLethalModifier(i) &&
+                        WaystoneManager.GetWaystoneTier(i) >= 15) ?? 0;
+                    Item conservedTravelWs = (AtlasProgressionService.IsActiveNodeTravelBossRush && _activeNodeMinTier <= 10 && liveT15Count < 4)
+                        ? (WaystoneManager.SelectBestWaystone(liveItems, Math.Max(10, _activeNodeMinTier), 13, allowUnidentified: false)
+                            ?? WaystoneManager.SelectBestWaystone(liveItems, Math.Max(1, _activeNodeMinTier), 13, allowUnidentified: false))
+                        : null;
+                    bool preferLiveJuicedWs = _activeNodeBiome.HasValue &&
+                        (AtlasProgressionService.IsCityBiome(_activeNodeBiome.Value) ||
+                         AtlasProgressionService.IsCurrencyRichBiome(_activeNodeBiome.Value));
+                    var liveWaystone = conservedTravelWs
+                        ?? (waystone != null && WaystoneManager.GetWaystoneTier(waystone) >= _activeNodeMinTier
                             ? liveItems?.FirstOrDefault(i => i != null && i.IsValid && i.LocalId == waystone.LocalId && WaystoneManager.CanUseDirectlyInMapDevice(i))
                             : null)
-                        ?? WaystoneManager.SelectBestWaystone(liveItems, effectiveMinTier, Math.Max(maxTier, effectiveMinTier), allowUnidentified: false)
-                        ?? WaystoneManager.SelectBestWaystone(liveItems, _activeNodeMinTier, 16, allowUnidentified: false);
+                        ?? WaystoneManager.SelectBestWaystone(liveItems, effectiveMinTier, Math.Max(maxTier, effectiveMinTier), allowUnidentified: false, preferHighModWaystone: preferLiveJuicedWs)
+                        ?? WaystoneManager.SelectBestWaystone(liveItems, _activeNodeMinTier, 16, allowUnidentified: false, preferHighModWaystone: preferLiveJuicedWs);
 
                     if (liveWaystone == null)
                     {
@@ -1142,11 +1338,17 @@ namespace ForbiddenRitesSuite.Bot
                 var activeSlottedWs = waystoneSlot.Inventory?.Items?.FirstOrDefault(i => i != null && i.IsValid && WaystoneManager.IsWaystone(i));
                 if (activeSlottedWs != null)
                 {
-                    AtlasProgressionService.LastOpenedWaystoneTier = WaystoneManager.GetWaystoneTier(activeSlottedWs);
+                    int wsTierSlotted = WaystoneManager.GetWaystoneTier(activeSlottedWs);
+                    AtlasProgressionService.LastOpenedWaystoneTier = wsTierSlotted;
+                    _activeMapWaystoneTier = wsTierSlotted;
+                    _activeMapIsSixMod = activeSlottedWs.Rarity == Rarity.Rare && (activeSlottedWs.Affixes?.Count() ?? 0) >= 6;
+                    _activeMapIsVaalCorrupted = activeSlottedWs.IsCorrupted;
+                    _activeMapAreaHash = 0;
+                    _activeMapStartUtc = default;
+                    _activeMapOutcomeRecorded = false;
                 }
 
                 // 4b. 4-Slot Precursor Tablet slotting directly into AtlasMapDeviceUi.TabletSlot1..4_InventoryControl on non-Tower map nodes
-                string mapDeviceTitle = LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.MapName ?? "Unknown";
                 bool isTowerNode = _activeNodeIsTower || mapDeviceTitle.Contains("Tower", StringComparison.OrdinalIgnoreCase);
                 if (!isTowerNode)
                 {
@@ -1159,6 +1361,12 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         Log.DebugFormat("[MapDeviceTask] Tablet slotting note: {0}", ex.Message);
                     }
+                }
+                }
+                else
+                {
+                    Log.InfoFormat("[MapDeviceTask] Node '{0}' @ {1} requires no Waystone; proceeding directly to Traverse().",
+                        mapDeviceTitle, _activeNodeCoord);
                 }
 
                 // Guarantee CursorItemOverlay is 100% cleared before calling Traverse()!
@@ -1204,6 +1412,7 @@ namespace ForbiddenRitesSuite.Bot
                     _activeNodeMinTier = 1;
                     _mapDeviceOperationSw.Reset();
                     _pannedAtlasThisOpen = false;
+                    _hildaAllocAttemptedThisOpen = false;
 
                     await ForbiddenRitesSuite.Bot.UiEscapeGuard.SafeCloseUiAsync(
                         () => LokiPoe.InGameState.AtlasUi.IsOpened || LokiPoe.InGameState.InventoryUi.IsOpened,
@@ -1279,6 +1488,10 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 return true;
             }
+
+            // 4b. Consume any quest Expedition Logbook (e.g., Makoru's Logbook) at a matching AtlasIslandsNodes ("Uncharted Waters") node before picking a map node.
+            if (await TryConsumeQuestLogbookOnAtlasAsync())
+                return true;
 
             // 5. Select next playable AtlasNode, pan into FOV via MoveToNode(coord, 3500), and call OpenNodeInventory!
             bool prioritizeTower = HasActivePrecursorTowerQuest();
@@ -1373,11 +1586,12 @@ namespace ForbiddenRitesSuite.Bot
             _activeNodeCoord = targetCoord;
             _activeNodeIsTower = targetNode.IsTower;
             _activeNodeMinTier = Math.Max(1, (int)targetNode.MinWaystoneTierRequired);
+            try { _activeNodeBiome = targetNode.Biome; } catch { _activeNodeBiome = null; }
             _nodeOpenAttempts.TryGetValue(targetCoord, out int openTries);
             _nodeOpenAttempts[targetCoord] = openTries + 1;
 
-            Log.InfoFormat("[MapDeviceTask] Panning Atlas to node '{0}' @ {1} (Tower={2}, MinTier={3}, Unlocked={4}, CanBeUsed={5}, attempt={6})...",
-                targetNode.Area?.Name ?? "Unknown", targetCoord, targetNode.IsTower, _activeNodeMinTier, targetNode.IsUnlocked, targetNode.CanBeUsed, openTries + 1);
+            Log.InfoFormat("[MapDeviceTask] Panning Atlas to node '{0}' @ {1} (Biome={2}, Tower={3}, MinTier={4}, Unlocked={5}, CanBeUsed={6}, attempt={7})...",
+                targetNode.Area?.Name ?? "Unknown", targetCoord, _activeNodeBiome?.ToString() ?? "Unknown", targetNode.IsTower, _activeNodeMinTier, targetNode.IsUnlocked, targetNode.CanBeUsed, openTries + 1);
 
             bool panOk = LokiPoe.InGameState.AtlasUi.MoveToNode(targetCoord, 3500);
             await Coroutine.Sleep(400);
@@ -1422,7 +1636,40 @@ namespace ForbiddenRitesSuite.Bot
             {
                 await Coroutine.Sleep(200);
                 if (LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsOpened)
+                {
+                    bool hasUsableTablets =
+                        LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsTableSlot1Enabled ||
+                        LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsTableSlot2Enabled ||
+                        LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsTableSlot3Enabled ||
+                        LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsTableSlot4Enabled;
+                    AtlasProgressionService.SetActiveAtlasNodeContext(refreshedNode, hasUsableTablets);
+                    _activeMapIsIrradiated = refreshedNode.IsIrradiated;
+                    _activeMapIsCorrupted = refreshedNode.IsCorrupted;
+                    _activeMapHasBoss = false;
+                    _activeMapLeagueCount = 0;
+                    try
+                    {
+                        var contents = refreshedNode.Content;
+                        if (contents != null)
+                        {
+                            foreach (var c in contents)
+                            {
+                                string cText = ((c?.Name ?? string.Empty) + " " + (c?.Id ?? string.Empty) + " " + (c?.Description ?? string.Empty));
+                                if (cText.Contains("Boss", StringComparison.OrdinalIgnoreCase))
+                                    _activeMapHasBoss = true;
+                                if (cText.Contains("Breach", StringComparison.OrdinalIgnoreCase) ||
+                                    cText.Contains("Ritual", StringComparison.OrdinalIgnoreCase) ||
+                                    cText.Contains("Expedition", StringComparison.OrdinalIgnoreCase) ||
+                                    cText.Contains("Delirium", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    _activeMapLeagueCount++;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
                     return true;
+                }
             }
 
             if (!LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsOpened)
@@ -1442,6 +1689,414 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             return true;
+        }
+
+        private static int ScoreMasterTileTooltip(string masterName, string tooltipText)
+        {
+            if (string.IsNullOrWhiteSpace(tooltipText))
+                return -1;
+            if (tooltipText.Contains("Allocated", StringComparison.OrdinalIgnoreCase) &&
+                !tooltipText.Contains("Click to", StringComparison.OrdinalIgnoreCase))
+                return -1;
+            if (tooltipText.Contains("Locked", StringComparison.OrdinalIgnoreCase) ||
+                tooltipText.Contains("Requirements not met", StringComparison.OrdinalIgnoreCase) ||
+                (tooltipText.Contains("Defeat", StringComparison.OrdinalIgnoreCase) &&
+                 tooltipText.Contains("to unlock", StringComparison.OrdinalIgnoreCase)))
+                return -1;
+
+            if (string.Equals(masterName, "Hilda", StringComparison.OrdinalIgnoreCase))
+            {
+                if (tooltipText.Contains("Mighty Prey", StringComparison.OrdinalIgnoreCase)) return 1000;
+                if (tooltipText.Contains("Breeding Season", StringComparison.OrdinalIgnoreCase)) return 900;
+                if (tooltipText.Contains("Ancient Inscriptions", StringComparison.OrdinalIgnoreCase)) return 800;
+                if (tooltipText.Contains("Patient Battue", StringComparison.OrdinalIgnoreCase)) return 700;
+                if (tooltipText.Contains("Claimed Territor", StringComparison.OrdinalIgnoreCase)) return 600;
+                if (tooltipText.Contains("Dangerous Game", StringComparison.OrdinalIgnoreCase)) return 500;
+                return 100;
+            }
+
+            // Doryani & Jado Master tile scoring
+            int score = 100;
+            if (tooltipText.Contains("Waystone", StringComparison.OrdinalIgnoreCase)) score += 350;
+            if (tooltipText.Contains("Tablet", StringComparison.OrdinalIgnoreCase)) score += 300;
+            if (tooltipText.Contains("Currency", StringComparison.OrdinalIgnoreCase)) score += 250;
+            if (tooltipText.Contains("Rarity", StringComparison.OrdinalIgnoreCase) ||
+                tooltipText.Contains("Quantity", StringComparison.OrdinalIgnoreCase)) score += 200;
+            if (tooltipText.Contains("Boss", StringComparison.OrdinalIgnoreCase)) score += 180;
+            if (tooltipText.Contains("Pack Size", StringComparison.OrdinalIgnoreCase) ||
+                tooltipText.Contains("Rare", StringComparison.OrdinalIgnoreCase)) score += 150;
+            return score;
+        }
+
+        private static bool TryGetElementClientRect(DreamPoeBot.Loki.Element el, out float x, out float y, out float w, out float h)
+        {
+            x = y = w = h = 0f;
+            if (el == null) return false;
+            try
+            {
+                var mi = typeof(DreamPoeBot.Loki.Element).GetMethod("GetClientRect", Type.EmptyTypes);
+                object rectObj = mi?.Invoke(el, null);
+                if (rectObj == null) return false;
+                var rt = rectObj.GetType();
+                x = Convert.ToSingle(rt.GetProperty("X")?.GetValue(rectObj) ?? 0f);
+                y = Convert.ToSingle(rt.GetProperty("Y")?.GetValue(rectObj) ?? 0f);
+                w = Convert.ToSingle(rt.GetProperty("Width")?.GetValue(rectObj) ?? 0f);
+                h = Convert.ToSingle(rt.GetProperty("Height")?.GetValue(rectObj) ?? 0f);
+                return w > 0f && h > 0f;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string CollectElementTexts(DreamPoeBot.Loki.Element root, int maxDepth = 4)
+        {
+            if (root == null) return string.Empty;
+            var parts = new List<string>();
+            void Walk(DreamPoeBot.Loki.Element el, int depth)
+            {
+                if (el == null || depth > maxDepth) return;
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(el.Text))
+                        parts.Add(el.Text.Trim());
+                }
+                catch { }
+                try
+                {
+                    if (el.Children != null)
+                    {
+                        foreach (var ch in el.Children)
+                            Walk(ch, depth + 1);
+                    }
+                }
+                catch { }
+            }
+            Walk(root, 0);
+            return string.Join(" | ", parts);
+        }
+
+        private async Task TryAllocateMasterPointsAsync()
+        {
+            var budgetSw = Stopwatch.StartNew();
+            string[] masterNames = { "Hilda", "Doryani", "Jado" };
+            try
+            {
+                var ingameUi = DreamPoeBot.Loki.Controllers.GameController.Instance?.Game?.IngameState?.IngameUi;
+                var worldPanel = ingameUi?.WorldPanel2;
+                if (worldPanel == null || !worldPanel.IsVisible)
+                    return;
+
+                foreach (string masterName in masterNames)
+                {
+                    if (budgetSw.ElapsedMilliseconds >= 6500)
+                        break;
+
+                    DreamPoeBot.Loki.Element masterRoot = null;
+                    foreach (var child in worldPanel.Children)
+                    {
+                        if (child == null || child.ChildCount < 6)
+                            continue;
+                        string title = string.Empty;
+                        try { title = child.Children.ElementAtOrDefault(1)?.Text ?? string.Empty; } catch { }
+                        if (title.Contains(masterName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            masterRoot = child;
+                            break;
+                        }
+                    }
+                    if (masterRoot == null)
+                        continue;
+
+                    string ptsText = string.Empty;
+                    try { ptsText = masterRoot.Children.ElementAtOrDefault(2)?.Text ?? string.Empty; } catch { }
+                    var mPts = System.Text.RegularExpressions.Regex.Match(ptsText, @"Points:\s*(?:<[^>]+>)?\{(\d+)\}", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    if (!mPts.Success || !int.TryParse(mPts.Groups[1].Value, out int unspentPts) || unspentPts <= 0)
+                        continue;
+
+                    Log.InfoFormat("[MapDeviceTask] {0} has {1} unspent Master point(s) — inspecting tiles...", masterName, unspentPts);
+
+                    var toggleBtn = masterRoot.Children.ElementAtOrDefault(0);
+                    string toggleTt = string.Empty;
+                    try { toggleTt = toggleBtn?.Tooltip?.Text ?? string.Empty; } catch { }
+                    if (toggleBtn != null && toggleBtn.IsVisible &&
+                        toggleTt.Contains("Show", StringComparison.OrdinalIgnoreCase) &&
+                        TryGetElementClientRect(toggleBtn, out float tx, out float ty, out float tw, out float th))
+                    {
+                        int tcx = (int)(tx + tw * 0.5f);
+                        int tcy = (int)(ty + th * 0.5f);
+                        DreamPoeBot.BotFramework.MouseManager.SetMousePosition(new Vector2i(tcx, tcy), false);
+                        await Coroutine.Sleep(80);
+                        DreamPoeBot.BotFramework.MouseManager.ClickLMB(tcx, tcy);
+                        await Coroutine.Sleep(280);
+                    }
+
+                    var grid = masterRoot.Children.ElementAtOrDefault(5);
+                    if (grid == null || !grid.IsVisible)
+                        continue;
+
+                    DreamPoeBot.Loki.Element bestTile = null;
+                    int bestScore = int.MinValue;
+                    string bestTooltip = string.Empty;
+                    int bestCx = 0, bestCy = 0;
+
+                    foreach (var row in grid.Children)
+                    {
+                        if (budgetSw.ElapsedMilliseconds >= 6500)
+                            break;
+                        if (row == null || !row.IsVisible)
+                            continue;
+
+                        var seenCenters = new HashSet<string>();
+                        foreach (var cell in row.Children)
+                        {
+                            if (budgetSw.ElapsedMilliseconds >= 6500)
+                                break;
+                            if (cell == null || !cell.IsVisible)
+                                continue;
+                            if (!TryGetElementClientRect(cell, out float rx, out float ry, out float rw, out float rh) ||
+                                rw < 40f || rh < 40f)
+                                continue;
+                            int cx = (int)(rx + rw * 0.5f);
+                            int cy = (int)(ry + rh * 0.5f);
+                            string key = $"{cx / 10},{cy / 10}";
+                            if (!seenCenters.Add(key))
+                                continue;
+
+                            DreamPoeBot.BotFramework.MouseManager.SetMousePosition(new Vector2i(cx, cy), false);
+                            await Coroutine.Sleep(90);
+
+                            string tt = string.Empty;
+                            try
+                            {
+                                tt = CollectElementTexts(cell.Tooltip);
+                                if (string.IsNullOrWhiteSpace(tt) && ingameUi?.Tooltip != null && ingameUi.Tooltip.IsVisible)
+                                    tt = CollectElementTexts(ingameUi.Tooltip);
+                            }
+                            catch { }
+                            if (!string.IsNullOrWhiteSpace(tt))
+                                Log.DebugFormat("[MapDeviceTask] {0} tile ({1},{2}) tooltip: {3}", masterName, cx, cy, tt.Replace("\r", "").Replace("\n", " | "));
+                            int sc = ScoreMasterTileTooltip(masterName, tt);
+                            if (sc > bestScore)
+                            {
+                                bestScore = sc;
+                                bestTile = cell;
+                                bestTooltip = tt;
+                                bestCx = cx;
+                                bestCy = cy;
+                            }
+                        }
+                    }
+
+                    if (bestTile != null && bestScore > 0)
+                    {
+                        string firstLine = bestTooltip.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "Tile";
+                        Log.InfoFormat("[MapDeviceTask] Allocating {0} tile '{1}' (Score={2}) at ({3}, {4})...",
+                            masterName, firstLine, bestScore, bestCx, bestCy);
+                        DreamPoeBot.BotFramework.MouseManager.SetMousePosition(new Vector2i(bestCx, bestCy), false);
+                        await Coroutine.Sleep(80);
+                        DreamPoeBot.BotFramework.MouseManager.ClickLMB(bestCx, bestCy);
+                        await Coroutine.Sleep(280);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.DebugFormat("[MapDeviceTask] TryAllocateMasterPointsAsync note: {0}", ex.Message);
+            }
+        }
+
+        private async Task<bool> TryActivateTowerRelaysAsync()
+        {
+            try
+            {
+                if (!LokiPoe.InGameState.AtlasUi.IsOpened || LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsOpened)
+                    return false;
+
+                var towerNodes = LokiPoe.InGameState.AtlasUi.AtlasTowerNodes;
+                if (towerNodes == null || towerNodes.Count == 0)
+                    return false;
+
+                var atlasNodes = LokiPoe.InGameState.AtlasUi.AtlasNodes;
+                var relayNode = towerNodes.FirstOrDefault(n =>
+                    n != null && n.IsValid &&
+                    (!_towerRelayAttempts.TryGetValue(n.Coordinate, out int tries) || tries < 1) &&
+                    n.FullTooltip != null &&
+                    n.FullTooltip.Any(t => !string.IsNullOrWhiteSpace(t) &&
+                        t.Contains("Activate Tower Relay", StringComparison.OrdinalIgnoreCase)) &&
+                    (atlasNodes == null || atlasNodes.Any(a => a != null && a.Coordinate == n.Coordinate && a.IsCompleted)));
+
+                if (relayNode == null)
+                    return false;
+
+                _towerRelayAttempts.TryGetValue(relayNode.Coordinate, out int prevTries);
+                _towerRelayAttempts[relayNode.Coordinate] = prevTries + 1;
+
+                Log.InfoFormat("[MapDeviceTask] Activating completed Tower Relay @ {0}...",
+                    relayNode.Coordinate);
+
+                if (!relayNode.IsInFOV(0.8f))
+                {
+                    relayNode.MoveTo(3000);
+                    await Coroutine.Sleep(350);
+                }
+
+                relayNode.Click();
+                await Coroutine.Sleep(450);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Log.DebugFormat("[MapDeviceTask] TryActivateTowerRelaysAsync note: {0}", ex.Message);
+                return false;
+            }
+        }
+
+        private async Task<bool> TryRevealEndgameContentIconAsync()
+        {
+            try
+            {
+                if (!LokiPoe.InGameState.AtlasUi.IsOpened || LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsOpened)
+                    return false;
+
+                var icons = LokiPoe.InGameState.AtlasUi.AtlasEndgameContentIcons;
+                if (icons == null || icons.Count == 0)
+                    return false;
+
+                var invItems = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items?
+                    .Where(i => i != null && i.IsValid)
+                    .ToList();
+                if (invItems == null || invItems.Count == 0)
+                    return false;
+
+                bool farmDupes = ForbiddenRitesSettings.Instance.FarmDuplicateBossKeys;
+                bool ritualQuest = AtlasProgressionService.HasActiveEndgameQuest("RitualLeagueBoss") ||
+                                   AtlasProgressionService.HasActiveEndgameQuest("EndgameLeagueRitual");
+                bool breachQuest = AtlasProgressionService.HasActiveEndgameQuest("EndgameLeagueBreach");
+                bool deliriumQuest = AtlasProgressionService.HasActiveEndgameQuest("EndgameLeagueDelirium");
+
+                foreach (var icon in icons)
+                {
+                    if (icon == null || !icon.IsValid)
+                        continue;
+                    if (_contentIconAttempts.TryGetValue(icon.Coordinate, out int tries) && tries >= 2)
+                        continue;
+
+                    string tip = icon.FullTooltip != null ? string.Join(" ", icon.FullTooltip) : string.Empty;
+                    if (string.IsNullOrWhiteSpace(tip) || !tip.Contains("Reveal ", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string requiredItemName = null;
+                    bool questOrFarmAllowed = false;
+                    if (tip.Contains("An Audience with the King", StringComparison.OrdinalIgnoreCase))
+                    {
+                        requiredItemName = "An Audience with the King";
+                        questOrFarmAllowed = ritualQuest || farmDupes;
+                    }
+                    else if (tip.Contains("Breachstone", StringComparison.OrdinalIgnoreCase))
+                    {
+                        requiredItemName = "Breachstone";
+                        questOrFarmAllowed = breachQuest || farmDupes;
+                    }
+                    else if (tip.Contains("Simulacrum", StringComparison.OrdinalIgnoreCase))
+                    {
+                        requiredItemName = "Simulacrum";
+                        questOrFarmAllowed = deliriumQuest || farmDupes;
+                    }
+
+                    if (requiredItemName == null || !questOrFarmAllowed)
+                        continue;
+
+                    bool hasKey = invItems.Any(i => string.Equals(i.Name, requiredItemName, StringComparison.OrdinalIgnoreCase));
+                    if (!hasKey)
+                        continue;
+
+                    _contentIconAttempts[icon.Coordinate] = tries + 1;
+                    Log.InfoFormat("[MapDeviceTask] Clicking AtlasEndgameContentIcon @ {0} to reveal '{1}' using '{2}'...",
+                        icon.Coordinate, tip, requiredItemName);
+
+                    if (!icon.IsInFOV(0.8f))
+                    {
+                        icon.MoveTo(3000);
+                        await Coroutine.Sleep(300);
+                    }
+
+                    icon.Click();
+                    await Coroutine.Sleep(500);
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.DebugFormat("[MapDeviceTask] TryRevealEndgameContentIconAsync note: {0}", ex.Message);
+            }
+            return false;
+        }
+
+        private readonly Dictionary<Vector2i, int> _islandNodeAttempts = new Dictionary<Vector2i, int>();
+
+        private async Task<bool> TryConsumeQuestLogbookOnAtlasAsync()
+        {
+            try
+            {
+                if (!LokiPoe.InGameState.AtlasUi.IsOpened)
+                    return false;
+
+                var mainInv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main);
+                var questLogbook = mainInv?.Items?.FirstOrDefault(i =>
+                    i != null && i.IsValid && i.Rarity == Rarity.Quest &&
+                    ((!string.IsNullOrEmpty(i.Metadata) && i.Metadata.IndexOf("ExpeditionLogbookQuest", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                     (!string.IsNullOrEmpty(i.Name) && i.Name.IndexOf("Logbook", StringComparison.OrdinalIgnoreCase) >= 0)));
+
+                if (questLogbook == null)
+                    return false;
+
+                var islandNodes = LokiPoe.InGameState.AtlasUi.AtlasIslandsNodes;
+                if (islandNodes == null || islandNodes.Count == 0)
+                    return false;
+
+                string bookName = questLogbook.Name ?? string.Empty;
+                int bookLocalId = questLogbook.LocalId;
+                var match = islandNodes.FirstOrDefault(n =>
+                    n != null && n.IsValid &&
+                    (!_islandNodeAttempts.TryGetValue(n.Coordinate, out int tries) || tries < 2) &&
+                    n.FullTooltip != null &&
+                    n.FullTooltip.Any(line => !string.IsNullOrEmpty(line) &&
+                        !string.IsNullOrEmpty(bookName) &&
+                        line.IndexOf(bookName, StringComparison.OrdinalIgnoreCase) >= 0));
+
+                if (match == null)
+                    return false;
+
+                _islandNodeAttempts.TryGetValue(match.Coordinate, out int prevTries);
+                _islandNodeAttempts[match.Coordinate] = prevTries + 1;
+
+                Log.InfoFormat("[MapDeviceTask] Found quest logbook '{0}' in inventory; charting AtlasIslandsNode at {1}...",
+                    bookName, match.Coordinate);
+
+                if (!match.IsInFOV(0.8f))
+                {
+                    match.MoveTo(3500);
+                    await Coroutine.Sleep(350);
+                }
+
+                match.Click();
+                await Coroutine.Sleep(600);
+
+                var refreshedInv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main);
+                bool stillPresent = refreshedInv?.Items?.Any(i => i != null && i.IsValid && i.LocalId == bookLocalId) ?? false;
+                if (!stillPresent)
+                {
+                    Log.InfoFormat("[MapDeviceTask] Consumed '{0}' at {1}; island map unlocked!", bookName, match.Coordinate);
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.DebugFormat("[MapDeviceTask] TryConsumeQuestLogbookOnAtlasAsync note: {0}", ex.Message);
+            }
+            return false;
         }
     }
 }

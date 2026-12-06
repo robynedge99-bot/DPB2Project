@@ -173,6 +173,7 @@ namespace ForbiddenRitesSuite.Bot
         private static int _lootedCount;
         private static int _currencyLootedCount;
         private static int _uniqueLootedCount;
+        private static int _t15PlusWaystonesLooted;
         private static double _farmingProfitEx;
 
         private static HttpListener _listener;
@@ -190,6 +191,7 @@ namespace ForbiddenRitesSuite.Bot
         public static void Start()
         {
             EnsureOrdersLoaded();
+            BotLearnerService.Initialize(PluginDir);
             if (_isRunning)
                 return;
 
@@ -212,6 +214,7 @@ namespace ForbiddenRitesSuite.Bot
         public static void Stop()
         {
             _isRunning = false;
+            BotLearnerService.FlushToDisk();
             try { _listener?.Stop(); } catch { }
             try { _listener?.Close(); } catch { }
             _listener = null;
@@ -440,6 +443,11 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     ResetSessionStats();
                     responseJson = JsonConvert.SerializeObject(new { reset = true });
+                }
+                else if (ctx.Request.HttpMethod == "GET" && path == "/api/learner-stats")
+                {
+                    BotLearnerService.FlushToDisk();
+                    responseJson = JsonConvert.SerializeObject(BotLearnerService.GetDiagnosticsSnapshot(), Formatting.Indented);
                 }
                 else
                 {
@@ -764,6 +772,16 @@ namespace ForbiddenRitesSuite.Bot
                 double totalEx = Math.Max(0, estimatedEx);
                 _farmingProfitEx += totalEx;
 
+                if (string.Equals(itemClass, "Waystone", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("Waystone", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (name.Contains("Tier 15", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("Tier 16", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _t15PlusWaystonesLooted += Math.Max(1, stackCount);
+                    }
+                }
+
                 if (isUnique || totalEx >= 0.25)
                 {
                     RecentDrops.Insert(0, new LootDropEntry
@@ -789,8 +807,25 @@ namespace ForbiddenRitesSuite.Bot
                 _lootedCount = 0;
                 _currencyLootedCount = 0;
                 _uniqueLootedCount = 0;
+                _t15PlusWaystonesLooted = 0;
                 _farmingProfitEx = 0;
                 RecentDrops.Clear();
+            }
+        }
+
+        public static double GetFarmingProfitExSnapshot()
+        {
+            lock (SyncLock)
+            {
+                return _farmingProfitEx;
+            }
+        }
+
+        public static int GetT15PlusWaystonesLootedSnapshot()
+        {
+            lock (SyncLock)
+            {
+                return _t15PlusWaystonesLooted;
             }
         }
 

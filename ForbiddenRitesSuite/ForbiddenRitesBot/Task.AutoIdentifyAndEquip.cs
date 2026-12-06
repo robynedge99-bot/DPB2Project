@@ -205,8 +205,11 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // 0. Auto-use permanent quest reward consumables (Gembloom/Gemrot/Gemcrust Skull, Book of Specialisation, Venom Draught, Act 4 Tattoos/Lessons, Organs, Interlude/Act4 books)
+            bool isHideoutOrTown = isTown || LokiPoe.CurrentWorldArea?.IsHideoutArea == true;
             var questConsumable = items.FirstOrDefault(i =>
-                i != null && i.IsValid && !_failedEquipItemIds.Contains(i.LocalId) && IsPermanentQuestConsumable(i));
+                i != null && i.IsValid && !_failedEquipItemIds.Contains(i.LocalId) &&
+                IsPermanentQuestConsumable(i) &&
+                (isHideoutOrTown || !(i.Metadata ?? string.Empty).Contains("QuestItems/Gallows/Endgame/Breachstone", StringComparison.OrdinalIgnoreCase)));
             if (questConsumable != null)
             {
                 if (!LokiPoe.InGameState.InventoryUi.IsOpened)
@@ -432,7 +435,11 @@ namespace ForbiddenRitesSuite.Bot
                         Log.InfoFormat("[AutoIdentifyAndEquipTask] Dropping unneeded flask '{0}' (ReqLvl={1}, {2}) in field.",
                             fName, flaskCandidate.RequiredLevel, flaskCandidate.Rarity);
                         bool dropped = await TryDropBackpackItemToGroundAsync(mainControl, prePickupId);
-                        if (!dropped)
+                        if (dropped)
+                        {
+                            LootAndInteractTask.MarkFieldDroppedItem(fName, LokiPoe.MyPosition);
+                        }
+                        else
                         {
                             _failedFieldFlaskKeys.Add(flaskKey);
                             Log.WarnFormat("[AutoIdentifyAndEquipTask] Field drop failed for '{0}' (oldId={1}); blacklisting key '{2}' for this area.",
@@ -1044,7 +1051,8 @@ namespace ForbiddenRitesSuite.Bot
                    qm.Contains("Act4/Tattoo", StringComparison.OrdinalIgnoreCase) ||
                    qm.Contains("BlindBeastSkillBook", StringComparison.OrdinalIgnoreCase) ||
                    qm.Contains("FrozenPrisonerSkillBook", StringComparison.OrdinalIgnoreCase) ||
-                   qm.Contains("TitansHeart", StringComparison.OrdinalIgnoreCase);
+                   qm.Contains("TitansHeart", StringComparison.OrdinalIgnoreCase) ||
+                   qm.Contains("QuestItems/Gallows/Endgame/Breachstone", StringComparison.OrdinalIgnoreCase);
         }
 
         public static bool IsIgnoredNonGear(Item item)

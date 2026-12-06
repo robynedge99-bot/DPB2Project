@@ -829,6 +829,9 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        private static readonly Dictionary<AtlasSubtreePool, int> _cappedAtlasPoolPoints =
+            new Dictionary<AtlasSubtreePool, int>();
+
         private async Task<bool> TryAllocateAtlasPassivesInHubAsync()
         {
             var area = LokiPoe.CurrentWorldArea;
@@ -840,7 +843,9 @@ namespace ForbiddenRitesSuite.Bot
             if (!inEndgameHub)
                 return false;
 
-            var availPools = GetAvailableAtlasPools();
+            var availPools = GetAvailableAtlasPools()
+                .Where(kv => !_cappedAtlasPoolPoints.TryGetValue(kv.Key, out int cappedPts) || cappedPts != kv.Value)
+                .ToDictionary(kv => kv.Key, kv => kv.Value);
             int totalAvail = availPools.Values.Sum();
 
             if (totalAvail <= 0)
@@ -1054,6 +1059,12 @@ namespace ForbiddenRitesSuite.Bot
 
                     Log.InfoFormat("[AutoAllocatePassivesTask] No eligible planned/safe node found for {0} pool ({1} pts avail, strategy={2}); skipping {0} this visit.",
                         poolKvp.Key, poolKvp.Value, effectiveStrategy);
+                    if (!allCandidates.Any(c => ClassifyAtlasSubtree(c.DatId, c.NodeId) == poolKvp.Key && !c.IsAllocated && c.CanBeAllocate))
+                    {
+                        _cappedAtlasPoolPoints[poolKvp.Key] = poolKvp.Value;
+                        Log.InfoFormat("[AutoAllocatePassivesTask] {0} pool has 0 allocatable nodes (tree capped/gateway-gated at {1} pts); suppressing Ctrl+U re-open until point count changes.",
+                            poolKvp.Key, poolKvp.Value);
+                    }
                     suppressedPoolsThisPass.Add(poolKvp.Key);
                 }
 

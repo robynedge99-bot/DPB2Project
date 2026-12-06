@@ -47,6 +47,9 @@ When `LokiPoe.InGameState.ReforgingBenchUi.IsOpened` is `true`, batch-upgrade st
   `3x Diluted Liquid Ire` -> `Diluted Liquid Guilt` -> `Diluted Liquid Greed` -> `Liquid Paranoia` -> `Liquid Envy` -> `Liquid Disgust` -> `Liquid Despair` -> `Concentrated Liquid Fear` -> `Concentrated Liquid Suffering` -> `Concentrated Liquid Isolation`.
 - **Waystones (`14` Sequential Steps)**:
   `3x Waystone (Tier N)` -> `1x Waystone (Tier N+1)` from `Tier 1 -> Tier 2` through `Tier 14 -> Tier 15`.
+- **Catalyst Whitelist Arbitrage (`ReforgingBenchUi` + `CurrencyExchangeUi`)**:
+  - Buy floor-priced Catalysts in bulk and 3-to-1 recycle **all** outcomes except the top `4–5` high-demand Breach Catalysts (e.g., `Xoph's`, `Tul's`, `Esh's`, `Reaver`, `Sibilant`), feeding unwanted outcomes back into the bench.
+  - Gate profitability against live `CurrencyExchangeUi` spreads **minus Gold fees** (bulk exchange + reforging at `5,000`-unit scale consumes `~1.5–2M Gold`).
 
 ### 2.2 Special Deterministic Combinations (`#Forgerecipe`)
 - `1x Jade Amulet` + `1x Amber Amulet` + `1x Lapis Amulet` -> **`Pearlescent Amulet`**
@@ -56,6 +59,13 @@ When `LokiPoe.InGameState.ReforgingBenchUi.IsOpened` is `true`, batch-upgrade st
 - `60x Breach Ring` -> **`Grasping Mail`** (Rare, Unidentified)
 - `1x Origin Spark` + `1x Origin Cradle` -> **`Origin Core`**
 - **`63` `Aldur's Legacy` Recipes**: `1x Aldur's Legacy` + `1x <Target Unique>` -> **`Legacy of <Target Unique>`**.
+
+### 2.3 Reforge Family EV, Salvage, Extraction & Treasury Rules (`EODdb` BYO-Membership)
+Backed by [`knowledgebase/21-eoddb-economy-arbitrage-and-crafting.md`](../../../knowledgebase/21-eoddb-economy-arbitrage-and-crafting.md) and implemented in [`FlipScannerService.cs`](../../../ForbiddenRitesMarketApp/Services/FlipScannerService.cs):
+- **Weighted Reforge Family Arbitrage:** Feed `3 × cheapest liquid item` in **Catalysts**, **Refined Catalysts**, or **Soul Cores** (`ScanEmpiricalWeightedReforgeArbitrage`). Defaults to uniform family weights; users with their own EODdb membership can place their local model in `evidence/eoddb-arbitrage-model.json` (gitignored). Always price spreads via `Alt` on `CurrencyExchangeUi` (`Available Trades` top = buy cost, `Competing Trades` top = sell price).
+- **Quality-Ring Salvage Formula:** `CatalystsReturned = round(QualityPct / 5)` across trade bands `3–7%` (1), `8–12%` (2), `13–17%` (3), `18–20%` (4).
+- **Rune Extraction Arbitrage:** `N`-socketed base (`1–6`) + `N × Greater Iron Rune` + `N × Masterwork Rune` + `1 × Orb of Extraction` -> `N × Perfect Iron Rune`.
+- **5-League Exalted Decay Treasury Rule:** Exalted Orbs decay after early-league peak in every tracked league; keep working Exalt liquidity (`~250 ex`) and rotate surplus into `Divine Orb` / `Chaos Orb` (`Poe2MarketAndMerchantEngine.EvaluateExaltedTreasuryRotation`).
 
 ---
 
@@ -117,6 +127,8 @@ When automating Waystone crafting before opening a map on the Atlas:
    - `Players have (30–40)% less Recovery Rate of Life and Energy Shield`
 2. **High-Value Target Modifiers**:
    - Prioritize suffixes/prefixes granting high **`more Waystones found in Area +%`** (`+15%` to `+40%`), **`more Pack size +%`**, **`more Rare Monsters +%`**, and **`more Rarity of Items found in this Area +%`**.
+3. **Blind Bulk T15 Waystone + Dutch-Auction Strategy (Zero-Filter Alternative)**:
+   - For high-volume T15 Waystone liquidation without mod-filtering, apply a fixed **`1x Orb of Alchemy` + `2x Exalted Orbs` + `1x Vaal Orb`** sequence to every base and route all outcomes directly to Ange `MerchantUI` on an aggressive **Decay-Ladder** (list high initially, e.g. `1,000 Exalts`, decaying `~20%/hr` down to floor) so high-value rolls clear early and average rolls clear as prices drop.
 
 ---
 
@@ -155,3 +167,10 @@ Reference implementation: [`Poe2MarketAndMerchantEngine.cs`]().
    - Build its tooltip once via `NPCBuyWindowUi.InventoryControl.ViewItemsInInventory(...)` and call `NPCBuyWindowUi.InventoryControl.GetItemCost(targetLocalId, out var costBreakdown, out bool canAfford)` (where `"Gold"` holds the buyer Gold fee).
    - Verify `canAfford`, Gold reserve floor, `targetItem.FitsEquipRequirements`, and `Poe2LootTriageEngine.EvaluateUpgradeWithConstraints`.
    - Call `NPCBuyWindowUi.InventoryControl.FastMove(targetLocalId)` to purchase, then call `LokiPoe.InGameState.LeaveHideout()` to return home.
+
+---
+
+## 7. External Economy Strategy Feeds & Macro Gotchas
+
+- **Upstream PoE 2 Profit-Crafting Case Studies**: Monitor `https://poeautocraft.com/poe2/blog` and `https://api.boosty.to/v1/blog/poeautocraft/post/` for empirical bulk crafting/reforging experiments (exact currency counts, base iLvls, Gold costs, and net margins).
+- **External Clipboard Macro Gotcha**: PoE 2 ignores WinAPI `SendInput` for `Ctrl+C` item-text copying; any external Python/AHK helper that reads hovered items via clipboard must use `keybd_event` (or DPB2 in-memory `Item.Stats` / `Item.Affixes` instead).

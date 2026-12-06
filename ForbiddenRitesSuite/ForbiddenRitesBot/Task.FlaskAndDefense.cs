@@ -42,6 +42,7 @@ namespace ForbiddenRitesSuite.Bot
         private long _lastManaFlaskMs;
         private long _lastConvalescenceMs;
         private long _lastHazardEscapeMs;
+        private long _lastOmenCheckMs;
         private bool _wasEsPositive;
         private bool _esZeroTriggeredLifeFlask;
 
@@ -93,6 +94,59 @@ namespace ForbiddenRitesSuite.Bot
             "twilightsorceror_fire_beam_damage",
             "beam_damage"
         };
+
+        private static async Task EnsureOmenOfAmeliorationActivatedAsync()
+        {
+            if (LokiPoe.InGameState.StashUi.IsOpened ||
+                LokiPoe.InGameState.WorldUi.IsOpened)
+            {
+                return;
+            }
+
+            var mainInv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main);
+            var omen = mainInv?.Items?.FirstOrDefault(i =>
+                i != null && i.IsValid &&
+                ((i.Name ?? string.Empty).Contains("Omen of Amelioration", StringComparison.OrdinalIgnoreCase) ||
+                 (i.FullName ?? string.Empty).Contains("Omen of Amelioration", StringComparison.OrdinalIgnoreCase)));
+            if (omen == null)
+                return;
+
+            bool isActivated;
+            try { isActivated = omen.IsActivated; }
+            catch { return; }
+
+            if (isActivated)
+                return;
+
+            bool openedInv = false;
+            if (!LokiPoe.InGameState.InventoryUi.IsOpened)
+            {
+                LokiPoe.Input.SimulateKeyEvent(LokiPoe.Input.Binding.open_inventory_panel, true, false, false);
+                await Coroutine.Sleep(160);
+                openedInv = true;
+            }
+
+            var mainCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
+            var liveOmen = mainCtrl?.Inventory?.Items?.FirstOrDefault(x => x != null && x.IsValid && x.LocalId == omen.LocalId);
+            if (liveOmen != null)
+            {
+                bool liveActivated = false;
+                try { liveActivated = liveOmen.IsActivated; }
+                catch { }
+                if (!liveActivated)
+                {
+                    var useRes = mainCtrl.UseItem(liveOmen.LocalId);
+                    Log.InfoFormat("[FlaskAndDefenseTask] Activated Omen of Amelioration (LocalId={0}) -> {1}", liveOmen.LocalId, useRes);
+                    await Coroutine.Sleep(120);
+                }
+            }
+
+            if (openedInv && LokiPoe.InGameState.InventoryUi.IsOpened && !LokiPoe.InGameState.StashUi.IsOpened)
+            {
+                LokiPoe.Input.SimulateKeyEvent(LokiPoe.Input.Binding.open_inventory_panel, true, false, false);
+                await Coroutine.Sleep(120);
+            }
+        }
 
         private static bool HasLethalDegenOrAilment(out string activeAilment)
         {
@@ -169,15 +223,23 @@ namespace ForbiddenRitesSuite.Bot
             bool hasDegen = HasLethalDegenOrAilment(out string degenName);
             int closeHostiles = 0;
             bool nearUniqueBoss = false;
+            bool anyHostileNear45 = false;
             foreach (var m in LokiPoe.ObjectManager.GetObjectsByType<Monster>())
             {
                 if (m == null || !m.IsValid || m.IsDead || !m.IsAliveHostile || ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m))
                     continue;
                 float d = m.Distance;
+                if (d <= 45f)
+                    anyHostileNear45 = true;
                 if (d <= 25f)
                     closeHostiles++;
                 if (m.Rarity == Rarity.Unique && d <= 65f)
                     nearUniqueBoss = true;
+            }
+            if (s.AutoActivateOmenOfAmelioration && !anyHostileNear45 && !nearUniqueBoss && nowMs - _lastOmenCheckMs >= 5000)
+            {
+                _lastOmenCheckMs = nowMs;
+                await EnsureOmenOfAmeliorationActivatedAsync();
             }
             bool noEnergyShield = LokiPoe.Me.EnergyShieldMax > 0 && LokiPoe.Me.EnergyShield <= 0;
             bool esJustHitZero = false;
@@ -213,8 +275,9 @@ namespace ForbiddenRitesSuite.Bot
             bool lifeLockedByEternalLife = hasEternalLife && LokiPoe.Me.EnergyShield > 0;
 
             float jitteredLifeThreshold = Math.Clamp(Humanizer.JitterFloat(effectiveLifeThreshold, 4f), 1f, 99f);
+            bool needLifeFlaskOnEsZero = esJustHitZero && (LokiPoe.Me.HealthPercent < 98f || degenName != null);
             if (!lifeLockedByEternalLife &&
-                (esJustHitZero || (LokiPoe.Me.HealthPercent <= jitteredLifeThreshold && nowMs - _lastLifeFlaskMs >= lifeCooldownGate)))
+                (needLifeFlaskOnEsZero || (LokiPoe.Me.HealthPercent <= jitteredLifeThreshold && nowMs - _lastLifeFlaskMs >= lifeCooldownGate)))
             {
                 var flasks = LokiPoe.InGameState.QuickFlaskHud.InventoryControl?.Inventory?.Items;
                 var lifeFlask = flasks?.FirstOrDefault(f => f != null && f.CanUse &&

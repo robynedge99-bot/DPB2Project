@@ -20,7 +20,7 @@ namespace ForbiddenRitesMarketApp
         private readonly Trade2LiveSniper _liveSniper;
         private readonly LocalTradeProxyServer _proxyServer;
         private readonly DispatcherTimer _pollTimer = new() { Interval = TimeSpan.FromSeconds(3) };
-        private readonly DispatcherTimer _autoScanTimer = new() { Interval = TimeSpan.FromSeconds(90) };
+        private readonly DispatcherTimer _autoScanTimer = new() { Interval = TimeSpan.FromMinutes(5) };
         private readonly ObservableCollection<FlipOrder> _flipDeals = new();
         private readonly Queue<DateTime> _autoFlipTimestamps = new();
         private readonly HashSet<string> _queuedFlipItemIds = new(StringComparer.OrdinalIgnoreCase);

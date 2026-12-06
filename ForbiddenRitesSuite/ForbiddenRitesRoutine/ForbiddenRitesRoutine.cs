@@ -177,7 +177,7 @@ namespace ForbiddenRitesSuite.Routine
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
 
         private UserControl _gui;
-        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private static readonly Stopwatch _clock = Stopwatch.StartNew();
         private readonly Dictionary<int, long> _contagionAppliedAtMs = new Dictionary<int, long>();
         private readonly Dictionary<int, long> _essDrainAppliedAtMs = new Dictionary<int, long>();
         private readonly Dictionary<int, long> _cursedAtMs = new Dictionary<int, long>();
@@ -346,7 +346,13 @@ namespace ForbiddenRitesSuite.Routine
             return MessageResult.Unprocessed;
         }
 
-        private readonly Dictionary<int, long> _stalledTargetBlacklist = new Dictionary<int, long>();
+        private static readonly Dictionary<int, long> _stalledTargetBlacklist = new Dictionary<int, long>();
+
+        public static bool IsTargetBlacklisted(int monsterId)
+        {
+            return _stalledTargetBlacklist.TryGetValue(monsterId, out long untilMs) &&
+                   _clock.ElapsedMilliseconds < untilMs;
+        }
         private readonly HashSet<int> _moverBlockedDoorIds = new HashSet<int>();
         private uint _lastAreaHash;
         private int _trackedTargetId = -1;
@@ -1120,10 +1126,16 @@ namespace ForbiddenRitesSuite.Routine
             // or 2 Normal stragglers (> 28f away or without Contagion+ED combo);
             // ALWAYS engage Magic (3.5x XP), Rare, Unique, dense packs (>= 3), 2-mob Normal drive-bys <= 28f with Contagion+ED, or monsters <= 20f!
             bool isEndgameMap = LokiPoe.CurrentWorldArea?.IsMap == true;
+            int monstersRemForSkip = 999;
+            if (isEndgameMap)
+            {
+                try { monstersRemForSkip = LokiPoe.InstanceInfo.MonstersRemaining; } catch { }
+            }
+            float normalStragglerMinDist = (isEndgameMap && monstersRemForSkip > 15 && LokiPoe.Me.HealthPercent >= 80f) ? 10f : 20f;
             if ((isEndgameMap || (settings.SkipIsolatedWhiteStragglersOnXpPace && IsOnOrAboveSafeXpCurve(out _, out _, out _))) &&
                 hostiles.Count <= 2 &&
                 hostiles.All(m => m.Rarity == Rarity.Normal && !IsInCullRange(m) && GetPriorityTargetBonus(m.Name, m.Metadata) <= 0.0) &&
-                closestHostile.Distance > 20f)
+                closestHostile.Distance > normalStragglerMinDist)
             {
                 bool canDriveByPair = !isEndgameMap &&
                     hostiles.Count == 2 &&
@@ -1135,17 +1147,14 @@ namespace ForbiddenRitesSuite.Routine
             }
 
             // 2c. Timed Delirium Mirror Sprint Drive-By:
-            // When sprinting a timed Delirium Mirror in an Endgame map, keep pushing forward once Normal/Magic packs are infected with Contagion/ED
-            // (always stop to kill Rare/Unique targets, or apply at least one quick DoT to undotted packs within cast range).
-            if (IsDeliriumFogSprintActive && isEndgameMap &&
-                !hostiles.Any(m => m.Rarity >= Rarity.Rare || GetPriorityTargetBonus(m.Name, m.Metadata) > 0.0))
+            // When sprinting a timed Delirium Mirror in an Endgame map, keep Spacebar Sprinting straight to the Map Boss:
+            // only stop to fight Unique bosses or point-blank blockers (<= 12f).
+            if (IsDeliriumFogSprintActive && isEndgameMap)
             {
-                bool allInRangeDotted = hostiles
-                    .Where(m => m.Distance <= settings.MaxCastRange)
-                    .All(m => HasMonsterAura(m, "contagion", "Contagion", "essence_drain", "Essence Drain") ||
-                              (_contagionAppliedAtMs.TryGetValue(m.Id, out long cAt) && nowMs - cAt < 3500) ||
-                              (_essDrainAppliedAtMs.TryGetValue(m.Id, out long edAt) && nowMs - edAt < 3500));
-                if (allInRangeDotted || (hostiles.Count <= 2 && closestHostile.Distance > 14f))
+                bool hasImmediateBossOrBlocker = hostiles.Any(m =>
+                    (m.Rarity == Rarity.Unique && !(m.Metadata ?? string.Empty).Contains("Exile", StringComparison.OrdinalIgnoreCase)) ||
+                    m.Distance <= 12f);
+                if (!hasImmediateBossOrBlocker)
                     return LogicResult.Unprovided;
             }
 
@@ -1509,9 +1518,9 @@ namespace ForbiddenRitesSuite.Routine
                     bool shouldEscapePack = effectiveHpPct <= 50f
                         ? (closestHostile.Distance <= kiteDistThreshold || (forceAdaptiveEscape && closestHostile.Distance <= adaptiveRange))
                         : (allowNonEmergencyEscape &&
-                           ((closestHostile.Rarity >= Rarity.Rare && closestHostile.Distance <= 11f) ||
-                            (closestHostile.Distance <= 8f && closeHostileCount >= 2) ||
-                            (closestHostile.Distance <= 5f && (closeHostileCount >= 3 || !healthyPools))));
+                           ((closestHostile.Rarity >= Rarity.Rare && closestHostile.Distance <= 11f && (esPct < 50f || hpPct < 75f || tookBurstHits)) ||
+                            (closestHostile.Distance <= 8f && closeHostileCount >= 3 && (esPct < 55f || hpPct < 80f)) ||
+                            (closestHostile.Distance <= 5f && (closeHostileCount >= 4 || !healthyPools))));
                     bool criticalHpImminent = isChaosInoculation ? esPct <= 15f : (!esShieldsLowLife && hpPct <= 35f);
                     bool canReKite = _castsSinceLastKite > 0 || (criticalHpImminent && closestHostile.Distance <= 6f && _consecutiveEscapes < 2);
                     bool hasActiveSigil = IsSigilOfPowerActiveNear(myPos, nowMs, out Vector2i activeSigilPos);
@@ -4674,6 +4683,11 @@ namespace ForbiddenRitesSuite.Routine
 
             Vector2i nearestHostilePos = Vector2i.Zero;
             float nearestHostileDist = float.MaxValue;
+            Vector2i nearestElitePos = Vector2i.Zero;
+            float nearestEliteDist = float.MaxValue;
+            bool hasUniqueThreat = false;
+            Vector2i closeGenericEffectPos = Vector2i.Zero;
+            float closeGenericEffectDist = float.MaxValue;
 
             foreach (NetworkObject obj in objects)
             {
@@ -4692,6 +4706,16 @@ namespace ForbiddenRitesSuite.Routine
                     {
                         nearestHostileDist = mon.Distance;
                         nearestHostilePos = mon.Position;
+                    }
+                    if (mon.IsAliveHostile && mon.Rarity >= Rarity.Rare && mon.Distance <= 95f)
+                    {
+                        if (mon.Rarity == Rarity.Unique)
+                            hasUniqueThreat = true;
+                        if (mon.Distance < nearestEliteDist)
+                        {
+                            nearestEliteDist = mon.Distance;
+                            nearestElitePos = mon.Position;
+                        }
                     }
 
                     if (mon.Rarity == Rarity.Unique)
@@ -4716,6 +4740,11 @@ namespace ForbiddenRitesSuite.Routine
                 // A. Check ThreatSense ground explosion / volatile entity paths & standalone ground DoT effects
                 string meta = obj.Metadata ?? string.Empty;
                 string objName = obj.Name ?? string.Empty;
+                if (obj is Effect && obj.Distance <= 10f && obj.Distance < closeGenericEffectDist)
+                {
+                    closeGenericEffectDist = obj.Distance;
+                    closeGenericEffectPos = obj.Position;
+                }
                 if (!skipEntityPathCheck && (!string.IsNullOrEmpty(meta) || !string.IsNullOrEmpty(objName)))
                 {
                     float explosionCheckDist = 22f + (float)(LokiPoe.Random.NextDouble() * 5.0 - 2.5);
@@ -4802,6 +4831,20 @@ namespace ForbiddenRitesSuite.Routine
                             break;
                         }
                     }
+                }
+            }
+
+            // D. Boss / Rare unnamed ground-telegraph Effect guard (e.g. falling pillars, slams using generic Metadata/Effects/Effect <= 10f):
+            // Reposition laterally / away from the effect so we never stand under delayed boss/rare impacts.
+            if (nearestElitePos != Vector2i.Zero && closeGenericEffectPos != Vector2i.Zero)
+            {
+                Vector2i anchor = closeGenericEffectPos == myPos ? nearestElitePos : closeGenericEffectPos;
+                if (TryGetKitePosition(myPos, anchor, 22, out safeSpot) ||
+                    TryGetWigglePosition(myPos, anchor, 20, out safeSpot))
+                {
+                    urgentExplosion = hasUniqueThreat ||
+                        (closeGenericEffectDist <= 5f && (LokiPoe.Me.HealthPercent < 75f || (LokiPoe.Me.EnergyShieldMax > 0 && LokiPoe.Me.EnergyShieldPercent < 45f)));
+                    return true;
                 }
             }
 

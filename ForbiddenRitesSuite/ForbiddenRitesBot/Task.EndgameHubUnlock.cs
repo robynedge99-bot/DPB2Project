@@ -26,6 +26,8 @@ namespace ForbiddenRitesSuite.Bot
 
         private static readonly HashSet<LokiPoe.InGameState.WorldUi.EndGameRightWaypointType> _attemptedHubs =
             new HashSet<LokiPoe.InGameState.WorldUi.EndGameRightWaypointType>();
+        private static readonly Dictionary<LokiPoe.InGameState.WorldUi.EndGameRightWaypointType, int> _noHideoutTooltipAtMapCount =
+            new Dictionary<LokiPoe.InGameState.WorldUi.EndGameRightWaypointType, int>();
 
         private uint _lastHubHash;
         private readonly Stopwatch _hubStaySw = new Stopwatch();
@@ -59,14 +61,18 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
 
             var area = LokiPoe.CurrentWorldArea;
-            if (area == null || area.IsMap)
+            if (area == null)
                 return false;
 
             // 1. If we are currently inside one of the 5 Endgame League Hubs, greet NPC & return to Hideout.
+            // Note: League hubs like 'Monastery of the Keepers' (ChayulaLeague) have IsMap=True, so check IsTargetEndgameHubArea before area.IsMap.
             if (IsTargetEndgameHubArea(area.Name))
             {
                 return await HandleInsideEndgameHubAsync(area.Name);
             }
+
+            if (area.IsMap)
+                return false;
 
             // 2. Only initiate hub visits from Hideout (IsHideoutArea / IsMyHideoutArea) or Town when no modal UI is blocking.
             if (!area.IsHideoutArea && !area.IsMyHideoutArea && !area.IsTown)
@@ -87,17 +93,18 @@ namespace ForbiddenRitesSuite.Bot
 
             if (LokiPoe.InGameState.AtlasUi.IsOpened)
             {
-                _attemptedHubs.Add(targetHub);
                 var res = LokiPoe.InGameState.AtlasUi.TakeWaypoint(targetHub, false);
                 Log.InfoFormat("[EndgameHubUnlockTask] AtlasUi.TakeWaypoint({0}) for quest '{1}' -> {2}.",
                     targetHub, questName, res);
                 await Coroutine.Sleep(900);
-                if (res != LokiPoe.InGameState.TakeWaypointResult.None)
+                if (res == LokiPoe.InGameState.TakeWaypointResult.None)
                 {
-                    await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.AtlasUi.IsOpened, 250, 2, "EndgameHubUnlockTask.AtlasClose");
-                    return false;
+                    _attemptedHubs.Add(targetHub);
+                    return true;
                 }
-                return true;
+                _noHideoutTooltipAtMapCount[targetHub] = AtlasProgressionService.CompletedMapsSessionCount;
+                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.AtlasUi.IsOpened, 250, 2, "EndgameHubUnlockTask.AtlasClose");
+                return false;
             }
 
             if (targetHub == LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.WellOfSoul)
@@ -109,16 +116,18 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 if (LokiPoe.InGameState.WorldUi.IsOpened)
                 {
-                    _attemptedHubs.Add(targetHub);
                     var res = LokiPoe.InGameState.WorldUi.GoToWellOfSoul();
                     Log.InfoFormat("[EndgameHubUnlockTask] WorldUi.GoToWellOfSoul() for quest '{0}' -> {1}.", questName, res);
                     await Coroutine.Sleep(900);
-                    if (res != LokiPoe.InGameState.TakeWaypointResult.None && LokiPoe.InGameState.WorldUi.IsOpened)
+                    if (res == LokiPoe.InGameState.TakeWaypointResult.None)
                     {
-                        await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.WorldUi.IsOpened, 250, 2, "EndgameHubUnlockTask.WorldClose");
-                        return false;
+                        _attemptedHubs.Add(targetHub);
+                        return true;
                     }
-                    return true;
+                    _noHideoutTooltipAtMapCount[targetHub] = AtlasProgressionService.CompletedMapsSessionCount;
+                    if (LokiPoe.InGameState.WorldUi.IsOpened)
+                        await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.WorldUi.IsOpened, 250, 2, "EndgameHubUnlockTask.WorldClose");
+                    return false;
                 }
             }
 
@@ -131,7 +140,6 @@ namespace ForbiddenRitesSuite.Bot
 
             if (mapDevice == null)
             {
-                _attemptedHubs.Add(targetHub);
                 return false;
             }
 
@@ -149,9 +157,7 @@ namespace ForbiddenRitesSuite.Bot
             Log.InfoFormat("[EndgameHubUnlockTask] Opening Map Device to travel to hub '{0}' for quest '{1}'...", targetHub, questName);
             await Coroutines.InteractWith(mapDevice, false);
             await Coroutine.Sleep(450);
-            if (!LokiPoe.InGameState.AtlasUi.IsOpened)
-                _attemptedHubs.Add(targetHub);
-            return true;
+            return LokiPoe.InGameState.AtlasUi.IsOpened;
         }
 
         private async Task<bool> HandleInsideEndgameHubAsync(string areaName)
@@ -185,18 +191,30 @@ namespace ForbiddenRitesSuite.Bot
 
             if (questNpc != null && _hubStaySw.ElapsedMilliseconds < 12000)
             {
-                if (questNpc.Distance > 18f)
+                Vector2i dest = ExilePather.IsWalkable(questNpc.Position)
+                    ? questNpc.Position
+                    : ExilePather.FastWalkablePositionFor(questNpc.Position, 16, true);
+                if (dest == Vector2i.Zero || !ExilePather.PathExistsBetween(LokiPoe.Me.Position, dest))
                 {
-                    Vector2i dest = ExilePather.IsWalkable(questNpc.Position)
-                        ? questNpc.Position
-                        : ExilePather.FastWalkablePositionFor(questNpc.Position, 16, true);
-                    if (dest == Vector2i.Zero) dest = questNpc.Position;
-                    PlayerMoverManager.Current?.MoveTowards(dest);
-                    await Coroutine.Sleep(120);
-                    return true;
+                    Log.InfoFormat("[EndgameHubUnlockTask] Hub NPC '{0}' in '{1}' is behind a closed door/unreachable; proceeding to Hideout.", questNpc.Name, areaName);
+                    _interactedHubNpc = true;
                 }
-
-                if (!_npcInteractSw.IsRunning || _npcInteractSw.ElapsedMilliseconds >= 1500)
+                else if (questNpc.Distance > 18f)
+                {
+                    if (_npcInteractSw.IsRunning && _npcInteractSw.ElapsedMilliseconds >= 4000)
+                    {
+                        Log.InfoFormat("[EndgameHubUnlockTask] Could not reach hub NPC '{0}' in '{1}' within 4s; proceeding to Hideout.", questNpc.Name, areaName);
+                        _interactedHubNpc = true;
+                    }
+                    else
+                    {
+                        if (!_npcInteractSw.IsRunning) _npcInteractSw.Restart();
+                        PlayerMoverManager.Current?.MoveTowards(dest);
+                        await Coroutine.Sleep(120);
+                        return true;
+                    }
+                }
+                else if (!_npcInteractSw.IsRunning || _npcInteractSw.ElapsedMilliseconds >= 1500)
                 {
                     _npcInteractSw.Restart();
                     _interactedHubNpc = true;
@@ -205,7 +223,8 @@ namespace ForbiddenRitesSuite.Bot
                     await Coroutine.Sleep(450);
                     return true;
                 }
-                return false;
+                if (!_interactedHubNpc)
+                    return false;
             }
 
             if (_hubStaySw.ElapsedMilliseconds < 2500)
@@ -229,6 +248,13 @@ namespace ForbiddenRitesSuite.Bot
                 var goHideout = LokiPoe.InGameState.WorldUi.GoToHideout(false);
                 Log.InfoFormat("[EndgameHubUnlockTask] Hub '{0}' complete; returning to Hideout -> {1}.", areaName, goHideout);
                 await Coroutine.Sleep(900);
+                if (goHideout == LokiPoe.InGameState.TakeWaypointResult.None)
+                    return true;
+
+                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.WorldUi.IsOpened, 250, 2, "EndgameHubUnlockTask.HideoutFallbackClose");
+                Log.InfoFormat("[EndgameHubUnlockTask] WorldUi.GoToHideout returned {0}; sending '/hideout' chat fallback.", goHideout);
+                LokiPoe.InGameState.ChatPanel.Chat("/hideout", true, true);
+                await Coroutine.Sleep(1200);
                 return true;
             }
 
@@ -283,6 +309,11 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     if (_attemptedHubs.Contains(c.Hub))
                         continue;
+                    if (_noHideoutTooltipAtMapCount.TryGetValue(c.Hub, out int cachedAtMap) &&
+                        cachedAtMap >= AtlasProgressionService.CompletedMapsSessionCount)
+                    {
+                        continue;
+                    }
 
                     if (!qs.TryGetValue(c.QuestId, out var entry) || entry.Value == null)
                         continue;

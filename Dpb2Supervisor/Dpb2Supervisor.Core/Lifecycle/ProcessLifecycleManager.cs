@@ -68,6 +68,8 @@ public sealed class ProcessLifecycleManager
 
         string dpbExePath = Path.Combine(_config.Dpb2Dir, _config.Dpb2ExeName);
         _processes.Start(dpbExePath, _config.Dpb2Dir, _config.Dpb2CliArguments);
+
+        EnsureMarketAppRunning();
     }
 
     public async Task RestartAllAsync(CancellationToken ct = default)
@@ -94,6 +96,25 @@ public sealed class ProcessLifecycleManager
 
         string dpbExePath = Path.Combine(_config.Dpb2Dir, _config.Dpb2ExeName);
         _processes.Start(dpbExePath, _config.Dpb2Dir, _config.Dpb2CliArguments);
+
+        EnsureMarketAppRunning();
+    }
+
+    public void EnsureMarketAppRunning()
+    {
+        if (string.IsNullOrWhiteSpace(_config.MarketAppExePath) || !File.Exists(_config.MarketAppExePath))
+        {
+            return;
+        }
+
+        string procName = Path.GetFileNameWithoutExtension(_config.MarketAppExePath);
+        if (_processes.IsRunning(procName))
+        {
+            return;
+        }
+
+        string workDir = Path.GetDirectoryName(_config.MarketAppExePath) ?? string.Empty;
+        _processes.Start(_config.MarketAppExePath, workDir, string.Empty);
     }
 
     public async Task StopAllAsync(CancellationToken ct = default)
@@ -103,6 +124,11 @@ public sealed class ProcessLifecycleManager
         {
             await _mcp.StopBotAsync(ct).ConfigureAwait(false);
             await _processes.StopOrKillAsync(dpbProcName, 5000, ct).ConfigureAwait(false);
+        }
+
+        if (_processes.IsRunning(_config.Poe2ProcessName))
+        {
+            await _processes.StopOrKillAsync(_config.Poe2ProcessName, 5000, ct).ConfigureAwait(false);
         }
     }
 }

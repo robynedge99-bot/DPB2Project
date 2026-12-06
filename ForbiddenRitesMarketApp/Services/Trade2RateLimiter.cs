@@ -22,9 +22,12 @@ namespace ForbiddenRitesMarketApp.Services
         }
 
         private readonly object _lock = new();
+        private readonly SemaphoreSlim _turnGate = new(1, 1);
         private readonly Dictionary<string, List<WindowBucket>> _policies = new(StringComparer.OrdinalIgnoreCase);
         private DateTime _blockedUntilUtc = DateTime.MinValue;
+        private DateTime _lastRequestUtc = DateTime.MinValue;
         private int _consecutive429s;
+        private const double MinSpacingSeconds = 1.8;
 
         public bool IsRateLimited
         {
@@ -46,74 +49,98 @@ namespace ForbiddenRitesMarketApp.Services
             }
         }
 
-        public async Task WaitTurnAsync(string policyKey, CancellationToken ct = default)
+        public Task WaitTurnAsync(string policyKey, CancellationToken ct = default)
+            => TryAcquireTurnAsync(policyKey, TimeSpan.FromMinutes(5), ct);
+
+        public async Task<bool> TryAcquireTurnAsync(string policyKey, TimeSpan maxWait, CancellationToken ct = default)
         {
-            while (true)
+            var deadline = DateTime.UtcNow + maxWait;
+            await _turnGate.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                TimeSpan delay = TimeSpan.Zero;
-
-                lock (_lock)
+                while (true)
                 {
-                    var now = DateTime.UtcNow;
-                    if (_blockedUntilUtc > now)
+                    ct.ThrowIfCancellationRequested();
+                    TimeSpan delay = TimeSpan.Zero;
+
+                    lock (_lock)
                     {
-                        delay = _blockedUntilUtc - now;
-                    }
-                    else if (_policies.TryGetValue(policyKey, out var buckets))
-                    {
-                        foreach (var b in buckets)
+                        var now = DateTime.UtcNow;
+                        if (_lastRequestUtc != DateTime.MinValue)
                         {
-                            double sinceUpdate = (now - b.UpdatedUtc).TotalSeconds;
-                            if (b.ActivePenaltySeconds > 0 && sinceUpdate < b.ActivePenaltySeconds)
+                            double sinceLast = (now - _lastRequestUtc).TotalSeconds;
+                            if (sinceLast < MinSpacingSeconds)
+                                delay = TimeSpan.FromSeconds(MinSpacingSeconds - sinceLast);
+                        }
+
+                        if (_blockedUntilUtc > now)
+                        {
+                            var bDelay = _blockedUntilUtc - now;
+                            if (bDelay > delay) delay = bDelay;
+                        }
+                        else if (_policies.TryGetValue(policyKey, out var buckets))
+                        {
+                            foreach (var b in buckets)
                             {
-                                var d = TimeSpan.FromSeconds(b.ActivePenaltySeconds - sinceUpdate + 0.25);
-                                if (d > delay) delay = d;
-                                continue;
-                            }
-
-                            PruneExpiredHits(b, now);
-                            int buffer = b.MaxHits >= 5 ? 2 : 1;
-                            int safeCeiling = Math.Max(1, b.MaxHits - buffer);
-
-                            int serverHitsValid = sinceUpdate < b.WindowSeconds ? b.ServerHits : 0;
-                            int effectiveHits = Math.Max(serverHitsValid, b.HitTimestampsUtc.Count);
-
-                            if (effectiveHits >= safeCeiling)
-                            {
-                                double waitSec;
-                                if (b.HitTimestampsUtc.Count > 0)
+                                double sinceUpdate = (now - b.UpdatedUtc).TotalSeconds;
+                                if (b.ActivePenaltySeconds > 0 && sinceUpdate < b.ActivePenaltySeconds)
                                 {
-                                    // Wait until enough oldest hits age out of the sliding window to drop below safeCeiling
-                                    var hitsList = b.HitTimestampsUtc.ToList();
-                                    int hitsToExpire = Math.Max(1, effectiveHits - safeCeiling + 1);
-                                    int idx = Math.Min(hitsList.Count - 1, hitsToExpire - 1);
-                                    double ageSec = (now - hitsList[idx]).TotalSeconds;
-                                    waitSec = Math.Max(0.25, b.WindowSeconds - ageSec + 0.25);
-                                }
-                                else
-                                {
-                                    waitSec = Math.Max(0.5, b.WindowSeconds - sinceUpdate + 0.25);
+                                    var d = TimeSpan.FromSeconds(b.ActivePenaltySeconds - sinceUpdate + 0.25);
+                                    if (d > delay) delay = d;
+                                    continue;
                                 }
 
-                                var d = TimeSpan.FromSeconds(waitSec);
-                                if (d > delay) delay = d;
+                                PruneExpiredHits(b, now);
+                                int buffer = b.MaxHits >= 5 ? 2 : 1;
+                                int safeCeiling = Math.Max(1, b.MaxHits - buffer);
+
+                                int serverHitsValid = sinceUpdate < b.WindowSeconds ? b.ServerHits : 0;
+                                int effectiveHits = Math.Max(serverHitsValid, b.HitTimestampsUtc.Count);
+
+                                if (effectiveHits >= safeCeiling)
+                                {
+                                    double waitSec;
+                                    if (b.HitTimestampsUtc.Count > 0)
+                                    {
+                                        // Wait until enough oldest hits age out of the sliding window to drop below safeCeiling
+                                        var hitsList = b.HitTimestampsUtc.ToList();
+                                        int hitsToExpire = Math.Max(1, effectiveHits - safeCeiling + 1);
+                                        int idx = Math.Min(hitsList.Count - 1, hitsToExpire - 1);
+                                        double ageSec = (now - hitsList[idx]).TotalSeconds;
+                                        waitSec = Math.Max(0.25, b.WindowSeconds - ageSec + 0.25);
+                                    }
+                                    else
+                                    {
+                                        waitSec = Math.Max(0.5, b.WindowSeconds - sinceUpdate + 0.25);
+                                    }
+
+                                    var d = TimeSpan.FromSeconds(waitSec);
+                                    if (d > delay) delay = d;
+                                }
                             }
                         }
+
+                        if (delay <= TimeSpan.Zero)
+                        {
+                            _lastRequestUtc = now;
+                            if (_policies.TryGetValue(policyKey, out var activeBuckets))
+                            {
+                                foreach (var b in activeBuckets)
+                                    b.HitTimestampsUtc.Enqueue(now);
+                            }
+                            return true;
+                        }
+
+                        if (now + delay > deadline)
+                            return false;
                     }
 
-                    if (delay <= TimeSpan.Zero)
-                    {
-                        if (_policies.TryGetValue(policyKey, out var activeBuckets))
-                        {
-                            foreach (var b in activeBuckets)
-                                b.HitTimestampsUtc.Enqueue(now);
-                        }
-                        return;
-                    }
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
                 }
-
-                await Task.Delay(delay, ct);
+            }
+            finally
+            {
+                _turnGate.Release();
             }
         }
 

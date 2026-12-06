@@ -191,9 +191,19 @@ namespace ForbiddenRitesSuite.Bot
                     string.Join(", ", playerDebuffs),
                     string.Join(", ", mapModStrings));
 
+                var blacklistedStatsAdded = new List<string>();
                 if (_deathsInCurrentMap >= 3)
                 {
+                    var preBlacklist = new HashSet<StatTypeGGG>(WaystoneManager.GetRuntimeBlacklistedStats());
                     int blacklisted = WaystoneManager.RecordFatalMapDeathMods(mapModsCopy);
+                    if (blacklisted > 0)
+                    {
+                        foreach (var st in WaystoneManager.GetRuntimeBlacklistedStats())
+                        {
+                            if (!preBlacklist.Contains(st))
+                                blacklistedStatsAdded.Add(st.ToString());
+                        }
+                    }
                     _pendingDeathMapMods = null;
                     AtlasProgressionService.ApplyDeathTierStepDown("ThreeDeathsInMap");
                     MapDeviceTask.NotifyActiveMapTerminated("ThreeDeathsInMap");
@@ -201,6 +211,24 @@ namespace ForbiddenRitesSuite.Bot
                         "[MapDeathDiagnostics] Reached {0} deaths in map '{1}' — terminated active map, stepped down target tier by -1 for next 2 completed maps, and blacklisted {2} fatal map stat(s).",
                         _deathsInCurrentMap, area?.Name ?? "Unknown", blacklisted);
                 }
+
+                BotLearnerService.RecordDeathEvent(new DeathEventRecord
+                {
+                    TimestampUtc = DateTime.UtcNow,
+                    AreaId = area?.Id ?? string.Empty,
+                    AreaName = area?.Name ?? "Unknown",
+                    AreaHash = areaHash,
+                    WaystoneTier = Math.Max(1, AtlasProgressionService.LastOpenedWaystoneTier),
+                    DeathsInCurrentMap = _deathsInCurrentMap,
+                    Position = LokiPoe.MyPosition.ToString(),
+                    MaxHealth = LokiPoe.Me?.MaxHealth ?? 0,
+                    EnergyShieldMax = LokiPoe.Me?.EnergyShieldMax ?? 0,
+                    NearbyMonsters = killers,
+                    NearbyEffects = effects,
+                    PlayerAuras = playerDebuffs,
+                    MapModStats = mapModStrings,
+                    BlacklistedStatsAdded = blacklistedStatsAdded
+                });
             }
             catch (Exception ex)
             {

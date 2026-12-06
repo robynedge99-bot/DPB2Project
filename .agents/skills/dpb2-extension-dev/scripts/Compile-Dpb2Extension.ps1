@@ -22,17 +22,28 @@ param(
     [string]$SolutionRoot = "",
 
     [Parameter(Mandatory = $false)]
-    [string]$DpbDirectory = $(if (Test-Path "<WORKSPACE_ROOT>\DPB2_Live\DreamPoeBot.dll") { "<WORKSPACE_ROOT>\DPB2_Live" } elseif (Test-Path "<WORKSPACE_ROOT>\extracted\DPB2_0.4.5.106\DreamPoeBot.dll") { "<WORKSPACE_ROOT>\extracted\DPB2_0.4.5.106" } else { "<WORKSPACE_ROOT>\extracted\DPB2_0.4.5.104" }),
+    [string]$DpbDirectory = "",
 
     [Parameter(Mandatory = $false)]
     [string]$Configuration = "Release",
 
     [Parameter(Mandatory = $false)]
-    [string]$LivePluginsDirectory = "<WORKSPACE_ROOT>\DPB2_Live\Plugins",
+    [string]$LivePluginsDirectory = "",
 
     [Parameter(Mandatory = $false)]
-    [string]$ExtractedPluginsDirectory = $(if (Test-Path "<WORKSPACE_ROOT>\extracted\DPB2_0.4.5.106\Plugins") { "<WORKSPACE_ROOT>\extracted\DPB2_0.4.5.106\Plugins" } elseif (Test-Path "<WORKSPACE_ROOT>\extracted\DPB2_0.4.5.104\Plugins") { "<WORKSPACE_ROOT>\extracted\DPB2_0.4.5.104\Plugins" } else { "<WORKSPACE_ROOT>\DPB2_Live\Plugins" })
+    [string]$ExtractedPluginsDirectory = ""
 )
+
+$ScriptRepoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)))
+if ([string]::IsNullOrWhiteSpace($DpbDirectory)) {
+    $DpbDirectory = if (Test-Path "$ScriptRepoRoot\DPB2_Live\DreamPoeBot.dll") { "$ScriptRepoRoot\DPB2_Live" } elseif (Test-Path "$ScriptRepoRoot\extracted\DPB2_0.4.5.107\DreamPoeBot.dll") { "$ScriptRepoRoot\extracted\DPB2_0.4.5.107" } elseif (Test-Path "$ScriptRepoRoot\extracted\DPB2_0.4.5.106\DreamPoeBot.dll") { "$ScriptRepoRoot\extracted\DPB2_0.4.5.106" } else { "$ScriptRepoRoot\extracted\DPB2_0.4.5.104" }
+}
+if ([string]::IsNullOrWhiteSpace($LivePluginsDirectory)) {
+    $LivePluginsDirectory = "$ScriptRepoRoot\DPB2_Live\Plugins"
+}
+if ([string]::IsNullOrWhiteSpace($ExtractedPluginsDirectory)) {
+    $ExtractedPluginsDirectory = if (Test-Path "$ScriptRepoRoot\extracted\DPB2_0.4.5.107\Plugins") { "$ScriptRepoRoot\extracted\DPB2_0.4.5.107\Plugins" } elseif (Test-Path "$ScriptRepoRoot\extracted\DPB2_0.4.5.106\Plugins") { "$ScriptRepoRoot\extracted\DPB2_0.4.5.106\Plugins" } elseif (Test-Path "$ScriptRepoRoot\extracted\DPB2_0.4.5.104\Plugins") { "$ScriptRepoRoot\extracted\DPB2_0.4.5.104\Plugins" } else { "$ScriptRepoRoot\DPB2_Live\Plugins" }
+}
 
 $ErrorActionPreference = "Stop"
 $dotnetExe = "C:\Program Files\dotnet\dotnet.exe"
@@ -82,7 +93,7 @@ foreach ($proj in $projects) {
         if (-not (Test-Path $builtDll)) {
             $builtDll = Join-Path $projDir "bin\$projName.dll"
         }
-        $legacyExtractedPlugins = "<WORKSPACE_ROOT>\extracted\DPB2_0.4.5.104\Plugins"
+        $legacyExtractedPlugins = "$ScriptRepoRoot\extracted\DPB2_0.4.5.104\Plugins"
         $destBases = @()
         if (Test-Path $LivePluginsDirectory) { $destBases += $LivePluginsDirectory }
         if ((Test-Path $ExtractedPluginsDirectory) -and ($destBases -notcontains $ExtractedPluginsDirectory)) { $destBases += $ExtractedPluginsDirectory }
@@ -127,7 +138,7 @@ foreach ($proj in $projects) {
         }
         Write-Host "   -> $outDll" -ForegroundColor Green
 
-        $legacyExtractedPlugins = "<WORKSPACE_ROOT>\extracted\DPB2_0.4.5.104\Plugins"
+        $legacyExtractedPlugins = "$ScriptRepoRoot\extracted\DPB2_0.4.5.104\Plugins"
         $destBases = @()
         if (Test-Path $LivePluginsDirectory) { $destBases += $LivePluginsDirectory }
         if ((Test-Path $ExtractedPluginsDirectory) -and ($destBases -notcontains $ExtractedPluginsDirectory)) { $destBases += $ExtractedPluginsDirectory }

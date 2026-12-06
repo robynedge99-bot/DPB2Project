@@ -91,6 +91,7 @@ namespace ForbiddenRitesSuite.Mover
         private int _orientPauseDurationMs;
         private bool _patherLoaded;
         private static bool _isMoving;
+        public static volatile bool IsDeliriumFogSprintActive;
         private static bool _isSprinting;
         private readonly Stopwatch _pathRefreshSw = new Stopwatch();
         private readonly Stopwatch _stuckSw = Stopwatch.StartNew();
@@ -303,7 +304,8 @@ namespace ForbiddenRitesSuite.Mover
                     if (LokiPoe.IsInGame && LokiPoe.CurrentWorldArea?.IsCombatArea == true &&
                         LokiPoe.ObjectManager.GetObjectsByType<Monster>()
                             .Any(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable && !m.CannotDie &&
-                                      !IsMoverIgnoredDaemonOrImmune(m) && m.Distance <= 60f))
+                                      !IsMoverIgnoredDaemonOrImmune(m) &&
+                                      m.Distance <= (IsDeliriumFogSprintActive ? (m.Rarity == DreamPoeBot.Loki.Game.GameData.Rarity.Unique ? 26f : 12f) : 60f)))
                     {
                         sprint = false;
                     }
@@ -628,6 +630,19 @@ namespace ForbiddenRitesSuite.Mover
                 if (!_currentCmd.Success || _currentCmd.Path == null || _currentCmd.Path.Count == 0)
                 {
                     _pathRefreshSw.Restart();
+                    bool forceDirect = user != null && user.Any(u => u is string s && string.Equals(s, "force_direct", StringComparison.OrdinalIgnoreCase));
+                    if (forceDirect && myPosition.Distance(destination) <= 260)
+                    {
+                        _findPathFailSw.Reset();
+                        _consecutiveFindPathFails = 0;
+                        float dx = destination.X - myPosition.X;
+                        float dy = destination.Y - myPosition.Y;
+                        float len = (float)Math.Sqrt(dx * dx + dy * dy);
+                        Vector2i directStep = len > 25f
+                            ? new Vector2i(myPosition.X + (int)Math.Round(dx / len * 25f), myPosition.Y + (int)Math.Round(dy / len * 25f))
+                            : destination;
+                        return IssueMoveInput(myPosition, directStep, settings, continuationDest != Vector2i.Zero, extraRemainingDist);
+                    }
                     // Direct short-range fallback only if within 28 units AND unobstructed straight raycast
                     if (myPosition.Distance(destination) <= 28 &&
                         ExilePather.Raycast(myPosition, destination, out _))
