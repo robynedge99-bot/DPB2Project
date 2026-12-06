@@ -88,6 +88,10 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:5150/api/control/restart-d
 - **Upstream References (Never Co-Run with `DreamPoeBot.exe`):**
   - **`Gordin/GameHelper2` (`v2.9.0`, `0.5.5g`):** Open-source `.NET 10` reference for `Atlas2` Rite of the Nameless (`Mesa`, `Bluff`, `Alpine Ridge`, `Sinking Spire` tower exclusions), `PlayerBuffBar` `Actor` deployed-entity tracking, and `LootValue` (`10s` timeout + `poe2scout`↔`poe.ninja` failover).
   - **`POE2GPS` (`v0.19.6`, MIT):** Strictly read-only fork of `POE2Radar` (`PROCESS_VM_READ` only, `L3`/`R3` controller nav, `/map` LAN view).
+  - **`IgorBabayan/exile-lens` (`MIT`, `.NET 10`):** Numeric `WarnAt`/`DangerAt` Waystone danger thresholds (ported to `WaystoneDangerThresholds.cs`) and versioned `RewardRules` (Gold vs. Disenchant vs. Salvage).
+  - **`poe2scout/poe2scout` (`MIT`, C#):** Official backend & API schemas for `poe2scout.com`.
+  - **`meloman766/poe2-campaign-helper-regex` (C#):** Verified `BonusTable.cs` checklist of Acts 1–4 permanent campaign rewards.
+  - **`juddisjudd/ggpk-explorer` (Rust):** Patch-day GGPK & PoE2 Bundle extractor for refreshing `.datc64` tables locally.
 
 
 ## UK Play/Sleep Scheduler (`Dpb2Supervisor`)
