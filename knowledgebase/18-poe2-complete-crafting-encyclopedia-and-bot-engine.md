@@ -77,7 +77,7 @@ $$M(Q) = \begin{cases} 1 + 0.20\,Q & 0 \le Q \le 20\% \quad (\mathbf{5.0\times}\
 
 | Suite | Mechanism | Key Strengths & Reusable Patterns for `ForbiddenRitesBot` |
 | :--- | :--- | :--- |
-| **`PoEconomics` + `EconTrade` (`v0.2.28`)** | Chrome Extension (`pathofexile.com/trade2`) + Web Analytics | **`Sellers` Bulk Floor Scanner** (`-40% vs cheapest 10%` + `<= 250`-char `"!Corrupted" "!Fractured" "!Crafted"` stash regex) and **`Crafts` Isolated Combo Prober** exporting live undercut-priced **`crafter-trade.craft-plan` JSONs**. |
+| **`PoEconomics` + `EconTrade` (`v0.2.2`)** | Chrome Extension (`pathofexile.com/trade2`) + Web Analytics | **`Sellers` Bulk Floor Scanner** (`-40% vs cheapest 10%` + `<= 250`-char `"!Corrupted" "!Fractured" "!Crafted"` stash regex, GGG rate-limited `3/5s` search & `6/4s` fetch) and **`Crafts` Isolated Combo Prober** exporting live undercut-priced **`crafter-trade.craft-plan` JSONs**. *(Note: `/Charts` `/api/market/*` endpoints enforce `SITE_ONLY` and are browser-only; Premium unlocks `EconCrafter.exe`, not a web crafter.)* |
 | **`EconCrafter.exe` (`v3.2.1.0`)** | `.NET 7.0.20` Single-File Bundle (`SHA-256: e4816308...839269`) using Win32 `SendInput` + `Ctrl+C` | **Quarantined from Live Co-Execution** (fights `SoftMagic.dll` cursor/clipboard/focus). However, its `82` embedded PoE2 weighted mod corpora (`9,301` tiers) are extracted into [`.agents/skills/poe2-crafting-agent/data/poe2_mod_weights_82.json`](../.agents/skills/poe2-crafting-agent/data/poe2_mod_weights_82.json) for offline C#/Python EV math! *(Note: 1-PC membership seat; moving PCs triggers a 7-day lock on the old PC.)* |
 | **`Path of Craft 2` (`v0.0.30`)** | Python Coordinate Clicker + `Ctrl+C` + Tesseract OCR | **OR-of-AND `Group Craft` Stop Blocks** (stop & sell whenever an off-build meta combo hits) and **Batch Waystone Chain Pipeline** (`Alch` $\to$ Omen + `Exalt` $\to$ `3x Emotions` $\to$ `Vertebrae` + priority-ranked Well of Souls unveil). |
 
@@ -92,3 +92,11 @@ $$M(Q) = \begin{cases} 1 + 0.20\,Q & 0 \le Q \le 20\% \quad (\mathbf{5.0\times}\
    - **Phase 1 (Surgical Self-Upgrade Finisher & Endgame Sustain)**: Loot compact `iLvl 80+` Chase Bases & Jewels even when `Gold >= 25k`; route near-miss `1–2` mod Magics & `3–5` mod Rares to a `"CRAFT"` stash tab / Virtual Finish Solver (`Flux` swaps $\to$ Controlled Exalt $\to$ `Preserved Bone` + Well of Souls $\to$ Quality + Socket + Rune); batch-juice Waystones + Amulet `InstillingUi` anointing + EV-gated `ReforgingBenchUi` `3-to-1`.
    - **Phase 2 (Priority-1 "Profit-Stop" $\to$ Ange `MerchantUI`)**: Before any reroll/annul, check rolled affixes against multi-build meta templates; route valuable off-build hits directly to `Poe2MarketAndMerchantEngine` (`15%` undercut Instant Buyout).
    - **Phase 3 (Dedicated Stash Profit-Plan Crafting)**: Native C# executor for imported `EconTrade` `crafter-trade.craft-plan` JSON profiles under our 3-Tier Bankroll Policy (`<= 20%` liquid Exalt cap, `>= 50 Ex` & `>= 30,000 Gold` reserve floors, `E[Cost] <= 0.80x Trade2`).
+
+---
+
+## Community Ecosystem References (2026-12 Audit)
+
+- **`IgorBabayan/exile-lens`** (`MIT`, `.NET 10`): Versioned JSON-driven **Disenchantment / Salvage / Vendor** reward rule schemas (`RewardRules.cs`) and numeric `WarnAt` / `DangerAt` **Waystone Modifier** thresholds (`MapModifierAnalyzer.cs`).
+- **Faustus / Alva Currency Exchange Gold Fees (`CurrencyExchange.datc64`)**: Per-unit Gold fees (`20` to `2,000+` Gold/unit, e.g. `Exalted Orb = 120`, `Chaos Orb = 160`, `Divine Orb = 800`, `Aldur's Legacy = 1500`) are charged strictly per unit of the **received** item. Indexed in `ForbiddenRitesMarketApp/Data/CurrencyExchangeGoldFees.json` from `poe2db.tw/us/Currency_Exchange`.
+- **Desecration / Well of Souls (`Gnawed` / `Preserved` / `Ancient`) & `0.5.x` Crafting Odds**: Referenced in `Dboire9/POE2_HTC` (`0.5` weight overrides & tablet tiers) and `bobcodeemail/PoE2Companion` (3-pick Desecration & Omen pool modeling).

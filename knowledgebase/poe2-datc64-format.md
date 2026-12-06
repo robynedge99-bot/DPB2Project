@@ -331,3 +331,9 @@ Similar to PyPoE's `specification/data/` directory.
 **Mission Status**: **COMPLETE** ✅
 
 Ghost reporting: .datc64 format successfully reverse-engineered. Core parser operational. All systems nominal.
+
+---
+
+## Patch-Day Bundle & `.datc64` Extraction Tooling
+
+- **[`juddisjudd/ggpk-explorer`](https://github.com/juddisjudd/ggpk-explorer)** (Rust): Open-source GGPK and PoE2 Bundle explorer for inspecting and extracting updated `.datc64` tables (such as `CurrencyExchange.datc64`, `BaseItemTypes.datc64`, and `Mods.datc64`) directly from local game files on patch day.

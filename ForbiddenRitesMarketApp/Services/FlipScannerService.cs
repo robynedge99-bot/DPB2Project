@@ -385,6 +385,9 @@ namespace ForbiddenRitesMarketApp.Services
             if (wantQuantity <= 0 || string.IsNullOrWhiteSpace(wantCurrency))
                 return 0;
 
+            if (CurrencyExchangeGoldFeeService.TryGetPerUnitGoldFee(wantCurrency, out int exactPerUnit))
+                return Math.Max(1, (int)Math.Ceiling(wantQuantity * exactPerUnit));
+
             string key = wantCurrency.Trim().ToLowerInvariant();
             int perUnit = key switch
             {
