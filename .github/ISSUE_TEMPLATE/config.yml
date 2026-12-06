@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Check Known Issues & Beta Features (STATUS.md)
+    url: https://github.com/robynedge99-bot/DPB2Project/blob/main/STATUS.md
+    about: See what is verified, what needs testing, and known workarounds before opening an issue.
+  - name: Community Discussions (Q&A & BuildProfiles)
+    url: https://github.com/robynedge99-bot/DPB2Project/discussions
+    about: Ask setup questions, share BuildProfiles, or discuss PoE2 mechanics.
+  - name: DreamPoeBot2 Official Site (Host / SDK)
+    url: https://dreampoebot.com/
+    about: For DPB2 host licensing, core updates, or official SDK support (not third-party plugins).
