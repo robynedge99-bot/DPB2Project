@@ -1,0 +1,48 @@
+name: Testing Feedback
+description: Share test results for a beta feature, BuildProfile, or fix in DPB2Project
+title: "[Testing]: "
+labels: ["needs-testing"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping test **DPB2Project**!
+        **Privacy reminder:** Never paste your `POESESSID`, DPB2 auth keys, character/account names, or personal Windows paths.
+  - type: dropdown
+    id: feature
+    attributes:
+      label: Feature / Area Tested
+      options:
+        - WaystoneDangerThresholds / Mapping
+        - Trial of the Sekhemas / Trial of Chaos
+        - Ange MerchantUI / Whisper Trade
+        - Auto-Crafting / Loot Triage
+        - MarketApp Live Sniper / PoB Redux
+        - Dpb2Supervisor / PlayScheduler
+        - BuildProfiles / Campaign Routing
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: DPB2 Version, PoE2 League & Resolution
+      placeholder: "e.g., DPB2 0.4.5.107, Runes of Aldur, 1920x1080 (16:9)"
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: Test Outcome
+      options:
+        - Passed (worked as expected)
+        - Partial (worked with quirks)
+        - Failed (hit a bug or stall)
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Observations & Sanitized Logs
+      description: What happened, what BuildProfile you used, and any sanitized log lines or suggestions.
+    validations:
+      required: true

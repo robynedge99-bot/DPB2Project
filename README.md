@@ -24,6 +24,7 @@ Community release of our **Path of Exile 2 (PoE2)** extension suite, autonomous 
 | I want to... | Go to |
 | :--- | :--- |
 | **Run the PoE2 bot & supervisor** | [What You Need to Update](#what-you-need-to-update--supply) → [Quick Start](#quick-start-build--deploy) |
+| **See what works, needs testing, or has known issues** | [`STATUS.md`](STATUS.md) & [GitHub Issues](https://github.com/robynedge99-bot/DPB2Project/issues) |
 | **Understand the Bot, Routine & Mover** | [`ForbiddenRitesSuite/README.md`](ForbiddenRitesSuite/README.md) |
 | **Set up or customize with my own AI** | [`AI_ONBOARDING.md`](AI_ONBOARDING.md) & [`llms.txt`](llms.txt) |
 | **Learn DPB2 C# extension development** | [`dpb2-academy-starter/README.md`](dpb2-academy-starter/README.md) & [`knowledgebase/README.md`](knowledgebase/README.md) |
