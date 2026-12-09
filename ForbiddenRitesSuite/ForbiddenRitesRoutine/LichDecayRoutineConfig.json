@@ -1,0 +1,22 @@
+{
+  "SoulExtractionAliases": [
+    "Soul Extraction"
+  ],
+  "SoulExtractionMinCharLevel": 22,
+  "DecayAuraSubstrings": [
+    "decay"
+  ],
+  "DecaySupportAliases": [
+    "Decay"
+  ],
+  "EnergyShieldEscapePercent": 55.0,
+  "BlinkTriggerEsPercent": 40.0,
+  "ProximalIntangibilityMinDist": 10.0,
+  "ProximalIntangibilityMaxDist": 14.0,
+  "BeamHazardAuras": [
+    "twilightsorceror_fire_beam_damage",
+    "searing_bond_in_beam",
+    "seawitch_lightning_beam"
+  ],
+  "BossBeelineSuppressNormalEffigy": true
+}

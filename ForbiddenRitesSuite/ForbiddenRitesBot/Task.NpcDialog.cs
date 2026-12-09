@@ -429,6 +429,16 @@ namespace ForbiddenRitesSuite.Bot
             if (Poe2LootTriageEngine.IsStashUnidUnique(item))
                 score += 4500.0;
 
+            bool isAtzirisDisdain = Poe2LootTriageEngine.IsAtzirisDisdainItem(name, fullName);
+            UniqueCatalogEntry artMatch = null;
+            try
+            {
+                artMatch = Poe2LootTriageEngine.ResolveUniqueByRenderArt(item);
+                if (!isAtzirisDisdain && artMatch != null && Poe2LootTriageEngine.IsAtzirisDisdainItem(artMatch.Name, null))
+                    isAtzirisDisdain = true;
+            }
+            catch { }
+
             if (combined.Contains("Headhunter", StringComparison.OrdinalIgnoreCase) ||
                 combined.Contains("Mageblood", StringComparison.OrdinalIgnoreCase) ||
                 combined.Contains("Astramentis", StringComparison.OrdinalIgnoreCase) ||
@@ -440,8 +450,20 @@ namespace ForbiddenRitesSuite.Bot
             {
                 score += 12000.0;
             }
-            else if (combined.Contains("Atziri's Disdain", StringComparison.OrdinalIgnoreCase) ||
-                     combined.Contains("Ghostwrithe", StringComparison.OrdinalIgnoreCase) ||
+            else if (isAtzirisDisdain)
+            {
+                if (AutoAllocatePassivesTask.IsEternalLifeAllocated())
+                {
+                    score += 3500.0;
+                }
+                else
+                {
+                    bool isCiWithoutEternalLife = false;
+                    try { isCiWithoutEternalLife = LokiPoe.IsInGame && LokiPoe.Me != null && LokiPoe.Me.MaxHealth == 1; } catch { }
+                    score += isCiWithoutEternalLife ? -2000.0 : 200.0;
+                }
+            }
+            else if (combined.Contains("Ghostwrithe", StringComparison.OrdinalIgnoreCase) ||
                      combined.Contains("Everlasting Gaze", StringComparison.OrdinalIgnoreCase) ||
                      combined.Contains("Morior Invictus", StringComparison.OrdinalIgnoreCase) ||
                      combined.Contains("Hand of Wisdom", StringComparison.OrdinalIgnoreCase) ||
@@ -450,13 +472,8 @@ namespace ForbiddenRitesSuite.Bot
                 score += 3500.0;
             }
 
-            try
-            {
-                var artMatch = Poe2LootTriageEngine.ResolveUniqueByRenderArt(item);
-                if (artMatch != null && artMatch.CurrentPriceEx > 0)
-                    score += Math.Min(15000.0, artMatch.CurrentPriceEx * 100.0);
-            }
-            catch { }
+            if (artMatch != null && artMatch.CurrentPriceEx > 0)
+                score += Math.Min(15000.0, artMatch.CurrentPriceEx * 100.0);
 
             if (item.IsIdentified)
             {

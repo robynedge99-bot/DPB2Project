@@ -22,8 +22,10 @@ namespace ForbiddenRitesMarketApp
         private readonly DispatcherTimer _pollTimer = new() { Interval = TimeSpan.FromSeconds(3) };
         private readonly DispatcherTimer _autoScanTimer = new() { Interval = TimeSpan.FromMinutes(5) };
         private readonly ObservableCollection<FlipOrder> _flipDeals = new();
+        private readonly ObservableCollection<StagedUpgradeAlert> _stagedAlerts = new();
         private readonly Queue<DateTime> _autoFlipTimestamps = new();
         private readonly HashSet<string> _queuedFlipItemIds = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _queuedUpgradeItemIds = new(StringComparer.OrdinalIgnoreCase);
 
         private LiveCharacterSnapshot _snapshot;
         private bool _isSearching;
@@ -37,7 +39,10 @@ namespace ForbiddenRitesMarketApp
             _proxyServer = new LocalTradeProxyServer(_trade2, 17890, _rates);
             _liveSniper.StatusChanged += msg => Dispatcher.InvokeAsync(() => TxtSniperStatus.Text = msg);
             _liveSniper.ListingsReceived += listings => Dispatcher.InvokeAsync(() => OnLiveSniperListingsAsync(listings));
+            _liveSniper.UpgradePollStatusChanged += msg => Dispatcher.InvokeAsync(() => TxtUpgradePollStatus.Text = msg);
+            _liveSniper.UpgradeAlertsStaged += alerts => Dispatcher.InvokeAsync(() => OnUpgradeAlertsStagedAsync(alerts));
             GridFlipDeals.ItemsSource = _flipDeals;
+            GridStagedAlerts.ItemsSource = _stagedAlerts;
             Loaded += MainWindow_Loaded;
             Closed += (_, _) =>
             {
@@ -137,7 +142,7 @@ namespace ForbiddenRitesMarketApp
                 TxtCharSummary.Text = $"{snap.CharacterName} (Lv {snap.Level}) | {snap.League} | {snap.AreaName}";
                 string scanTag = snap.Bankroll.StashScanned ? "" : " (stash unscanned)";
                 TxtBankroll.Text = $"Gold: {snap.Bankroll.Gold:N0} | Ex: {snap.Bankroll.ExaltedOrbs} | Regal: {snap.Bankroll.RegalOrbs} | Alch: {snap.Bankroll.AlchemyOrbs} | Chaos: {snap.Bankroll.ChaosOrbs} | Div: {snap.Bankroll.DivineOrbs}{scanTag}";
-                TxtCharAttrs.Text = $"Lv {snap.Level} | Str {snap.Strength} | Dex {snap.Dexterity} | Int {snap.Intelligence} | Spirit: {snap.SpiritFree} free ({snap.SpiritReserved}/{snap.SpiritTotal}) | Net Res (F/C/L): {snap.TotalFireRes - snap.CombatZoneResPenalty}% / {snap.TotalColdRes - snap.CombatZoneResPenalty}% / {snap.TotalLightningRes - snap.CombatZoneResPenalty}% (-{snap.CombatZoneResPenalty}% zone)";
+                TxtCharAttrs.Text = $"Lv {snap.Level} | Str {snap.Strength} | Dex {snap.Dexterity} | Int {snap.Intelligence} | Spirit: {snap.SpiritFree} free ({snap.SpiritReserved}/{snap.SpiritTotal}) | Net Res (F/C/L): {snap.TotalFireRes - snap.CombatZoneResPenalty}% / {snap.TotalColdRes - snap.CombatZoneResPenalty}% / {snap.TotalLightningRes - snap.CombatZoneResPenalty}% (-{snap.CombatZoneResPenalty}% zone) | EternalLife: {(snap.EternalLifeAllocated ? "YES" : "NO")} | CI: {(snap.ChaosInoculationAllocated ? "YES" : "NO")}";
                 string profileText = string.IsNullOrWhiteSpace(snap.ActiveBuildProfile) ? "Default Witch" : $"{snap.ActiveBuildProfile} [{snap.ActiveBuildStage}]";
                 string uniquesText = snap.TargetUniques != null && snap.TargetUniques.Count > 0 ? $" | Target Uniques: {string.Join(", ", snap.TargetUniques)}" : "";
                 var ct = snap.CraftingTelemetry ?? new AutoCraftingTelemetrySnapshot();
@@ -201,6 +206,33 @@ namespace ForbiddenRitesMarketApp
                 SetLog("Wait for ForbiddenRitesBot character snapshot before searching.");
         }
 
+        private UpgradeEvaluationOptions ReadUpgradeOptions(string searchUrl = "")
+        {
+            double maxEx = double.TryParse(TxtMaxExalts.Text, out double mEx) ? Math.Max(0.0, mEx) : 15.0;
+            double? maxDiv = double.TryParse(TxtMaxDivines.Text, out double mDiv) ? Math.Max(0.0, mDiv) : 0.0;
+            double minDelta = double.TryParse(TxtMinDelta.Text, out double mD) ? mD : 15.0;
+            double minRoi = double.TryParse(TxtMinRoi.Text, out double mR) ? mR : 3.0;
+            int goldFloor = int.TryParse(TxtGoldFloor.Text, out int gF)
+                ? Math.Max(0, gF)
+                : (_snapshot?.EffectiveGoldReserveFloor ?? 30000);
+
+            return new UpgradeEvaluationOptions
+            {
+                SearchUrl = searchUrl ?? string.Empty,
+                GoldReserveFloorOverride = goldFloor,
+                MaxExaltBudget = maxEx,
+                MaxDivineBudget = maxDiv,
+                MinScoreDelta = minDelta,
+                MinRoiPerExalt = minRoi
+            };
+        }
+
+        private void ChkAutoBuy_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_liveSniper != null)
+                _liveSniper.AutoBuyUpgradesEnabled = ChkAutoBuy.IsChecked == true;
+        }
+
         private async Task RunUpgradeSearchAsync(EquippedSlotSnapshot slot)
         {
             if (_isSearching || _snapshot == null) return;
@@ -210,28 +242,30 @@ namespace ForbiddenRitesMarketApp
             try
             {
                 await SyncCookiesFromWebViewAsync();
-                int maxEx = int.TryParse(TxtMaxExalts.Text, out int mEx) ? Math.Max(1, mEx) : 15;
-                double minDelta = double.TryParse(TxtMinDelta.Text, out double mD) ? mD : 15.0;
-                double minRoi = double.TryParse(TxtMinRoi.Text, out double mR) ? mR : 3.0;
-                int goldFloor = int.TryParse(TxtGoldFloor.Text, out int gF) ? Math.Max(0, gF) : _snapshot.EffectiveGoldReserveFloor;
+                var opts = ReadUpgradeOptions();
+                int maxEx = Math.Max(0, (int)Math.Ceiling(opts.MaxExaltBudget ?? 15.0));
+                double minDelta = opts.MinScoreDelta;
+                double minRoi = opts.MinRoiPerExalt;
+                int goldFloor = opts.GoldReserveFloorOverride ?? _snapshot.EffectiveGoldReserveFloor;
 
-                string league = (CmbLeague.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Content?.ToString()
-                                ?? _snapshot.League
-                                ?? "Forbidden Rites";
+                string league = GetSelectedLeague();
 
                 SetLog($"Refreshing economy rates & searching Trade2 'securable' in '{league}' for {slot.SlotName} ({slot.TradeCategory})...");
                 await _rates.RefreshAsync(league);
 
                 int maxGoldFee = Math.Max(0, _snapshot.Bankroll.Gold - goldFloor);
-                var search = await _trade2.SearchSecurableAsync(league, slot, _snapshot.Level, maxEx, _snapshot, maxGoldFee);
+                var search = await _trade2.SearchSecurableAsync(
+                    league, slot, _snapshot.Level, maxEx, _snapshot, maxGoldFee,
+                    default, opts.MaxDivineBudget, _rates.DivineToExaltRate);
                 SetLog($"Found {search.ResultIds.Count} securable listings. Fetching top 30 details...");
 
                 string searchUrl = !string.IsNullOrWhiteSpace(search.QueryId)
                     ? $"https://www.pathofexile.com/trade2/search/poe2/{Uri.EscapeDataString(league)}/{Uri.EscapeDataString(search.QueryId)}"
                     : $"https://www.pathofexile.com/trade2/search/poe2/{Uri.EscapeDataString(league)}";
 
+                opts.SearchUrl = searchUrl;
                 var items = await _trade2.FetchListingsAsync(search.QueryId, search.ResultIds, 30);
-                var ranked = _evaluator.EvaluateAndRank(_snapshot, slot, items, _rates, searchUrl, goldFloor);
+                var ranked = _evaluator.EvaluateAndRank(_snapshot, slot, items, _rates, opts);
                 if (ChkSimPob2.IsChecked == true)
                 {
                     int simCount = await _pob.SimulateTopCandidatesAsync(ranked, 5);
@@ -240,20 +274,23 @@ namespace ForbiddenRitesMarketApp
                 }
 
                 GridUpgrades.ItemsSource = ranked;
-                int validCount = ranked.Count(r => r.PassesConstraints && r.ScoreDelta >= minDelta);
-                SetLog($"Search={search.ResultIds.Count} IDs | Fetched={items.Count} | Evaluated={ranked.Count} for {slot.SlotName} ({validCount} valid +{minDelta:0.#}+).");
+                var newlyStaged = _liveSniper.EvaluateAndStageUpgradeListings(_snapshot, slot, items, _rates, opts, searchUrl);
+                if (newlyStaged.Count > 0)
+                    await _bridge.StageUpgradeAlertsAsync(newlyStaged);
 
-                if (ChkAutoBuy.IsChecked == true)
+                int validCount = ranked.Count(r => r.PassesConstraints && r.ScoreDelta >= minDelta);
+                SetLog($"Search={search.ResultIds.Count} IDs | Fetched={items.Count} | Evaluated={ranked.Count} for {slot.SlotName} ({validCount} valid +{minDelta:0.#}+, +{newlyStaged.Count} staged).");
+
+                if (ChkAutoBuy.IsChecked == true && _liveSniper.AutoBuyUpgradesEnabled)
                 {
                     var best = ranked.FirstOrDefault(r =>
                         r.PassesConstraints &&
                         r.HasHideoutToken &&
                         r.ScoreDelta >= minDelta &&
-                        r.RoiPerExalt >= minRoi &&
-                        r.NormalizedPriceEx <= maxEx);
+                        r.RoiPerExalt >= minRoi);
 
                     if (best != null)
-                        await QueueCandidateAsync(best);
+                        await QueueCandidateAsync(best, isAutoStaged: true);
                 }
             }
             catch (Exception ex)
@@ -276,28 +313,36 @@ namespace ForbiddenRitesMarketApp
             try
             {
                 await SyncCookiesFromWebViewAsync();
-                int maxEx = int.TryParse(TxtMaxExalts.Text, out int mEx) ? Math.Max(1, mEx) : 15;
-                double minDelta = double.TryParse(TxtMinDelta.Text, out double mD) ? mD : 15.0;
-                double minRoi = double.TryParse(TxtMinRoi.Text, out double mR) ? mR : 3.0;
-                int goldFloor = int.TryParse(TxtGoldFloor.Text, out int gF) ? Math.Max(0, gF) : _snapshot.EffectiveGoldReserveFloor;
-                string league = (CmbLeague.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Content?.ToString()
-                                ?? _snapshot.League ?? "Forbidden Rites";
+                var opts = ReadUpgradeOptions();
+                int maxEx = Math.Max(0, (int)Math.Ceiling(opts.MaxExaltBudget ?? 15.0));
+                double minDelta = opts.MinScoreDelta;
+                double minRoi = opts.MinRoiPerExalt;
+                int goldFloor = opts.GoldReserveFloorOverride ?? _snapshot.EffectiveGoldReserveFloor;
+                string league = GetSelectedLeague();
 
                 await _rates.RefreshAsync(league);
                 var allRanked = new List<CandidateUpgradeResult>();
+                var allStaged = new List<StagedUpgradeAlert>();
                 var weakest3 = _snapshot.EquippedSlots.OrderBy(s => s.EquippedScore).Take(3).ToList();
 
                 foreach (var slot in weakest3)
                 {
                     SetLog($"Scanning weakest slot {slot.SlotName} ({slot.EquippedScore:F1}) in '{league}'...");
                     int maxGoldFee = Math.Max(0, _snapshot.Bankroll.Gold - goldFloor);
-                var search = await _trade2.SearchSecurableAsync(league, slot, _snapshot.Level, maxEx, _snapshot, maxGoldFee);
+                    var search = await _trade2.SearchSecurableAsync(
+                        league, slot, _snapshot.Level, maxEx, _snapshot, maxGoldFee,
+                        default, opts.MaxDivineBudget, _rates.DivineToExaltRate);
                     string searchUrl = !string.IsNullOrWhiteSpace(search.QueryId)
                         ? $"https://www.pathofexile.com/trade2/search/poe2/{Uri.EscapeDataString(league)}/{Uri.EscapeDataString(search.QueryId)}"
                         : $"https://www.pathofexile.com/trade2/search/poe2/{Uri.EscapeDataString(league)}";
+                    var slotOpts = ReadUpgradeOptions(searchUrl);
                     var items = await _trade2.FetchListingsAsync(search.QueryId, search.ResultIds, 10);
-                    allRanked.AddRange(_evaluator.EvaluateAndRank(_snapshot, slot, items, _rates, searchUrl, goldFloor));
+                    allRanked.AddRange(_evaluator.EvaluateAndRank(_snapshot, slot, items, _rates, slotOpts));
+                    allStaged.AddRange(_liveSniper.EvaluateAndStageUpgradeListings(_snapshot, slot, items, _rates, slotOpts, searchUrl));
                 }
+
+                if (allStaged.Count > 0)
+                    await _bridge.StageUpgradeAlertsAsync(allStaged);
 
                 var combined = allRanked
                     .OrderByDescending(r => r.PassesConstraints)
@@ -315,15 +360,15 @@ namespace ForbiddenRitesMarketApp
 
                 GridUpgrades.ItemsSource = combined;
                 int validCount = combined.Count(r => r.PassesConstraints && r.ScoreDelta >= minDelta);
-                SetLog($"Scanned weakest 3 slots ({string.Join(", ", weakest3.Select(s => s.SlotName))}): {combined.Count} items ({validCount} valid).");
+                SetLog($"Scanned weakest 3 slots ({string.Join(", ", weakest3.Select(s => s.SlotName))}): {combined.Count} items ({validCount} valid, +{allStaged.Count} staged).");
 
-                if (ChkAutoBuy.IsChecked == true)
+                if (ChkAutoBuy.IsChecked == true && _liveSniper.AutoBuyUpgradesEnabled)
                 {
                     var best = combined.FirstOrDefault(r =>
                         r.PassesConstraints && r.HasHideoutToken &&
-                        r.ScoreDelta >= minDelta && r.RoiPerExalt >= minRoi && r.NormalizedPriceEx <= maxEx);
+                        r.ScoreDelta >= minDelta && r.RoiPerExalt >= minRoi);
                     if (best != null)
-                        await QueueCandidateAsync(best);
+                        await QueueCandidateAsync(best, isAutoStaged: true);
                 }
             }
             catch (Exception ex)
@@ -353,30 +398,40 @@ namespace ForbiddenRitesMarketApp
             try
             {
                 await SyncCookiesFromWebViewAsync();
-                int maxEx = int.TryParse(TxtMaxExalts.Text, out int mEx) ? Math.Max(1, mEx) : 15;
-                int goldFloor = int.TryParse(TxtGoldFloor.Text, out int gF) ? Math.Max(0, gF) : _snapshot.EffectiveGoldReserveFloor;
-                string league = (CmbLeague.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Content?.ToString()
-                                ?? _snapshot.League ?? "Forbidden Rites";
+                var opts = ReadUpgradeOptions();
+                int maxEx = Math.Max(0, (int)Math.Ceiling(opts.MaxExaltBudget ?? 15.0));
+                int goldFloor = opts.GoldReserveFloorOverride ?? _snapshot.EffectiveGoldReserveFloor;
+                int maxGoldFee = Math.Max(0, _snapshot.Bankroll.Gold - goldFloor);
+                string league = GetSelectedLeague();
 
                 await _rates.RefreshAsync(league);
                 var defaultSlot = _snapshot.EquippedSlots.OrderBy(s => s.EquippedScore).FirstOrDefault() ?? new EquippedSlotSnapshot { SlotName = "TargetUnique" };
                 var allUniques = new List<CandidateUpgradeResult>();
+                var stagedUniques = new List<StagedUpgradeAlert>();
 
                 foreach (string uniqueName in targets.Take(4))
                 {
                     SetLog($"Searching Target Unique '{uniqueName}' in '{league}'...");
-                    var search = await _trade2.SearchTargetUniqueAsync(league, uniqueName, _snapshot.Level, maxEx);
+                    var search = await _trade2.SearchTargetUniqueAsync(
+                        league, uniqueName, _snapshot.Level, maxEx, default, maxGoldFee,
+                        opts.MaxDivineBudget, _rates.DivineToExaltRate);
                     if (search.ResultIds.Count == 0) continue;
 
                     string searchUrl = !string.IsNullOrWhiteSpace(search.QueryId)
                         ? $"https://www.pathofexile.com/trade2/search/poe2/{Uri.EscapeDataString(league)}/{Uri.EscapeDataString(search.QueryId)}"
                         : $"https://www.pathofexile.com/trade2/search/poe2/{Uri.EscapeDataString(league)}";
+                    var slotOpts = ReadUpgradeOptions(searchUrl);
+                    var targetSlot = ResolveTargetUniqueSlot(uniqueName) ?? defaultSlot;
                     var items = await _trade2.FetchListingsAsync(search.QueryId, search.ResultIds, 10);
-                    allUniques.AddRange(_evaluator.EvaluateAndRank(_snapshot, defaultSlot, items, _rates, searchUrl, goldFloor));
+                    allUniques.AddRange(_evaluator.EvaluateAndRank(_snapshot, targetSlot, items, _rates, slotOpts));
+                    stagedUniques.AddRange(_liveSniper.EvaluateAndStageUpgradeListings(_snapshot, targetSlot, items, _rates, slotOpts, searchUrl));
                 }
 
+                if (stagedUniques.Count > 0)
+                    await _bridge.StageUpgradeAlertsAsync(stagedUniques);
+
                 GridUpgrades.ItemsSource = allUniques;
-                SetLog($"Target Uniques scan ({string.Join(", ", targets)}): found {allUniques.Count} securable listings.");
+                SetLog($"Target Uniques scan ({string.Join(", ", targets)}): found {allUniques.Count} securable listings (+{stagedUniques.Count} staged).");
             }
             catch (Exception ex)
             {
@@ -387,6 +442,113 @@ namespace ForbiddenRitesMarketApp
                 _isSearching = false;
                 SetSearchButtonsEnabled(true);
             }
+        }
+
+        private EquippedSlotSnapshot ResolveTargetUniqueSlot(string uniqueName)
+        {
+            if (_snapshot?.EquippedSlots == null || string.IsNullOrWhiteSpace(uniqueName))
+                return null;
+            if (uniqueName.Contains("Atziri", StringComparison.OrdinalIgnoreCase))
+                return _snapshot.EquippedSlots.FirstOrDefault(s => s.SlotName.Equals("Head", StringComparison.OrdinalIgnoreCase));
+            if (uniqueName.Contains("Enfolding", StringComparison.OrdinalIgnoreCase))
+                return _snapshot.EquippedSlots.FirstOrDefault(s => s.SlotName.Equals("Chest", StringComparison.OrdinalIgnoreCase));
+            if (uniqueName.Contains("Windscream", StringComparison.OrdinalIgnoreCase) ||
+                uniqueName.Contains("Wanderlust", StringComparison.OrdinalIgnoreCase) ||
+                uniqueName.Contains("Luminous", StringComparison.OrdinalIgnoreCase))
+                return _snapshot.EquippedSlots.FirstOrDefault(s => s.SlotName.Equals("Boots", StringComparison.OrdinalIgnoreCase));
+            if (uniqueName.Contains("Lifesprig", StringComparison.OrdinalIgnoreCase))
+                return _snapshot.EquippedSlots.FirstOrDefault(s => s.SlotName.Equals("PrimaryMainHand", StringComparison.OrdinalIgnoreCase));
+            return null;
+        }
+
+        private async void BtnToggleUpgradePoller_Click(object sender, RoutedEventArgs e)
+        {
+            if (_liveSniper.IsUpgradePolling)
+            {
+                await _liveSniper.StopUpgradePollingAsync();
+                BtnToggleUpgradePoller.Content = "Start Upgrade Poll";
+                return;
+            }
+
+            await SyncCookiesFromWebViewAsync();
+            int sec = int.TryParse(TxtUpgradePollSec.Text, out int s) ? Math.Clamp(s, 15, 600) : 45;
+            await _liveSniper.StartUpgradePollingAsync(
+                () => _snapshot,
+                () => Dispatcher.Invoke(() => ReadUpgradeOptions()),
+                _rates,
+                TimeSpan.FromSeconds(sec),
+                () => Dispatcher.Invoke(GetSelectedLeague));
+            if (_liveSniper.IsUpgradePolling)
+                BtnToggleUpgradePoller.Content = "Stop Upgrade Poll";
+        }
+
+        private async Task OnUpgradeAlertsStagedAsync(List<StagedUpgradeAlert> newAlerts)
+        {
+            if (newAlerts == null || newAlerts.Count == 0)
+                return;
+
+            foreach (var alert in newAlerts)
+            {
+                if (_stagedAlerts.Any(a => string.Equals(a.ItemId, alert.ItemId, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                _stagedAlerts.Insert(0, alert);
+            }
+            while (_stagedAlerts.Count > 100)
+                _stagedAlerts.RemoveAt(_stagedAlerts.Count - 1);
+
+            await _bridge.StageUpgradeAlertsAsync(newAlerts);
+
+            var top = newAlerts[0];
+            NotifyProfitAlert($"[UPGRADE ALERT] {top.SlotName}: {top.DisplayName} ({top.PriceDisplay}, +{top.ScoreDelta:0.#} score)");
+
+            if (ChkAutoBuy.IsChecked == true && _liveSniper.AutoBuyUpgradesEnabled)
+            {
+                foreach (var alert in newAlerts.Where(a => _liveSniper.ShouldAutoBuyAlert(a)))
+                {
+                    await QueueStagedAlertAsync(alert, isAutoStaged: true);
+                }
+            }
+        }
+
+        private void BtnOpenStagedTradePage_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.Tag is StagedUpgradeAlert alert &&
+                !string.IsNullOrWhiteSpace(alert.SearchUrl))
+            {
+                if (TradeWebView.CoreWebView2 != null)
+                {
+                    TradeWebView.Source = new Uri(alert.SearchUrl);
+                    MainTabs.SelectedIndex = 2;
+                    SetLog($"Opened Trade2 search in Browser tab for staged '{alert.DisplayName}'.");
+                }
+                else
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(alert.SearchUrl) { UseShellExecute = true });
+                }
+            }
+        }
+
+        private async void BtnQueueStagedUpgrade_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.Tag is StagedUpgradeAlert alert)
+                await QueueStagedAlertAsync(alert, isAutoStaged: false);
+        }
+
+        private void BtnDismissStagedUpgrade_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.Tag is StagedUpgradeAlert alert)
+            {
+                _liveSniper.DismissStagedAlert(alert.ItemId);
+                _stagedAlerts.Remove(alert);
+            }
+        }
+
+        private async void BtnClearStagedAlerts_Click(object sender, RoutedEventArgs e)
+        {
+            _liveSniper.ClearStagedAlerts();
+            _stagedAlerts.Clear();
+            await _bridge.ClearStagedUpgradeAlertsAsync();
+            SetLog("Cleared staged upgrade alerts.");
         }
 
         private void SetSearchButtonsEnabled(bool enabled)
@@ -420,7 +582,7 @@ namespace ForbiddenRitesMarketApp
                 await QueueCandidateAsync(candidate);
         }
 
-        private async Task QueueCandidateAsync(CandidateUpgradeResult candidate)
+        private async Task QueueCandidateAsync(CandidateUpgradeResult candidate, bool isAutoStaged = false)
         {
             if (!candidate.HasHideoutToken)
             {
@@ -428,6 +590,10 @@ namespace ForbiddenRitesMarketApp
                 return;
             }
 
+            if (!string.IsNullOrWhiteSpace(candidate.Listing.Id) && _queuedUpgradeItemIds.Contains(candidate.Listing.Id))
+                return;
+
+            var opts = ReadUpgradeOptions();
             var order = new MarketBuyOrder
             {
                 ItemId = candidate.Listing.Id,
@@ -440,13 +606,75 @@ namespace ForbiddenRitesMarketApp
                 NormalizedPriceEx = candidate.NormalizedPriceEx,
                 GoldFee = candidate.GoldFee,
                 ExpectedScore = candidate.CandidateScore,
-                EquippedScore = candidate.EquippedScore
+                EquippedScore = candidate.EquippedScore,
+                IsAutoStaged = isAutoStaged,
+                MaxExaltBudget = opts.MaxExaltBudget ?? 0,
+                MaxDivineBudget = opts.MaxDivineBudget ?? -1
             };
+
+            if (!BotBridgeClient.ValidateOrderSafety(order, _snapshot, opts, out string rejectReason))
+            {
+                SetLog($"Blocked buy order for '{candidate.DisplayName}': {rejectReason}");
+                return;
+            }
 
             var (ok, msg) = await _bridge.QueueBuyOrderAsync(order);
             SetLog(msg);
             if (ok)
+            {
+                if (!string.IsNullOrWhiteSpace(candidate.Listing.Id))
+                    _queuedUpgradeItemIds.Add(candidate.Listing.Id);
                 GridOrders.ItemsSource = await _bridge.GetOrdersAsync();
+            }
+            await RefreshLedgerAsync();
+        }
+
+        private async Task QueueStagedAlertAsync(StagedUpgradeAlert alert, bool isAutoStaged)
+        {
+            if (alert == null || !alert.HasHideoutToken)
+            {
+                SetLog("Cannot queue staged alert: No hideout_token.");
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(alert.ItemId) && _queuedUpgradeItemIds.Contains(alert.ItemId))
+                return;
+
+            var opts = ReadUpgradeOptions();
+            var order = new MarketBuyOrder
+            {
+                ItemId = alert.ItemId,
+                ItemName = alert.DisplayName,
+                SlotName = alert.SlotName,
+                HideoutToken = alert.Listing?.HideoutToken ?? string.Empty,
+                PoeSessId = _trade2.PoeSessId,
+                PriceAmount = alert.Listing?.PriceAmount ?? alert.NormalizedPriceEx,
+                PriceCurrency = alert.Listing?.PriceCurrency ?? "exalted",
+                NormalizedPriceEx = alert.NormalizedPriceEx,
+                GoldFee = alert.GoldFee,
+                ExpectedScore = alert.CandidateScore,
+                EquippedScore = alert.EquippedScore,
+                IsAutoStaged = isAutoStaged,
+                MaxExaltBudget = opts.MaxExaltBudget ?? 0,
+                MaxDivineBudget = opts.MaxDivineBudget ?? -1
+            };
+
+            if (!BotBridgeClient.ValidateOrderSafety(order, _snapshot, opts, out string rejectReason))
+            {
+                SetLog($"Blocked staged upgrade '{alert.DisplayName}': {rejectReason}");
+                alert.Status = "Blocked";
+                return;
+            }
+
+            var (ok, msg) = await _bridge.QueueBuyOrderAsync(order);
+            SetLog($"[UPGRADE] {msg}");
+            if (ok)
+            {
+                alert.Status = "Queued";
+                if (!string.IsNullOrWhiteSpace(alert.ItemId))
+                    _queuedUpgradeItemIds.Add(alert.ItemId);
+                GridOrders.ItemsSource = await _bridge.GetOrdersAsync();
+            }
             await RefreshLedgerAsync();
         }
 
@@ -470,8 +698,8 @@ namespace ForbiddenRitesMarketApp
         private string GetSelectedLeague()
         {
             return (CmbLeague.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Content?.ToString()
-                   ?? _snapshot?.League
-                   ?? "Runes of Aldur";
+                   ?? (string.IsNullOrWhiteSpace(_snapshot?.League) ? null : _snapshot.League)
+                   ?? "Conquerors of Wraeclast";
         }
 
         private void ChkAutoScanFlips_Changed(object sender, RoutedEventArgs e)

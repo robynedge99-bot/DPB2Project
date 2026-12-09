@@ -56,6 +56,8 @@ namespace ForbiddenRitesSuite.Bot
             new PrioritySkillSpec { Label = "Despair", Aliases = new[] { "Despair" }, PreferredSlot = 6 },
             new PrioritySkillSpec { Label = "Dark Effigy", Aliases = new[] { "Dark Effigy", "GenericDeployTotem", "DarkEffigy" }, PreferredSlot = 7 },
             new PrioritySkillSpec { Label = "Sigil of Power", Aliases = new[] { "Sigil of Power", "SigilOfPower" }, PreferredSlot = 8 },
+            new PrioritySkillSpec { Label = "Soul Extraction", Aliases = new[] { "Soul Extraction", "SoulExtraction" }, PreferredSlot = 9 },
+            new PrioritySkillSpec { Label = "Profane Ritual", Aliases = new[] { "Profane Ritual", "ProfaneRitual" }, PreferredSlot = 11 },
             new PrioritySkillSpec { Label = "Frost Bomb", Aliases = new[] { "Frost Bomb", "FrostBomb" }, PreferredSlot = 9 },
             new PrioritySkillSpec { Label = "Convalescence", Aliases = new[] { "Convalescence" }, PreferredSlot = 10 },
             new PrioritySkillSpec { Label = "Bone Offering", Aliases = new[] { "Bone Offering", "BoneOffering" }, PreferredSlot = 11 },
@@ -69,6 +71,27 @@ namespace ForbiddenRitesSuite.Bot
             new PrioritySkillSpec { Label = "Bone Cage", Aliases = new[] { "Bone Cage", "BoneCage" }, PreferredSlot = 6, IsEarlyFallback = true },
             new PrioritySkillSpec { Label = "Bonestorm", Aliases = new[] { "Bonestorm" }, PreferredSlot = 6, IsEarlyFallback = true }
         };
+
+        internal static string[] GetEffectiveAliases(string label, string[] baseAliases)
+        {
+            if (string.Equals(label, "Soul Extraction", StringComparison.OrdinalIgnoreCase))
+            {
+                var merged = new List<string>(LichDecayRoutineConfig.Current.SoulExtractionAliases);
+                if (baseAliases != null)
+                    merged.AddRange(baseAliases);
+                return merged
+                    .Where(a => !string.IsNullOrWhiteSpace(a))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+            }
+            return baseAliases ?? Array.Empty<string>();
+        }
+
+        internal static bool HasPrioritySpec(string label)
+        {
+            return !string.IsNullOrWhiteSpace(label) &&
+                   PrioritySpecs.Any(p => string.Equals(p.Label, label, StringComparison.OrdinalIgnoreCase));
+        }
 
         private static readonly string[] PassiveOrCommandBlocklist =
         {
@@ -250,7 +273,7 @@ namespace ForbiddenRitesSuite.Bot
             if (atSlot == null || atSlot.Id == 0) return false;
             foreach (var spec in PrioritySpecs)
             {
-                if (!spec.IsEarlyFallback && MatchesAnyAlias(atSlot, spec.Aliases))
+                if (!spec.IsEarlyFallback && MatchesAnyAlias(atSlot, GetEffectiveAliases(spec.Label, spec.Aliases)))
                     return true;
             }
             return false;
@@ -352,7 +375,8 @@ namespace ForbiddenRitesSuite.Bot
             {
                 if (spec.IsEarlyFallback && hasCoreChaos)
                     continue;
-                if (IsSkillAlreadyBoundAnywhere(spec.Aliases))
+                string[] aliases = GetEffectiveAliases(spec.Label, spec.Aliases);
+                if (IsSkillAlreadyBoundAnywhere(aliases))
                     continue;
 
                 var candidate = skills.FirstOrDefault(s =>
@@ -367,7 +391,7 @@ namespace ForbiddenRitesSuite.Bot
                         return false;
                     if (!(s.IsCastable || s.CanUse(false, true, true)))
                         return false;
-                    return MatchesAnyAlias(s, spec.Aliases);
+                    return MatchesAnyAlias(s, aliases);
                 });
 
                 if (candidate == null)
@@ -417,7 +441,8 @@ namespace ForbiddenRitesSuite.Bot
                 if (spec.IsEarlyFallback && hasCoreChaos)
                     continue;
 
-                if (IsSkillAlreadyBoundAnywhere(spec.Aliases))
+                string[] aliases = GetEffectiveAliases(spec.Label, spec.Aliases);
+                if (IsSkillAlreadyBoundAnywhere(aliases))
                     continue;
 
                 var candidate = skills.FirstOrDefault(s =>
@@ -432,7 +457,7 @@ namespace ForbiddenRitesSuite.Bot
                         return false;
                     if (!(s.IsCastable || s.CanUse(false, true, true)))
                         return false;
-                    return MatchesAnyAlias(s, spec.Aliases);
+                    return MatchesAnyAlias(s, aliases);
                 });
 
                 if (candidate == null)

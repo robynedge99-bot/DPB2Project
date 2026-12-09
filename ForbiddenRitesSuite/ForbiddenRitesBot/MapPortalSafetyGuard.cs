@@ -81,6 +81,8 @@ namespace ForbiddenRitesSuite.Bot
                         mapPinnaclesHave1Portal = true;
                     if (stats.TryGetValue(StatTypeGGG.MapDisablePortalUse, out int disableVal) && disableVal > 0)
                         mapDisablePortalUse = true;
+                    if (stats.TryGetValue(StatTypeGGG.DisablePlayerPortals, out int dpVal) && dpVal > 0)
+                        disablePlayerPortals = true;
                 }
                 var specialStats = LokiPoe.LocalData.SpecialMapMods;
                 if (specialStats != null)
@@ -95,11 +97,12 @@ namespace ForbiddenRitesSuite.Bot
 
             int deaths = ResurrectionTask.DeathsInCurrentMap;
             bool anyHostileWithin55 = AnyHostileWithin(HostileCheckRadius);
+            bool isPinnacleNoRevive = IsPinnacleNoReviveEncounter();
 
             return EvaluateSafety(
                 isInGame: true,
                 isTownOrHideout: false,
-                isBossArenaOrTrialOrAbyss: isTrialOrAbyss || isBossArena,
+                isBossArenaOrTrialOrAbyss: isTrialOrAbyss || isBossArena || isPinnacleNoRevive,
                 isDeliriumSprintActive: isDeliriumSprint,
                 disablePlayerPortals: disablePlayerPortals,
                 canOpenTownPortal: canOpenTownPortal,
@@ -108,6 +111,160 @@ namespace ForbiddenRitesSuite.Bot
                 mapContainsPosPortals: mapContainsPosPortals,
                 deathsInCurrentMap: deaths,
                 anyHostileWithin55f: anyHostileWithin55);
+        }
+
+        public static bool IsPinnacleNoReviveEncounter()
+        {
+            if (!LokiPoe.IsInGame || LokiPoe.Me == null)
+                return false;
+
+            var area = LokiPoe.CurrentWorldArea;
+            if (area == null || area.IsTown || area.IsHideoutArea)
+                return false;
+
+            string areaId = area.Id ?? string.Empty;
+            string areaName = area.Name ?? string.Empty;
+            bool disablePlayerPortals = false;
+            bool mapDisablePortalUse = false;
+            bool mapPinnaclesHave1Portal = false;
+            int mapContainsPosPortals = 0;
+            bool hasPinnacleModOrOption = false;
+
+            try
+            {
+                if (AtlasProgressionService.CurrentAreaPreloadTags.Contains("Citadel/Pinnacle"))
+                {
+                    if (areaId.StartsWith("MapUberBoss", StringComparison.OrdinalIgnoreCase) ||
+                        areaId.Contains("Pinnacle", StringComparison.OrdinalIgnoreCase) ||
+                        areaName.Contains("Pinnacle", StringComparison.OrdinalIgnoreCase) ||
+                        areaName.Contains("Arbiter", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasPinnacleModOrOption = true;
+                    }
+                }
+            }
+            catch { }
+
+            static bool IsPinnacleOrNoReviveStatName(string statName)
+            {
+                if (string.IsNullOrEmpty(statName))
+                    return false;
+                return statName.Contains("Pinnacle", StringComparison.OrdinalIgnoreCase) ||
+                       statName.Contains("UberBoss", StringComparison.OrdinalIgnoreCase) ||
+                       statName.Contains("HeadOfTheSnake", StringComparison.OrdinalIgnoreCase) ||
+                       statName.Contains("NoRevive", StringComparison.OrdinalIgnoreCase) ||
+                       statName.Contains("CannotRevive", StringComparison.OrdinalIgnoreCase);
+            }
+
+            try
+            {
+                var stats = LokiPoe.LocalData.MapMods;
+                if (stats != null)
+                {
+                    stats.TryGetValue(StatTypeGGG.MapContainsPosPortals, out mapContainsPosPortals);
+                    if (stats.TryGetValue(StatTypeGGG.MapPinnaclesHave1Portal, out int pinnacleVal) && pinnacleVal > 0)
+                        mapPinnaclesHave1Portal = true;
+                    if (stats.TryGetValue(StatTypeGGG.MapDisablePortalUse, out int disableVal) && disableVal > 0)
+                        mapDisablePortalUse = true;
+                    if (stats.TryGetValue(StatTypeGGG.DisablePlayerPortals, out int mDpVal) && mDpVal > 0)
+                        disablePlayerPortals = true;
+                    foreach (var kvp in stats)
+                    {
+                        if (kvp.Value > 0 && IsPinnacleOrNoReviveStatName(kvp.Key.ToString()))
+                        {
+                            hasPinnacleModOrOption = true;
+                            break;
+                        }
+                    }
+                }
+
+                var specialStats = LokiPoe.LocalData.SpecialMapMods;
+                if (specialStats != null)
+                {
+                    if (specialStats.TryGetValue(StatTypeGGG.MapDisablePortalUse, out int sDisableVal) && sDisableVal > 0)
+                        mapDisablePortalUse = true;
+                    if (specialStats.TryGetValue(StatTypeGGG.DisablePlayerPortals, out int dpVal) && dpVal > 0)
+                        disablePlayerPortals = true;
+                    foreach (var kvp in specialStats)
+                    {
+                        if (kvp.Value > 0 && IsPinnacleOrNoReviveStatName(kvp.Key.ToString()))
+                        {
+                            hasPinnacleModOrOption = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            bool hasVisibleResurrectPanel = true;
+            try
+            {
+                if (LokiPoe.Me.IsDead)
+                    hasVisibleResurrectPanel = LokiPoe.InGameState.ResurrectPanel.IsOpened;
+            }
+            catch { }
+
+            return IsPinnacleNoReviveEncounter(
+                areaId: areaId,
+                areaName: areaName,
+                disablePlayerPortals: disablePlayerPortals,
+                mapDisablePortalUse: mapDisablePortalUse,
+                mapPinnaclesHave1Portal: mapPinnaclesHave1Portal,
+                mapContainsPosPortals: mapContainsPosPortals,
+                deathsInCurrentMap: ResurrectionTask.DeathsInCurrentMap,
+                hasPinnacleModOrOption: hasPinnacleModOrOption,
+                hasVisibleResurrectButton: hasVisibleResurrectPanel,
+                isTownOrHideout: false);
+        }
+
+        public static bool IsPinnacleNoReviveEncounter(
+            string areaId,
+            string areaName,
+            bool disablePlayerPortals,
+            bool mapDisablePortalUse,
+            bool mapPinnaclesHave1Portal,
+            int mapContainsPosPortals,
+            int deathsInCurrentMap,
+            bool hasPinnacleModOrOption = false,
+            bool hasVisibleResurrectButton = true,
+            bool isTownOrHideout = false)
+        {
+            if (isTownOrHideout)
+                return false;
+
+            string id = areaId ?? string.Empty;
+            string name = areaName ?? string.Empty;
+
+            bool isQuestEnigmaOrHub =
+                id.EndsWith("_Quest", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Enigma Chamber", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Withered Willow", StringComparison.OrdinalIgnoreCase);
+
+            bool isPinnacleArea = !isQuestEnigmaOrHub && (
+                id.StartsWith("MapUberBoss", StringComparison.OrdinalIgnoreCase) ||
+                id.Contains("Pinnacle", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Pinnacle", StringComparison.OrdinalIgnoreCase) ||
+                id.Contains("Arbiter", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Arbiter", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Head of the Snake", StringComparison.OrdinalIgnoreCase) ||
+                hasPinnacleModOrOption);
+
+            int initialAttempts = mapPinnaclesHave1Portal
+                ? 1
+                : Math.Max(0, 6 + mapContainsPosPortals);
+            int remainingAttempts = initialAttempts - Math.Max(0, deathsInCurrentMap);
+
+            // PoE2 1.0.0: Confirmed Pinnacle Boss encounters (Doryani's Head of the Snake / MapUberBoss* / Pinnacle / Arbiter,
+            // excluding _Quest Enigma Chambers and The Withered Willow) never allow player revives during the encounter,
+            // regardless of mapPinnaclesHave1Portal or ResurrectPanel.IsOpened on Death #1.
+            if (isPinnacleArea)
+                return true;
+
+            if (mapPinnaclesHave1Portal && remainingAttempts <= 0)
+                return true;
+
+            return false;
         }
 
         public static MapPortalSafetyResult EvaluateSafety(

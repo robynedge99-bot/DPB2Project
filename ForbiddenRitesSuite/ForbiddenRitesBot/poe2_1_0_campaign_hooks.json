@@ -1,0 +1,17 @@
+{
+  "SchemaVersion": "1.0.0",
+  "VerifiedOnDec11": false,
+  "Notes": "Template config-driven hooks for Path of Exile 2 1.0.0 Acts 5-6 (replacing removed Interludes P1/P2/P3). Keep Acts5And6Nodes, Acts5And6TownAreaIds, Acts5And6QuestOverrides, and Acts5And6VendorNames empty until verified live via DPBMcpEval / GuiQuestStateUi on Dec 11. Zero fabricated AreaIds or zone hashes.",
+  "Acts5And6Nodes": [],
+  "Acts5And6TownAreaIds": [],
+  "Acts5And6QuestOverrides": {},
+  "Acts5And6VendorNames": [],
+  "TransitionKeywordsAfterG4": [
+    "Act 5",
+    "Act 6",
+    "Set Sail",
+    "Talk to",
+    "Speak to",
+    "Return to"
+  ]
+}

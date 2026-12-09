@@ -31,16 +31,20 @@
     </Reference>
   </ItemGroup>
 
-  <Target Name="DeployToDpb2Live" AfterTargets="Build">
+  <Target Name="DeployToDpb2Live" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
     <ItemGroup>
       <ExtensionFiles Include="$(MSBuildProjectDirectory)\*.cs" />
       <ExtensionFiles Include="$(MSBuildProjectDirectory)\*.json" />
+      <BuildProfileFiles Include="$(MSBuildThisFileDirectory)..\BuildProfiles\*.json" Condition="'$(MSBuildProjectName)' == 'ForbiddenRitesBot'" />
     </ItemGroup>
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(MSBuildThisFileDirectory)..\DPB2_Live\Plugins\$(MSBuildProjectName)\" SkipUnchangedFiles="false" />
     <Copy SourceFiles="@(ExtensionFiles)" DestinationFolder="$(MSBuildThisFileDirectory)..\DPB2_Live\Plugins\$(MSBuildProjectName)\" SkipUnchangedFiles="false" />
+    <Copy SourceFiles="@(BuildProfileFiles)" DestinationFolder="$(MSBuildThisFileDirectory)..\DPB2_Live\Plugins\ForbiddenRitesBot\BuildProfiles\" SkipUnchangedFiles="false" Condition="'$(MSBuildProjectName)' == 'ForbiddenRitesBot' and '@(BuildProfileFiles)' != ''" />
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.106\Plugins\$(MSBuildProjectName)\" SkipUnchangedFiles="false" Condition="Exists('$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.106\DreamPoeBot.dll')" />
     <Copy SourceFiles="@(ExtensionFiles)" DestinationFolder="$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.106\Plugins\$(MSBuildProjectName)\" SkipUnchangedFiles="false" Condition="Exists('$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.106\DreamPoeBot.dll')" />
+    <Copy SourceFiles="@(BuildProfileFiles)" DestinationFolder="$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.106\Plugins\ForbiddenRitesBot\BuildProfiles\" SkipUnchangedFiles="false" Condition="'$(MSBuildProjectName)' == 'ForbiddenRitesBot' and '@(BuildProfileFiles)' != '' and Exists('$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.106\DreamPoeBot.dll')" />
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.104\Plugins\$(MSBuildProjectName)\" SkipUnchangedFiles="false" Condition="Exists('$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.104\DreamPoeBot.dll')" />
     <Copy SourceFiles="@(ExtensionFiles)" DestinationFolder="$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.104\Plugins\$(MSBuildProjectName)\" SkipUnchangedFiles="false" Condition="Exists('$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.104\DreamPoeBot.dll')" />
+    <Copy SourceFiles="@(BuildProfileFiles)" DestinationFolder="$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.104\Plugins\ForbiddenRitesBot\BuildProfiles\" SkipUnchangedFiles="false" Condition="'$(MSBuildProjectName)' == 'ForbiddenRitesBot' and '@(BuildProfileFiles)' != '' and Exists('$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.104\DreamPoeBot.dll')" />
   </Target>
 </Project>

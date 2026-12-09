@@ -2,7 +2,9 @@
 
 > **Primary Index**: [`https://www.pathofexile.com/forum`](https://www.pathofexile.com/forum)  
 > **Primary PoE2 Update Feed**: [`https://www.pathofexile.com/forum/view-forum/2211`](https://www.pathofexile.com/forum/view-forum/2211) (*Early Access Announcements*)  
-> **Last Verified**: `2026-12-03`
+> **PoE2 Community Portal**: [`https://pathofexile2.com/community`](https://pathofexile2.com/community)  
+> **Community Wiki & Subreddits**: [`PoE2 Wiki`](https://www.poe2wiki.net/wiki/Path_of_Exile_2_Wiki) · [`r/PathOfExile2`](https://www.reddit.com/r/PathOfExile2/) · [`r/pathofexile2builds`](https://www.reddit.com/r/pathofexile2builds/)  
+> **Last Verified**: `2026-12-09`
 
 ---
 

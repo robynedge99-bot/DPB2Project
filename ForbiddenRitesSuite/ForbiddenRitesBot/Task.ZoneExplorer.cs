@@ -502,8 +502,18 @@ namespace ForbiddenRitesSuite.Bot
             return false;
         }
 
+        private static void SetBossBeelineActive(bool active)
+        {
+            try
+            {
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_BossBeelineActive", active);
+            }
+            catch { }
+        }
+
         public void Start()
         {
+            SetBossBeelineActive(false);
             _activeInstance = this;
             _waypoints.Clear();
             _visitedPositions.Clear();
@@ -541,9 +551,15 @@ namespace ForbiddenRitesSuite.Bot
         public void Tick()
         {
             if (!LokiPoe.IsInGame || LokiPoe.Me == null)
+            {
+                SetBossBeelineActive(false);
                 return;
+            }
             if (LokiPoe.CurrentWorldArea == null || LokiPoe.CurrentWorldArea.IsTown || LokiPoe.CurrentWorldArea.IsHideoutArea)
+            {
+                SetBossBeelineActive(false);
                 return;
+            }
 
             if (LokiPoe.Me.IsDead)
             {
@@ -578,6 +594,7 @@ namespace ForbiddenRitesSuite.Bot
 
         public void Stop()
         {
+            SetBossBeelineActive(false);
             SaveBreadcrumbsToDisk(force: true);
         }
         public MessageResult Message(Message message) => MessageResult.Unprocessed;
@@ -1400,7 +1417,11 @@ namespace ForbiddenRitesSuite.Bot
         public async Task<bool> Run()
         {
             if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+            {
+                if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead)
+                    SetBossBeelineActive(false);
                 return false;
+            }
 
             try
             {
@@ -1417,7 +1438,11 @@ namespace ForbiddenRitesSuite.Bot
         private async Task<bool> RunInternalAsync()
         {
             if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+            {
+                if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead)
+                    SetBossBeelineActive(false);
                 return false;
+            }
 
             // Yield to NpcDialogTask if RewardUi is open, or if NpcDialogUi is open on a non-vendor quest dialog
             if (LokiPoe.InGameState.RewardUi.IsOpened)
@@ -1434,6 +1459,7 @@ namespace ForbiddenRitesSuite.Bot
 
             if (LokiPoe.CurrentWorldArea == null || LokiPoe.CurrentWorldArea.IsTown || LokiPoe.CurrentWorldArea.IsHideoutArea)
             {
+                SetBossBeelineActive(false);
                 if (_explorerAreaHash != 0)
                 {
                     if (_visitedPositions.Count > 3)
@@ -1795,12 +1821,18 @@ namespace ForbiddenRitesSuite.Bot
             {
                 if (activeBoss != null && activeBoss.Distance > 40f && PlayerMoverManager.Current != null)
                 {
+                    SetBossBeelineActive(true);
                     Vector2i bossWalkPos = ExilePather.FastWalkablePositionFor(activeBoss.Position, 15, true);
                     if (bossWalkPos == Vector2i.Zero) bossWalkPos = ExilePather.FastWalkablePositionFor(activeBoss.Position, 45, true);
                     if (bossWalkPos == Vector2i.Zero) bossWalkPos = activeBoss.Position;
                     PlayerMoverManager.Current.MoveTowards(bossWalkPos);
                     await Coroutine.Sleep(40);
                     return true;
+                }
+                if (activeBoss != null && activeBoss.Distance <= 40f &&
+                    !(inEndgameMapZone && (AtlasProgressionService.IsActiveNodeTravelBossRush || AtlasProgressionService.IsTimedDeliriumMirrorSprintActive())))
+                {
+                    SetBossBeelineActive(false);
                 }
                 if ((activeRuneshapeEncounter || activeEssenceEncounter || activeStrongboxEncounter || activeBreachAnchor != Vector2i.Zero || activeAbyssAnchor != Vector2i.Zero || activeRitualHold) && !hasNearbyHostiles)
                 {
@@ -2062,6 +2094,7 @@ namespace ForbiddenRitesSuite.Bot
 
             if (currentHash != _explorerAreaHash)
             {
+                SetBossBeelineActive(false);
                 if (_explorerAreaHash != 0 && _visitedPositions.Count > 3)
                 {
                     if (_zoneMemoryCache.Count >= 4)
@@ -3474,6 +3507,7 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     if (PlayerMoverManager.Current.MoveTowards(bossWalk))
                     {
+                        SetBossBeelineActive(true);
                         if (!_bossHuntLogSw.IsRunning || _bossHuntLogSw.ElapsedMilliseconds >= 5000)
                         {
                             _bossHuntLogSw.Restart();
@@ -3541,6 +3575,13 @@ namespace ForbiddenRitesSuite.Bot
                         {
                             if (PlayerMoverManager.Current.MoveTowards(walkPos))
                             {
+                                string roomIconName = activeRoomIcon.MinimapIcon.Name ?? string.Empty;
+                                if (roomIconName.Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
+                                    roomIconName.Contains("Atziri", StringComparison.OrdinalIgnoreCase) ||
+                                    roomIconName.Contains("Architect", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    SetBossBeelineActive(true);
+                                }
                                 if (!_bossHuntLogSw.IsRunning || _bossHuntLogSw.ElapsedMilliseconds >= 5000)
                                 {
                                     _bossHuntLogSw.Restart();
@@ -3557,7 +3598,11 @@ namespace ForbiddenRitesSuite.Bot
                 catch { }
             }
 
+            bool isAtlasOrDeliriumBossRush = inEndgameMapZone &&
+                (AtlasProgressionService.IsActiveNodeTravelBossRush || AtlasProgressionService.IsTimedDeliriumMirrorSprintActive());
             bool deliriumBossRush = inEndgameMapZone && AtlasProgressionService.IsBossRushSprintActive();
+            if (isAtlasOrDeliriumBossRush)
+                SetBossBeelineActive(true);
             if (deliriumBossRush && _deliriumBossRushRebuiltHash != currentHash)
             {
                 _deliriumBossRushRebuiltHash = currentHash;
@@ -3786,6 +3831,8 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         if (PlayerMoverManager.Current.MoveTowards(rareWalk))
                         {
+                            if (!isAtlasOrDeliriumBossRush)
+                                SetBossBeelineActive(false);
                             if (!_bossHuntLogSw.IsRunning || _bossHuntLogSw.ElapsedMilliseconds >= 5000)
                             {
                                 _bossHuntLogSw.Restart();
@@ -3908,6 +3955,11 @@ namespace ForbiddenRitesSuite.Bot
 
                             if (PlayerMoverManager.Current.MoveTowards(poiWalk))
                             {
+                                bool isBossMinimapPoi = IsValidLiveBossMinimapIcon(minimapPoi.MinimapIcon.Name, minimapPoi.NetworkObject);
+                                if (isBossMinimapPoi)
+                                    SetBossBeelineActive(true);
+                                else if (!isAtlasOrDeliriumBossRush)
+                                    SetBossBeelineActive(false);
                                 if (!_bossHuntLogSw.IsRunning || _bossHuntLogSw.ElapsedMilliseconds >= 5000)
                                 {
                                     _bossHuntLogSw.Restart();
@@ -3927,6 +3979,8 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // 2. Prune any remaining waypoints that have already been visited (including waypoints passed during combat/looting)
+            if (!isAtlasOrDeliriumBossRush)
+                SetBossBeelineActive(false);
             if (_backtrackTarget != Vector2i.Zero && myPos.Distance(_backtrackTarget) <= 36)
                 _backtrackTarget = Vector2i.Zero;
 

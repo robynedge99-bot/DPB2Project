@@ -24,6 +24,21 @@ namespace ForbiddenRitesSuite.Bot
     /// </summary>
     public static class SekhemasRoomScorer
     {
+        // PoE2 1.0.0 Rule: Damage dealt to Ward causes Honour loss; never treat Ward as Honour-safe mitigation.
+        public const bool WardDamageCausesHonourLoss = true;
+        public static bool IsWardHonourSafe => false;
+
+        public static bool IsWardMitigationRiskyForHonour(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            // Ignore false substring matches like "Reward", "Forward", "Toward", "Upward", "Downward", "Inward", "Outward", "Afterward"
+            bool mentionsWardWord = System.Text.RegularExpressions.Regex.IsMatch(
+                text, @"\bWard\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            return mentionsWardWord;
+        }
+
         public static double ScoreRoom(TrialOfSeckhemasRoom room, ForbiddenRitesSettings s, bool lowHonour)
         {
             if (room == null)
@@ -116,6 +131,14 @@ namespace ForbiddenRitesSuite.Bot
                 score -= 220.0;
             }
 
+            // PoE2 1.0.0: Damage dealt to Ward causes Honour loss. Never treat Ward boons/mods as Honour mitigation;
+            // penalize rooms/afflictions that trade Honour/defenses for Ward or amplify Ward damage exposure.
+            if (IsWardMitigationRiskyForHonour(combined) &&
+                !combined.Contains("Restore", StringComparison.OrdinalIgnoreCase))
+            {
+                score -= 90.0;
+            }
+
             if (!room.HasDetails)
                 score -= 10.0;
 
@@ -140,8 +163,59 @@ namespace ForbiddenRitesSuite.Bot
         private static uint _lastBalbalaAreaHash;
         private static bool _balbalaVisitedThisFloor;
         private static uint _lastAltarAreaHash;
+        private static uint _lastWardNoticeAreaHash;
         private static bool _relicsLoadedThisRun;
         private static DateTime _travelCooldownUntilUtc = DateTime.MinValue;
+
+        // PoE2 1.0.0 Rule: Damage dealt to Ward now causes Honour loss; never rely on Ward to absorb Honour hits.
+        public const bool WardDamageCausesHonourLoss = true;
+        public static bool IsWardHonourSafe => false;
+
+        public static bool ShouldEvadeTrapOrHazard(bool hasWardProtection, bool hasActiveHazardWithinRange)
+        {
+            // Even when Ward is active, damage dealt to Ward drains Honour in PoE2 1.0.0 — always evade hazards.
+            return hasActiveHazardWithinRange;
+        }
+
+        public static bool IsWardRelicName(string name, string metadata = null)
+        {
+            return SekhemasRoomScorer.IsWardMitigationRiskyForHonour(name) ||
+                   SekhemasRoomScorer.IsWardMitigationRiskyForHonour(metadata);
+        }
+
+        private static bool HasActivePlayerWard()
+        {
+            try
+            {
+                if (!LokiPoe.IsInGame || LokiPoe.Me == null)
+                    return false;
+
+                var stats = LokiPoe.Me.Stats;
+                if (stats != null)
+                {
+                    foreach (var kvp in stats)
+                    {
+                        if (kvp.Value > 0 && kvp.Key.ToString().Contains("Ward", StringComparison.OrdinalIgnoreCase))
+                            return true;
+                    }
+                }
+
+                var auras = LokiPoe.Me.Auras;
+                if (auras != null)
+                {
+                    foreach (var aura in auras)
+                    {
+                        if (aura == null) continue;
+                        if (SekhemasRoomScorer.IsWardMitigationRiskyForHonour(aura.InternalName) ||
+                            SekhemasRoomScorer.IsWardMitigationRiskyForHonour(aura.Name))
+                            return true;
+                    }
+                }
+            }
+            catch { }
+
+            return false;
+        }
 
         public string Name => "SekhemasTrialTask";
         public string Description => "Automates Trial of the Sekhemas (Relic Altar, room selection, traps, Balbala, Zarokh, caches).";
@@ -484,6 +558,7 @@ namespace ForbiddenRitesSuite.Bot
                 .OrderByDescending(i => settings.SekhemasUseVaseRelic && i.Rarity == Rarity.Unique &&
                                         ((i.Name ?? string.Empty).Contains("Desperate Alliance", StringComparison.OrdinalIgnoreCase) ||
                                          (i.Name ?? string.Empty).Contains("Vase", StringComparison.OrdinalIgnoreCase)))
+                .ThenBy(i => IsWardRelicName(i.Name, i.Metadata) ? 1 : 0)
                 .ThenByDescending(i => (i.Name ?? string.Empty).Contains("Honour", StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
@@ -524,7 +599,8 @@ namespace ForbiddenRitesSuite.Bot
             if (selectable == null || selectable.Count == 0)
                 return false;
 
-            bool lowHonour = false; // Conservative default unless Honour % API is exposed
+            bool hasWard = HasActivePlayerWard();
+            bool lowHonour = hasWard; // Ward damage causes Honour loss in 1.0.0; prioritize Honour restore conservatively when Ward is active.
             var best = selectable
                 .OrderByDescending(r => SekhemasRoomScorer.ScoreRoom(r, settings, lowHonour))
                 .First();
@@ -565,6 +641,14 @@ namespace ForbiddenRitesSuite.Bot
         private static async Task<bool> HandleHazardsAndZarokhAsync()
         {
             var myPos = LokiPoe.Me.Position;
+            bool hasWard = HasActivePlayerWard();
+            uint curHash = 0;
+            try { curHash = LokiPoe.LocalData.AreaHash; } catch { }
+            if (hasWard && curHash != 0 && _lastWardNoticeAreaHash != curHash)
+            {
+                _lastWardNoticeAreaHash = curHash;
+                Log.Info("[SekhemasTrialTask] Active Ward detected — PoE2 1.0.0 Ward damage causes Honour loss; enforcing full hazard evasion.");
+            }
 
             // 1. Zarokh "Collect the Sands of Time" hourglasses
             var hourglass = LokiPoe.ObjectManager.Objects
@@ -591,7 +675,7 @@ namespace ForbiddenRitesSuite.Bot
                                             (o.Metadata ?? string.Empty).Contains("Spike", StringComparison.OrdinalIgnoreCase) ||
                                             (o.Metadata ?? string.Empty).Contains("Fire", StringComparison.OrdinalIgnoreCase))) ||
                                           (o.Metadata ?? string.Empty).Contains("Volatile", StringComparison.OrdinalIgnoreCase)));
-                if (hazard != null)
+                if (ShouldEvadeTrapOrHazard(hasWard, hazard != null))
                 {
                     _dodgeSw.Restart();
                     Log.InfoFormat("[SekhemasTrialTask] Dodging hazard '{0}' at dist {1:F1}.", hazard.Name ?? hazard.Metadata, hazard.Distance);

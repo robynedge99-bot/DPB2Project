@@ -39,16 +39,18 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
         private int _vendorDialogOpenAttempts;
         private static readonly Regex TownVendorExclusionRegex = new Regex(
-            @"\b(Bench|Salvage|Salvaging|Stash|Waypoint|Reforging|Disenchant|Disenchanting|Well|Altar|Portal|Journal|Map|Makoru|Kanu|Hooded)\b",
+            @"\b(Bench|Salvage|Salvaging|Stash|Waypoint|Reforging|Forgemaster|Disenchant|Disenchanting|Well|Altar|Portal|Journal|Map|Makoru|Kanu|Hooded)\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
         private static readonly Regex TownVendorNameRegex = new Regex(
             @"\b(Renly|Una|Finn|Shambrin|Zarka|Risu|Oswald|Servi|Alva|Rog|Tujen|Dannig|Ange|Hilda|Delwyn|Doryani|Trader|Faustus|Vendor|Blacksmith|Jeweller|Armourer|Weaponsmith|Shop)\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-        internal static bool IsTownVendorNpcName(string name)
+        public static bool IsTownVendorNpcName(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return false;
+            if (Poe2CraftingAndTownLogistics.IsForgemasterOrReforgingBench(name))
+                return false;
             if (TownVendorExclusionRegex.IsMatch(name))
                 return false;
             return TownVendorNameRegex.IsMatch(name);
@@ -2048,10 +2050,10 @@ namespace ForbiddenRitesSuite.Bot
 
                     if (!shouldReforgeNow)
                     {
-                        if (LokiPoe.InGameState.ReforgingBenchUi.IsOpened)
+                        if (Poe2CraftingAndTownLogistics.IsForgemasterOrReforgingBenchUiOpened())
                         {
                             await UiEscapeGuard.SafeCloseUiAsync(
-                                () => LokiPoe.InGameState.ReforgingBenchUi.IsOpened || LokiPoe.InGameState.InventoryUi.IsOpened,
+                                () => Poe2CraftingAndTownLogistics.IsForgemasterOrReforgingBenchUiOpened() || LokiPoe.InGameState.InventoryUi.IsOpened,
                                 250, 2, "TownVendorAndStashTask.ReforgeDoneClose");
                         }
                         _reforgedEndgameThisVisit = true;
@@ -2074,7 +2076,7 @@ namespace ForbiddenRitesSuite.Bot
                             }
                         }
                     }
-                    else if (LokiPoe.InGameState.ReforgingBenchUi.IsOpened)
+                    else if (Poe2CraftingAndTownLogistics.IsForgemasterOrReforgingBenchUiOpened())
                     {
                         if (!LokiPoe.InGameState.InventoryUi.IsOpened)
                         {
@@ -2082,7 +2084,7 @@ namespace ForbiddenRitesSuite.Bot
                             await Coroutine.Sleep(220);
                         }
 
-                        Log.InfoFormat("[TownVendorAndStashTask] Running 3-to-1 Reforging Bench pass ({0})...", reforgeReason);
+                        Log.InfoFormat("[TownVendorAndStashTask] Running 3-to-1 Forgemaster/Reforging Bench pass ({0})...", reforgeReason);
                         bool didReforge = await Poe2CraftingAndTownLogistics.ExecuteReforgingBenchPipelineAsync();
                         if (didReforge)
                         {
@@ -2091,7 +2093,7 @@ namespace ForbiddenRitesSuite.Bot
                         else
                         {
                             await UiEscapeGuard.SafeCloseUiAsync(
-                                () => LokiPoe.InGameState.ReforgingBenchUi.IsOpened || LokiPoe.InGameState.InventoryUi.IsOpened,
+                                () => Poe2CraftingAndTownLogistics.IsForgemasterOrReforgingBenchUiOpened() || LokiPoe.InGameState.InventoryUi.IsOpened,
                                 250, 2, "TownVendorAndStashTask.ReforgeFinished");
                             _reforgedEndgameThisVisit = true;
                             _protectReforgeIngredientsInStash = false;
@@ -2118,8 +2120,7 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         var benchObj = LokiPoe.ObjectManager.Objects
                             .Where(o => o != null && o.IsValid && o.IsTargetable && o.Distance <= 280f &&
-                                        ((o.Name ?? string.Empty).Contains("Reforging", StringComparison.OrdinalIgnoreCase) ||
-                                         (o.Metadata ?? string.Empty).Contains("Reforging", StringComparison.OrdinalIgnoreCase)))
+                                        Poe2CraftingAndTownLogistics.IsForgemasterOrReforgingBench(o.Name, o.Metadata))
                             .OrderBy(o => o.Distance)
                             .FirstOrDefault();
 
@@ -2153,7 +2154,7 @@ namespace ForbiddenRitesSuite.Bot
                                 benchObj.Name, reforgeReason, _reforgeBenchOpenAttempts);
                             await Coroutines.InteractWith(benchObj, false);
                             await Coroutine.Sleep(550);
-                            if (!LokiPoe.InGameState.ReforgingBenchUi.IsOpened)
+                            if (!Poe2CraftingAndTownLogistics.IsForgemasterOrReforgingBenchUiOpened())
                             {
                                 await CloseBlockingTownUisAsync(TownInteractionContext.ReforgingBench, "TownVendorAndStashTask.ReforgePostInteractFail");
                             }
@@ -4661,7 +4662,7 @@ namespace ForbiddenRitesSuite.Bot
         /// </summary>
         public static async Task<bool> TryProcessReforgingBenchThreeToOneAsync()
         {
-            if (!LokiPoe.InGameState.ReforgingBenchUi.IsOpened)
+            if (!Poe2CraftingAndTownLogistics.IsForgemasterOrReforgingBenchUiOpened())
                 return false;
 
             var inv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main);
@@ -4686,37 +4687,44 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
 
             var trio = tabletGroup.Take(3).ToList();
-            Log.InfoFormat("[TownVendorAndStashTask] Reforging 3x low-score '{0}' tablets in ReforgingBenchUi...", tabletGroup.Key);
+            Log.InfoFormat("[TownVendorAndStashTask] Reforging 3x low-score '{0}' tablets in Forgemaster/ReforgingBenchUi...", tabletGroup.Key);
 
-            for (int slotIdx = 0; slotIdx < 3; slotIdx++)
+            try
             {
-                var slotEnum = (LokiPoe.InGameState.ReforgingBenchUi.ReforgeSlotType)slotIdx;
-                if (LokiPoe.InGameState.ReforgingBenchUi.GetItemInSlot(slotEnum) == null)
-                {
-                    mainCtrl.Pickup(trio[slotIdx].LocalId, true);
-                    await Coroutine.Sleep(200);
-                    LokiPoe.InGameState.ReforgingBenchUi.PlaceCursorInSlot(slotEnum);
-                    await Coroutine.Sleep(220);
-                }
-            }
-
-            if (LokiPoe.InGameState.ReforgingBenchUi.CanReforge())
-            {
-                var res = LokiPoe.InGameState.ReforgingBenchUi.Reforge();
-                Log.InfoFormat("[TownVendorAndStashTask] ReforgingBenchUi.Reforge() -> {0}.", res);
-                await Coroutine.Sleep(450);
-
-                // Retrieve reforged result item from output/slots
-                for (int slotIdx = 0; slotIdx < 5; slotIdx++)
+                for (int slotIdx = 0; slotIdx < 3; slotIdx++)
                 {
                     var slotEnum = (LokiPoe.InGameState.ReforgingBenchUi.ReforgeSlotType)slotIdx;
-                    if (LokiPoe.InGameState.ReforgingBenchUi.GetItemInSlot(slotEnum) != null)
+                    if (LokiPoe.InGameState.ReforgingBenchUi.GetItemInSlot(slotEnum) == null)
                     {
-                        LokiPoe.InGameState.ReforgingBenchUi.FastMoveFromSlot(slotEnum);
+                        mainCtrl.Pickup(trio[slotIdx].LocalId, true);
                         await Coroutine.Sleep(200);
+                        LokiPoe.InGameState.ReforgingBenchUi.PlaceCursorInSlot(slotEnum);
+                        await Coroutine.Sleep(220);
                     }
                 }
-                return true;
+
+                if (LokiPoe.InGameState.ReforgingBenchUi.CanReforge())
+                {
+                    var res = LokiPoe.InGameState.ReforgingBenchUi.Reforge();
+                    Log.InfoFormat("[TownVendorAndStashTask] ReforgingBenchUi.Reforge() -> {0}.", res);
+                    await Coroutine.Sleep(450);
+
+                    // Retrieve reforged result item from output/slots
+                    for (int slotIdx = 0; slotIdx < 5; slotIdx++)
+                    {
+                        var slotEnum = (LokiPoe.InGameState.ReforgingBenchUi.ReforgeSlotType)slotIdx;
+                        if (LokiPoe.InGameState.ReforgingBenchUi.GetItemInSlot(slotEnum) != null)
+                        {
+                            LokiPoe.InGameState.ReforgingBenchUi.FastMoveFromSlot(slotEnum);
+                            await Coroutine.Sleep(200);
+                        }
+                    }
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.WarnFormat("[TownVendorAndStashTask] Forgemaster/ReforgingBenchUi exception: {0}", ex.Message);
             }
 
             return false;

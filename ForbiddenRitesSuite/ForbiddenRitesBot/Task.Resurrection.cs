@@ -79,6 +79,7 @@ namespace ForbiddenRitesSuite.Bot
         private static bool _recordedCurrentDeath;
         private static Vector2i _lastDeathPos;
         private static uint _trackedMapInstanceHash;
+        private static uint _pinnacleNoReviveHandledHash;
         private static int _deathsInCurrentMap;
         private static Dictionary<StatTypeGGG, int> _pendingDeathMapMods;
 
@@ -87,8 +88,53 @@ namespace ForbiddenRitesSuite.Bot
         public static void NotifyNewMapOpened()
         {
             _trackedMapInstanceHash = 0;
+            _pinnacleNoReviveHandledHash = 0;
             _deathsInCurrentMap = 0;
             _pendingDeathMapMods = null;
+        }
+
+        public static bool ShouldAbortResurrectionForPinnacle(bool isPinnacleNoRevive, out string reason)
+        {
+            if (isPinnacleNoRevive)
+            {
+                reason = "Doryani's Head of the Snake / Pinnacle no-revive encounter: checkpoint resurrection halted.";
+                return true;
+            }
+
+            reason = string.Empty;
+            return false;
+        }
+
+        private static void HandlePinnacleNoReviveFailure()
+        {
+            uint areaHash = 0;
+            string areaName = "Unknown";
+            string areaId = "Unknown";
+            try
+            {
+                areaHash = LokiPoe.LocalData.AreaHash;
+                areaName = LokiPoe.CurrentWorldArea?.Name ?? "Unknown";
+                areaId = LokiPoe.CurrentWorldArea?.Id ?? "Unknown";
+            }
+            catch { }
+
+            if (_pinnacleNoReviveHandledHash == areaHash && areaHash != 0)
+                return;
+
+            _pinnacleNoReviveHandledHash = areaHash;
+            Log.WarnFormat(
+                "[ResurrectionTask] Pinnacle no-revive encounter detected in '{0}' (Id={1}, Hash=0x{2:X}, Deaths={3}). Halting checkpoint resurrection loop cleanly (no resurrect click spam).",
+                areaName, areaId, areaHash, _deathsInCurrentMap);
+
+            try
+            {
+                AtlasProgressionService.ApplyDeathTierStepDown("PinnacleNoRevive");
+                MapDeviceTask.NotifyActiveMapTerminated("PinnacleNoRevive");
+            }
+            catch (Exception ex)
+            {
+                Log.DebugFormat("[ResurrectionTask] Pinnacle no-revive cleanup note: {0}", ex.Message);
+            }
         }
 
         public static Dictionary<StatTypeGGG, int> ConsumePendingDeathMapMods()
@@ -247,6 +293,7 @@ namespace ForbiddenRitesSuite.Bot
                 if (_recordedCurrentDeath)
                 {
                     _recordedCurrentDeath = false;
+                    _pinnacleNoReviveHandledHash = 0;
                     ZoneExplorerTask.OnPlayerRespawnedAtCheckpoint(_lastDeathPos);
                 }
                 return false;
@@ -256,7 +303,7 @@ namespace ForbiddenRitesSuite.Bot
             {
                 _recordedCurrentDeath = true;
                 _lastDeathPos = LokiPoe.MyPosition;
-                if (LokiPoe.CurrentWorldArea?.IsMap == true)
+                if (LokiPoe.CurrentWorldArea?.IsMap == true || MapPortalSafetyGuard.IsPinnacleNoReviveEncounter())
                 {
                     LogAndRecordMapDeathDiagnostics();
                 }
@@ -264,6 +311,14 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     FarmFallbackCoordinator.RecordPlayerDeath(LokiPoe.CurrentWorldArea?.Id, LokiPoe.Me.Level);
                 }
+            }
+
+            if (ShouldAbortResurrectionForPinnacle(MapPortalSafetyGuard.IsPinnacleNoReviveEncounter(), out _))
+            {
+                LokiPoe.ProcessHookManager.ClearAllKeyStates();
+                HandlePinnacleNoReviveFailure();
+                await Coroutine.Sleep(250);
+                return false;
             }
 
             if (!ForbiddenRitesSettings.Instance.AutoResurrectAtCheckpoint)

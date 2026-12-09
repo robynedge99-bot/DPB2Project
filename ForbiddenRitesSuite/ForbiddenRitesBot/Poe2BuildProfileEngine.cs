@@ -32,6 +32,8 @@ namespace ForbiddenRitesSuite.Bot
         public string Ascendancy { get; set; } = string.Empty;
         public string Description { get; set; } = string.Empty;
         public List<string> PassiveTargetNotables { get; set; } = new List<string>();
+        public List<string> ExcludedPassives { get; set; } = new List<string>();
+        public List<ushort> ExcludedPassiveGraphIds { get; set; } = new List<ushort>();
         public List<BuildProfileStage> Stages { get; set; } = new List<BuildProfileStage>();
     }
 
@@ -52,7 +54,7 @@ namespace ForbiddenRitesSuite.Bot
                 return null;
 
             string targetName = string.IsNullOrWhiteSpace(settings.ActiveBuildProfileName)
-                ? "Witch_ED_Contagion_Lich"
+                ? "Witch_ED_Contagion_Lich_1_0"
                 : settings.ActiveBuildProfileName.Trim();
 
             if (_loadedProfile != null && string.Equals(_loadedProfileName, targetName, StringComparison.OrdinalIgnoreCase))
@@ -127,13 +129,14 @@ namespace ForbiddenRitesSuite.Bot
             BuildProfileStage best = profile.Stages[0];
             foreach (var stage in profile.Stages)
             {
-                if (charLevel < stage.MinLevel || charLevel > stage.MaxLevel)
+                if (charLevel < stage.MinLevel)
                     continue;
 
                 if (stage.RequiresChaosInoculation && !isCI && (stage.TargetMinEnergyShieldForCI <= 0 || maxEs < stage.TargetMinEnergyShieldForCI))
                     continue;
 
-                best = stage;
+                if (charLevel <= stage.MaxLevel || !stage.RequiresChaosInoculation)
+                    best = stage;
             }
 
             return best;
@@ -218,6 +221,323 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
             catch { }
+
+            return true;
+        }
+
+        private static Dictionary<string, double> ResolveMatchingSlotMinGates(string slotName, string itemClass, BuildProfileStage stage)
+        {
+            if (stage?.SlotMinGates == null || stage.SlotMinGates.Count == 0)
+                return null;
+
+            if (!string.IsNullOrWhiteSpace(slotName) && stage.SlotMinGates.TryGetValue(slotName.Trim(), out var exactSlotGates))
+                return exactSlotGates;
+
+            string cls = itemClass?.Trim() ?? string.Empty;
+            if (!string.IsNullOrEmpty(cls))
+            {
+                if (cls.Contains("Body Armour", StringComparison.OrdinalIgnoreCase) || cls.Contains("BodyArmour", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (stage.SlotMinGates.TryGetValue("BodyArmour", out var g)) return g;
+                    if (stage.SlotMinGates.TryGetValue("Body Armour", out g)) return g;
+                    if (stage.SlotMinGates.TryGetValue("Chest", out g)) return g;
+                }
+                if (cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Boots", out var bg))
+                    return bg;
+                if (cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Gloves", out var gg))
+                    return gg;
+                if (cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (stage.SlotMinGates.TryGetValue("Helmet", out var g)) return g;
+                    if (stage.SlotMinGates.TryGetValue("Head", out g)) return g;
+                }
+                if (cls.Contains("Belt", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Belt", out var bltg))
+                    return bltg;
+                if (cls.Contains("Amulet", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (stage.SlotMinGates.TryGetValue("Amulet", out var g)) return g;
+                    if (stage.SlotMinGates.TryGetValue("Neck", out g)) return g;
+                }
+                if (cls.Contains("Ring", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Ring", out var rg))
+                    return rg;
+                if (cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Wand", out var wg))
+                    return wg;
+                if (cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Focus", out var fg))
+                    return fg;
+                if (cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Sceptre", out var sg))
+                    return sg;
+                if (cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Staff", out var stg))
+                    return stg;
+                if (cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Shield", out var shg))
+                    return shg;
+            }
+
+            string sn = slotName?.Trim() ?? string.Empty;
+            if (sn.Equals("Chest", StringComparison.OrdinalIgnoreCase) || sn.Equals("BodyArmour", StringComparison.OrdinalIgnoreCase))
+            {
+                if (stage.SlotMinGates.TryGetValue("BodyArmour", out var g)) return g;
+                if (stage.SlotMinGates.TryGetValue("Body Armour", out g)) return g;
+                if (stage.SlotMinGates.TryGetValue("Chest", out g)) return g;
+            }
+            if (sn.Equals("Head", StringComparison.OrdinalIgnoreCase) || sn.Equals("Helmet", StringComparison.OrdinalIgnoreCase))
+            {
+                if (stage.SlotMinGates.TryGetValue("Helmet", out var g)) return g;
+                if (stage.SlotMinGates.TryGetValue("Head", out g)) return g;
+            }
+            if (sn.Equals("Neck", StringComparison.OrdinalIgnoreCase) || sn.Equals("Amulet", StringComparison.OrdinalIgnoreCase))
+            {
+                if (stage.SlotMinGates.TryGetValue("Amulet", out var g)) return g;
+                if (stage.SlotMinGates.TryGetValue("Neck", out g)) return g;
+            }
+            if (sn.Equals("LeftRing", StringComparison.OrdinalIgnoreCase) || sn.Equals("RightRing", StringComparison.OrdinalIgnoreCase))
+            {
+                if (stage.SlotMinGates.TryGetValue("Ring", out var g)) return g;
+            }
+
+            return null;
+        }
+
+        private static Dictionary<string, double> ExtractSlotGateMetrics(Item item)
+        {
+            var metrics = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            if (item == null || !item.IsValid)
+                return metrics;
+
+            double baseEs = 0.0;
+            try { baseEs = Math.Max(0, item.BaseEnergyShield); } catch { }
+
+            double totalEs = baseEs;
+            double energyShieldValue = 0.0;
+            try
+            {
+                if (LokiPoe.IsInGame)
+                {
+                    energyShieldValue = Math.Max(0, item.EnergyShieldValue);
+                    if (energyShieldValue > totalEs)
+                        totalEs = energyShieldValue;
+                }
+            }
+            catch { }
+
+            double localBaseEs = 0.0;
+            double localEsPct = 0.0;
+            double flatMaxEs = 0.0;
+            double moveSpeed = 0.0;
+            double allSpell = 0.0;
+            double chaosSpell = 0.0;
+
+            try
+            {
+                var stats = item.Stats;
+                if (stats != null)
+                {
+                    foreach (var kvp in stats)
+                    {
+                        if (kvp.Value <= 0) continue;
+                        string k = kvp.Key.ToString();
+                        double val = Poe2LootTriageEngine.NormalizeStatValue(k, kvp.Value);
+
+                        if (metrics.TryGetValue(k, out double existing))
+                            metrics[k] = existing + val;
+                        else
+                            metrics[k] = val;
+
+                        if (k.Contains("MovementVelocity", StringComparison.OrdinalIgnoreCase) ||
+                            k.Contains("MovementSpeed", StringComparison.OrdinalIgnoreCase) ||
+                            k.Contains("MoveSpeed", StringComparison.OrdinalIgnoreCase))
+                        {
+                            moveSpeed += val;
+                        }
+                        else if (k.Contains("ChaosSpell", StringComparison.OrdinalIgnoreCase))
+                        {
+                            chaosSpell += val;
+                        }
+                        else if (k.Contains("AllSpell", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("SpellSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("AllSkillGemLevel", StringComparison.OrdinalIgnoreCase))
+                        {
+                            allSpell += val;
+                        }
+                        else if (k.Contains("LocalEnergyShieldPosPct", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("LocalIncreasedEnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("LocalArmourAndEnergyShieldPosPct", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("LocalEvasionAndEnergyShieldPosPct", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("LocalArmourAndEvasionAndEnergyShieldPosPct", StringComparison.OrdinalIgnoreCase))
+                        {
+                            localEsPct += val;
+                        }
+                        else if (k.Contains("LocalBaseEnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Equals("LocalEnergyShield", StringComparison.OrdinalIgnoreCase))
+                        {
+                            localBaseEs += val;
+                        }
+                        else if (k.Equals("MaximumEnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                                 (k.Contains("EnergyShield", StringComparison.OrdinalIgnoreCase) &&
+                                  !k.Contains("Pct", StringComparison.OrdinalIgnoreCase) &&
+                                  !k.Contains("Regen", StringComparison.OrdinalIgnoreCase) &&
+                                  !k.Contains("Recharge", StringComparison.OrdinalIgnoreCase) &&
+                                  !k.Contains("Delay", StringComparison.OrdinalIgnoreCase) &&
+                                  !k.Contains("Recovery", StringComparison.OrdinalIgnoreCase) &&
+                                  !k.Contains("Bypass", StringComparison.OrdinalIgnoreCase) &&
+                                  !k.Contains("Faster", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            flatMaxEs += val;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (energyShieldValue <= 0.0)
+            {
+                double scaledEs = (baseEs + localBaseEs) * (1.0 + Math.Max(0.0, localEsPct) / 100.0);
+                totalEs = Math.Max(totalEs, Math.Max(scaledEs, flatMaxEs));
+            }
+
+            metrics["EnergyShield"] = totalEs;
+            metrics["MovementSpeed"] = moveSpeed;
+            metrics["MovementVelocity"] = moveSpeed;
+            metrics["AllSpell"] = allSpell + chaosSpell;
+            metrics["ChaosSpell"] = chaosSpell;
+            return metrics;
+        }
+
+        private static double ResolveMetricValue(IReadOnlyDictionary<string, double> metrics, string gateKey)
+        {
+            if (metrics == null || string.IsNullOrWhiteSpace(gateKey))
+                return 0.0;
+
+            if (metrics.TryGetValue(gateKey, out double exact))
+                return exact;
+
+            if (gateKey.Equals("MovementSpeed", StringComparison.OrdinalIgnoreCase) ||
+                gateKey.Equals("MovementVelocity", StringComparison.OrdinalIgnoreCase))
+            {
+                double sum = 0.0;
+                foreach (var kv in metrics)
+                {
+                    if (kv.Key.Contains("MovementVelocity", StringComparison.OrdinalIgnoreCase) ||
+                        kv.Key.Contains("MovementSpeed", StringComparison.OrdinalIgnoreCase) ||
+                        kv.Key.Contains("MoveSpeed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sum += kv.Value;
+                    }
+                }
+                return sum;
+            }
+
+            if (gateKey.Equals("AllSpell", StringComparison.OrdinalIgnoreCase))
+            {
+                double sum = 0.0;
+                foreach (var kv in metrics)
+                {
+                    if (kv.Key.Contains("AllSpell", StringComparison.OrdinalIgnoreCase) ||
+                        kv.Key.Contains("ChaosSpell", StringComparison.OrdinalIgnoreCase) ||
+                        kv.Key.Contains("SpellSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
+                        kv.Key.Contains("AllSkillGemLevel", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sum += kv.Value;
+                    }
+                }
+                return sum;
+            }
+
+            double best = 0.0;
+            foreach (var kv in metrics)
+            {
+                if (kv.Key.Contains(gateKey, StringComparison.OrdinalIgnoreCase))
+                    best += kv.Value;
+            }
+            return best;
+        }
+
+        public static bool MeetsStageSlotMinGates(
+            string slotName,
+            string itemClass,
+            IReadOnlyDictionary<string, double> itemStats,
+            BuildProfileStage stage,
+            out string failReason)
+        {
+            failReason = string.Empty;
+            var slotGates = ResolveMatchingSlotMinGates(slotName, itemClass, stage);
+            if (slotGates == null || slotGates.Count == 0)
+                return true;
+
+            foreach (var gate in slotGates)
+            {
+                if (gate.Value <= 0.0)
+                    continue;
+
+                double actual = ResolveMetricValue(itemStats, gate.Key);
+                if (actual + 0.0001 < gate.Value)
+                {
+                    failReason = $"{gate.Key} {actual:F0} < {gate.Value:F0} (stage '{stage.StageName}')";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        public static bool MeetsStageSlotMinGates(Item item, string slotName, BuildProfileStage stage, out string failReason)
+        {
+            failReason = string.Empty;
+            if (stage == null || stage.SlotMinGates == null || stage.SlotMinGates.Count == 0)
+                return true;
+
+            if (item == null || !item.IsValid)
+            {
+                failReason = "Invalid item.";
+                return false;
+            }
+
+            string itemClass = string.Empty;
+            try { itemClass = item.Class ?? string.Empty; } catch { }
+
+            var metrics = ExtractSlotGateMetrics(item);
+            return MeetsStageSlotMinGates(slotName, itemClass, metrics, stage, out failReason);
+        }
+
+        public static bool IsSlotMinGateImprovementOrEqual(Item candidate, Item equipped, string slotName, BuildProfileStage stage, out bool candidatePasses, out bool equippedPasses, out string failReason)
+        {
+            failReason = string.Empty;
+            candidatePasses = MeetsStageSlotMinGates(candidate, slotName, stage, out string candFail);
+            equippedPasses = equipped == null || !equipped.IsValid || MeetsStageSlotMinGates(equipped, slotName, stage, out _);
+
+            if (equipped == null || !equipped.IsValid)
+            {
+                candidatePasses = true;
+                return true;
+            }
+
+            if (equippedPasses && !candidatePasses)
+            {
+                failReason = candFail;
+                return false;
+            }
+
+            if (!equippedPasses && !candidatePasses)
+            {
+                string candCls = string.Empty;
+                try { candCls = candidate?.Class ?? string.Empty; } catch { }
+                var slotGates = ResolveMatchingSlotMinGates(slotName, candCls, stage);
+                if (slotGates != null && slotGates.Count > 0)
+                {
+                    var candMetrics = ExtractSlotGateMetrics(candidate);
+                    var eqMetrics = ExtractSlotGateMetrics(equipped);
+                    foreach (var gate in slotGates)
+                    {
+                        if (gate.Value <= 0.0) continue;
+                        double eqVal = Math.Min(gate.Value, ResolveMetricValue(eqMetrics, gate.Key));
+                        double candVal = Math.Min(gate.Value, ResolveMetricValue(candMetrics, gate.Key));
+                        if (candVal + 0.0001 < eqVal)
+                        {
+                            failReason = $"{gate.Key} regresses ({candVal:F0} < {eqVal:F0} toward {gate.Value:F0})";
+                            return false;
+                        }
+                    }
+                }
+            }
 
             return true;
         }

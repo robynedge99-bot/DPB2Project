@@ -181,6 +181,168 @@ namespace ForbiddenRitesMarketApp.Services
             }
         }
 
+        public static bool ValidateOrderSafety(
+            MarketBuyOrder order,
+            LiveCharacterSnapshot snapshot,
+            UpgradeEvaluationOptions options,
+            out string rejectReason)
+        {
+            rejectReason = string.Empty;
+            if (order == null)
+            {
+                rejectReason = "Order is null.";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(order.HideoutToken))
+            {
+                rejectReason = "Missing hideout_token.";
+                return false;
+            }
+
+            int goldFloor = options?.GoldReserveFloorOverride ?? snapshot?.EffectiveGoldReserveFloor ?? 30000;
+            if (snapshot?.Bankroll != null && order.GoldFee > 0 && snapshot.Bankroll.Gold - order.GoldFee < goldFloor)
+            {
+                rejectReason = $"GoldFee {order.GoldFee} breaches reserve floor {goldFloor:N0} (Gold={snapshot.Bankroll.Gold:N0}).";
+                return false;
+            }
+
+            if (!order.IsFlipOrder)
+            {
+                if (snapshot != null &&
+                    !snapshot.EternalLifeAllocated &&
+                    !string.IsNullOrWhiteSpace(order.ItemName) &&
+                    (order.ItemName.Contains("Atziri's Disdain", StringComparison.OrdinalIgnoreCase) ||
+                     order.ItemName.Contains("Atziris Disdain", StringComparison.OrdinalIgnoreCase)))
+                {
+                    rejectReason = "Blocked Atziri's Disdain: Eternal Life passive is not allocated.";
+                    return false;
+                }
+
+                double? maxEx = options?.MaxExaltBudget ?? (order.MaxExaltBudget > 0 ? order.MaxExaltBudget : null);
+                double? maxDiv = options?.MaxDivineBudget ?? (order.MaxDivineBudget >= 0 ? order.MaxDivineBudget : null);
+                bool isDivine = (order.PriceCurrency ?? string.Empty).Contains("divine", StringComparison.OrdinalIgnoreCase);
+
+                if (isDivine)
+                {
+                    if (maxDiv.HasValue && order.PriceAmount > maxDiv.Value)
+                    {
+                        rejectReason = $"Price {order.PriceAmount:0.##} Div exceeds MaxDiv {maxDiv.Value:0.##}.";
+                        return false;
+                    }
+                    if (!maxDiv.HasValue && maxEx.HasValue && order.NormalizedPriceEx > maxEx.Value)
+                    {
+                        rejectReason = $"Price {order.NormalizedPriceEx:0.##} Ex exceeds MaxEx {maxEx.Value:0.##}.";
+                        return false;
+                    }
+                }
+                else if (maxDiv.HasValue && maxDiv.Value > 0 && (!maxEx.HasValue || maxEx.Value <= 0))
+                {
+                    double maxExEquiv = maxDiv.Value * 380.0;
+                    if (order.NormalizedPriceEx > maxExEquiv)
+                    {
+                        rejectReason = $"Price {order.NormalizedPriceEx:0.##} Ex exceeds MaxDivEquiv {maxExEquiv:0.##} Ex.";
+                        return false;
+                    }
+                }
+                else if (maxEx.HasValue && order.NormalizedPriceEx > maxEx.Value)
+                {
+                    rejectReason = $"Price {order.NormalizedPriceEx:0.##} Ex exceeds MaxEx {maxEx.Value:0.##}.";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        public async Task<(bool Ok, string Message)> StageUpgradeAlertsAsync(IEnumerable<StagedUpgradeAlert> alerts)
+        {
+            var list = (alerts ?? Enumerable.Empty<StagedUpgradeAlert>()).Where(a => a != null).ToList();
+            if (list.Count == 0)
+                return (true, "No new upgrades to stage.");
+
+            try
+            {
+                string payload = JsonConvert.SerializeObject(list);
+                using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+                using var resp = await _http.PostAsync($"{BaseUrl}/api/stage-upgrades", content);
+                string body = await resp.Content.ReadAsStringAsync();
+                if (resp.IsSuccessStatusCode)
+                    return (true, $"Staged {list.Count} upgrade alert(s) to bot bridge.");
+                return (false, $"Stage HTTP {(int)resp.StatusCode}: {body}");
+            }
+            catch
+            {
+                try
+                {
+                    Directory.CreateDirectory(_pluginDir);
+                    string path = Path.Combine(_pluginDir, "StagedUpgradeAlerts.json");
+                    var existing = File.Exists(path)
+                        ? JsonConvert.DeserializeObject<List<StagedUpgradeAlert>>(await File.ReadAllTextAsync(path)) ?? new()
+                        : new List<StagedUpgradeAlert>();
+                    var seenIds = new HashSet<string>(
+                        existing.Select(x => x.ItemId).Where(id => !string.IsNullOrWhiteSpace(id)),
+                        StringComparer.OrdinalIgnoreCase);
+
+                    int added = 0;
+                    foreach (var a in list)
+                    {
+                        if (!string.IsNullOrWhiteSpace(a.ItemId) && !seenIds.Add(a.ItemId))
+                            continue;
+                        existing.Insert(0, a);
+                        added++;
+                    }
+                    while (existing.Count > 100)
+                        existing.RemoveAt(existing.Count - 1);
+
+                    await File.WriteAllTextAsync(path, JsonConvert.SerializeObject(existing, Formatting.Indented));
+                    return (true, $"Staged {added} upgrade alert(s) to file fallback.");
+                }
+                catch (Exception ex)
+                {
+                    return (false, $"Stage failed: {ex.Message}");
+                }
+            }
+        }
+
+        public async Task<List<StagedUpgradeAlert>> GetStagedUpgradeAlertsAsync()
+        {
+            try
+            {
+                string json = await _http.GetStringAsync($"{BaseUrl}/api/staged-upgrades");
+                return JsonConvert.DeserializeObject<List<StagedUpgradeAlert>>(json) ?? new();
+            }
+            catch
+            {
+                string path = Path.Combine(_pluginDir, "StagedUpgradeAlerts.json");
+                if (File.Exists(path))
+                {
+                    try
+                    {
+                        return JsonConvert.DeserializeObject<List<StagedUpgradeAlert>>(await File.ReadAllTextAsync(path)) ?? new();
+                    }
+                    catch { }
+                }
+                return new();
+            }
+        }
+
+        public async Task ClearStagedUpgradeAlertsAsync()
+        {
+            try
+            {
+                using var resp = await _http.PostAsync($"{BaseUrl}/api/staged-upgrades/clear", new StringContent("{}", Encoding.UTF8, "application/json"));
+            }
+            catch
+            {
+                string path = Path.Combine(_pluginDir, "StagedUpgradeAlerts.json");
+                if (File.Exists(path))
+                {
+                    try { await File.WriteAllTextAsync(path, "[]"); } catch { }
+                }
+            }
+        }
+
         public async Task<List<ProfitLedgerEntry>> GetProfitLedgerAsync()
         {
             try

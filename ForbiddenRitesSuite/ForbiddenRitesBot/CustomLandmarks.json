@@ -229,7 +229,7 @@
     "Metadata/Terrain/Jungle/AreaTransitions/SunkenCityPresent/SunkenCityToTown_01.tdtx:1-y:1": "Ziggurat Encampment"
   },
   "G3_9": {
-    "Metadata/Terrain/Dungeon/TreasureVault/BossChannel_02.tdtx:0-y:5": "Mektul, The Forgemaster (Reforging Bench)",
+    "Metadata/Terrain/Dungeon/TreasureVault/BossChannel_02.tdtx:0-y:5": "Mektul, The Forgemaster (Forgemaster's Bench / Reforging Bench)",
     "Metadata/Terrain/Jungle/TreasureVault/BrutalistThickwall/Brutal_Entrance_01.tdtx:1-y:1": "The Drowned City"
   },
   "G3_11": {
@@ -336,86 +336,6 @@
   "G4_11_2": {
     "Metadata/Terrain/Islands/Tiles/BloodFever/Features/Whare_fill_02.tdtx:0-y:0": "Rare chests",
     "Metadata/Terrain/Islands/Tiles/BloodFever/Features/ArenaCombined/ArenaCombined_01.tdtx:9-y:8": "Boss"
-  },
-  "P1_1": {
-    "Metadata/Terrain/interlude/part1/p1_1/feature/forest_transition_01.tdtx:0-y:0": "Forest 1 of 2",
-    "Metadata/Terrain/interlude/part1/p1_1/feature/monolith_transition_01.tdtx:0-y:0": "Stones of serle"
-  },
-  "P1_2": {
-    "Metadata/Terrain/interlude/part1/p1_2/feature/farmlands_transition_01.tdtx:0-y:0": "Farmlands",
-    "Metadata/Terrain/Maps/UniqueMegalith/Tiles/RitualClearing02.tdtx:0-y:0": "Boss"
-  },
-  "P1_3": {
-    "Metadata/Terrain/interlude/part1/p1_3/holten_transition_01.tdtx:0-y:0": "Holten"
-  },
-  "P1_4": {
-    "Metadata/Terrain/interlude/part1/p1_4/blackwood_transition_01.tdtx:0-y:0": "Blackwood",
-    "Metadata/Terrain/interlude/part1/p1_4/holtondocktransition.tdtx:0-y:0": "Soul Ferryman - Sells runes",
-    "Metadata/Terrain/Interlude/Part1/P1_4/Chaple_01.tdtx:7-y:11": "Bosses",
-    "Metadata/Terrain/Interlude/Part1/P1_4/Prison_entrance.tdtx:0-y:0": "Wolvenhold",
-    "Metadata/Terrain/Interlude/Part1/P1_4/Holton_Estate_Transition_01.tdtx:10-y:1": "Holten Estate"
-  },
-  "P1_5": {
-    "Metadata/Terrain/Interlude/Part1/P1_5/Holten_Prison_Bossroom.tdtx:0-y:0": "Boss"
-  },
-  "P1_6": {
-    "Metadata/Terrain/Maps/Derelict/Tiles/StairsUp_01.tdtx:0-y:0": "Boss stairs",
-    "Metadata/Terrain/Maps/Derelict/Tiles/HoltenBossStairsDown_01.tdtx:0-y:0": "Boss stairs"
-  },
-  "P2_1": {
-    "Metadata/Terrain/Interlude/Part2/P2_1/Dregs_Transition.tdtx:0-y:0": "Pools of Khatal",
-    "Metadata/Terrain/Interlude/Part2/P2_1/Titan_Forge.tdtx:4-y:5": "Forge",
-    "Metadata/Terrain/Interlude/Part2/P2_1/Salt_Waste_Bossroom.tdtx:14-y:11": "Bosses",
-    "Metadata/Terrain/Interlude/Part2/P2_1/forge_entrance.tdtx:2-y:2": "Forge Entrance",
-    "Metadata/Terrain/Interlude/Part2/P2_1/SaltWaste_Building_Landmark_01.tdtx:2-y:4": "Seal",
-    "Metadata/Terrain/Interlude/Part2/P2_1/Gates_Exit_transition_01.tdtx:7-y:3": "The Galai Gates",
-    "Metadata/Terrain/Desert/Oasis/Ruins/ruinwall_Tri_01.tdtx:1-y:2": "Torbik"
-  },
-  "P2_2": {
-    "Metadata/Terrain/Interlude/Part2/P2_2/PenitentArchive_Exit.tdtx:0-y:0": "Exit"
-  },
-  "P2_3": {
-    "Metadata/Terrain/Interlude/Part2/P2_3/BossRoomTile.tdtx:0-y:0": "Boss",
-    "Metadata/Terrain/Gallows/Act4_Interlude/Part2/P2_3/Tiles/SealPillar_01.tdtx:0-y:0": "2 Seal locations - Loot"
-  },
-  "P2_4": {
-    "Metadata/Terrain/interlude/part2/p2_4/saitwaste_entrance_transition.tdtx:0-y:0": "Saitwaste Entrance"
-  },
-  "P2_5": {
-    "Metadata/Terrain/Interlude/Part2/Gates/AreaTransitions/GatesEnd_01.tdtx:0-y:0": "Gates end"
-  },
-  "P2_6": {
-    "Metadata/Terrain/Maps/SevenWaters/Tiles/Feature/Arena_Transition_01.tdtx:0-y:0": "Entrance",
-    "Metadata/Terrain/Maps/SevenWaters/Tiles/BuildingWall/BuildingWall_X_01.tdtx:0-y:0": "Pillars - Buff choice"
-  },
-  "P2_7": {
-    "Metadata/Terrain/Interlude/Part2/P2_7/Qimah_bossroom.tdtx:11-y:7": "Boss",
-    "Metadata/Terrain/Maps/SevenWaters/Tiles/BuildingWall/BuildingWall_X_01.tdtx:0-y:0": "Pillars - Buff choice"
-  },
-  "P3_1": {
-    "Metadata/Terrain/interlude/part3/p3_1/town_to_jungle_transition.tdtx:0-y:0": "Glade",
-    "Metadata/Terrain/Interlude/Part3/P3_1/Jungle_to_KriarVillage_Transition.tdtx:0-y:0": "Kriar Village"
-  },
-  "P3_2": {
-    "Metadata/Terrain/interlude/part3/p3_2/jungle_transition.tdtx:0-y:0": "Ashen Forest",
-    "Metadata/Terrain/Interlude/Part3/P3_2/KriarVillage_Bossroom.tdtx:0-y:0": "Boss"
-  },
-  "P3_3": {
-    "Metadata/Terrain/Interlude/Part3/P3_3/GlacialTarn_Bossroom.tdtx:0-y:0": "Boss",
-    "Metadata/Terrain/Maps/FrozenFalls/Tiles/Cove_01.tdtx:0-y:0": "Coves"
-  },
-  "P3_4": {
-    "Metadata/Terrain/Interlude/Part3/P3_4/Cave_Bossroom.tdtx:0-y:0": "Boss"
-  },
-  "P3_5": {
-    "Metadata/Terrain/Interlude/Part3/P3_5/Ravine_Exit_Transition.tdtx:0-y:0": "Ravine",
-    "Metadata/Terrain/Interlude/Part3/P3_5/Medition_Ridge.tdtx:0-y:0": "Guarenteed unique?"
-  },
-  "P3_6": {
-    "Metadata/Terrain/Interlude/Part3/P3_6/Ravine_Bossroom.tdtx:0-y:0": "Boss"
-  },
-  "P3_7": {
-    "Metadata/Terrain/Interlude/Part3/P3_7/BloodVault_Bossroom.tdtx:0-y:0": "Boss"
   },
   "MapBluff": {
     "Metadata/Terrain/Maps/Bluff/Tiles/Feature/Beacon_01.tdtx:0-y:0": "Beacon"

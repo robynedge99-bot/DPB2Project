@@ -1,0 +1,154 @@
+{
+  "ProfileName": "Witch_ED_Contagion_Lich_1_0",
+  "Class": "Witch",
+  "Ascendancy": "Lich",
+  "Description": "PoE2 1.0.0 Witch (Lich) Essence Drain + Contagion + Soul Extraction (Decay) + Dark Effigy [CI + Eternal Life + Atziri's Disdain + 10k+ ES]. SSF-viable Acts 1-6 -> Forgemaster's Bench & Trade2 endgame pivot at Lv 65-75+. WARNING: Do NOT allocate Withering Disintegration (zeroes DoT).",
+  "PassiveTargetNotables": [
+    "Soulless Form",
+    "Eternal Life",
+    "Heavy Buffer",
+    "Chaos Inoculation",
+    "Whispers of Doom",
+    "Dark Entries",
+    "Void",
+    "Melding",
+    "Patient Barrier",
+    "Dampening Shield",
+    "Enhanced Barrier",
+    "Pure Energy",
+    "Essence Infusion",
+    "Practiced Signs",
+    "Potent Incantation",
+    "Lingering Horror",
+    "Spiral into Insanity",
+    "Spiral into Mania",
+    "Wither Away",
+    "Dependable Ward"
+  ],
+  "ExcludedPassives": [
+    "Withering Disintegration"
+  ],
+  "ExcludedPassiveGraphIds": [],
+  "Stages": [
+    {
+      "StageName": "Campaign_Acts1_6_ED",
+      "MinLevel": 1,
+      "MaxLevel": 60,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Enfolding Dawn",
+        "Lifesprig",
+        "Wanderlust",
+        "Luminous Pace"
+      ],
+      "PreferredWeaponClasses": [ "Wand", "Focus", "Sceptre", "Staff" ],
+      "PreferredArmourDefense": "EnergyShield",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 15 },
+        "Wand": { "AllSpell": 1 }
+      },
+      "StatWeights": {
+        "AllSpell": 48.0,
+        "ChaosSpell": 52.0,
+        "GemLevel": 48.0,
+        "ChaosDamage": 2.6,
+        "SpellDamage": 2.2,
+        "DamageOverTime": 2.8,
+        "CastSpeed": 2.4,
+        "Spirit": 4.5,
+        "MovementVelocity": 4.2,
+        "MovementSpeed": 4.2,
+        "EnergyShield": 1.8,
+        "Life": 2.0,
+        "ManaRegeneration": 3.0,
+        "FireResist": 3.5,
+        "ColdResist": 3.5,
+        "LightningResist": 3.5,
+        "AllResist": 8.0,
+        "ChaosResist": 1.4,
+        "Intelligence": 1.0
+      }
+    },
+    {
+      "StageName": "Transition_EarlyMaps_Lich",
+      "MinLevel": 61,
+      "MaxLevel": 72,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Atziri's Disdain",
+        "Enfolding Dawn",
+        "Windscream"
+      ],
+      "PreferredWeaponClasses": [ "Wand", "Focus", "Sceptre" ],
+      "PreferredArmourDefense": "EnergyShield",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 25 },
+        "BodyArmour": { "EnergyShield": 450 }
+      },
+      "StatWeights": {
+        "AllSpell": 58.0,
+        "ChaosSpell": 62.0,
+        "GemLevel": 58.0,
+        "ChaosDamage": 2.8,
+        "SpellDamage": 2.4,
+        "DamageOverTime": 3.2,
+        "CastSpeed": 2.6,
+        "Spirit": 4.5,
+        "MovementVelocity": 4.0,
+        "MovementSpeed": 4.0,
+        "EnergyShield": 2.8,
+        "Life": 1.4,
+        "ManaRegeneration": 2.8,
+        "FireResist": 3.2,
+        "ColdResist": 3.2,
+        "LightningResist": 3.2,
+        "AllResist": 8.0,
+        "ChaosResist": 2.2,
+        "Intelligence": 1.2
+      }
+    },
+    {
+      "StageName": "Endgame_CI_Decay_Lich",
+      "MinLevel": 73,
+      "MaxLevel": 100,
+      "RequiresChaosInoculation": true,
+      "TargetMinEnergyShieldForCI": 7500,
+      "TargetUniques": [
+        "Atziri's Disdain",
+        "Windscream",
+        "Enfolding Dawn"
+      ],
+      "PreferredWeaponClasses": [ "Wand", "Focus", "Sceptre" ],
+      "PreferredArmourDefense": "EnergyShield",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 30, "EnergyShield": 180 },
+        "BodyArmour": { "EnergyShield": 800 },
+        "Gloves": { "EnergyShield": 150 },
+        "Focus": { "EnergyShield": 250 }
+      },
+      "StatWeights": {
+        "AllSpell": 65.0,
+        "ChaosSpell": 70.0,
+        "GemLevel": 65.0,
+        "ChaosDamage": 3.0,
+        "SpellDamage": 2.8,
+        "DamageOverTime": 3.8,
+        "CastSpeed": 2.8,
+        "Spirit": 5.0,
+        "MovementVelocity": 4.0,
+        "MovementSpeed": 4.0,
+        "EnergyShield": 4.2,
+        "Life": 0.0,
+        "ManaRegeneration": 2.8,
+        "FireResist": 3.2,
+        "ColdResist": 3.2,
+        "LightningResist": 3.2,
+        "AllResist": 8.5,
+        "ChaosResist": 0.0,
+        "Intelligence": 1.5
+      }
+    }
+  ]
+}

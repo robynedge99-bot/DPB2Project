@@ -12,6 +12,7 @@ using DreamPoeBot.Loki.Game;
 using DreamPoeBot.Loki.Game.Objects;
 using log4net;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace ForbiddenRitesSuite.Bot
 {
@@ -44,7 +45,7 @@ namespace ForbiddenRitesSuite.Bot
     {
         public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
         public string CharacterName { get; set; } = string.Empty;
-        public string League { get; set; } = string.Empty;
+        public string League { get; set; } = "Conquerors of Wraeclast";
         public int Level { get; set; }
         public string AreaName { get; set; } = string.Empty;
         public bool IsInGame { get; set; }
@@ -63,6 +64,9 @@ namespace ForbiddenRitesSuite.Bot
         public int EffectiveGoldReserveFloor { get; set; }
         public string ActiveBuildProfile { get; set; } = string.Empty;
         public string ActiveBuildStage { get; set; } = string.Empty;
+        public bool EternalLifeAllocated { get; set; }
+        public bool ChaosInoculationAllocated { get; set; }
+        public Dictionary<string, Dictionary<string, double>> ActiveSlotMinGates { get; set; } = new Dictionary<string, Dictionary<string, double>>(StringComparer.OrdinalIgnoreCase);
         public List<string> TargetUniques { get; set; } = new List<string>();
         public Dictionary<string, double> ActiveStatWeights { get; set; } = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         public StashBankrollSnapshot Bankroll { get; set; } = new StashBankrollSnapshot();
@@ -85,12 +89,35 @@ namespace ForbiddenRitesSuite.Bot
         public double ExpectedScore { get; set; }
         public double EquippedScore { get; set; }
         public bool IsFlipOrder { get; set; }
+        public bool IsAutoStaged { get; set; }
+        public double MaxExaltBudget { get; set; }
+        public double MaxDivineBudget { get; set; } = -1;
         public double TargetRelistPriceEx { get; set; }
         public double MinProfitEx { get; set; }
         public string Status { get; set; } = "Pending"; // Pending, Teleporting, Completed, Failed, Rejected
         public string StatusMessage { get; set; } = "Queued for next Hideout/Town window";
         public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
         public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public sealed class StagedUpgradeAlert
+    {
+        public string AlertId { get; set; } = Guid.NewGuid().ToString("N");
+        public string ItemId { get; set; } = string.Empty;
+        public string SlotName { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public string PriceDisplay { get; set; } = string.Empty;
+        public double NormalizedPriceEx { get; set; }
+        public int GoldFee { get; set; }
+        public double EquippedScore { get; set; }
+        public double CandidateScore { get; set; }
+        public double ScoreDelta { get; set; }
+        public double RoiPerExalt { get; set; }
+        public string ConstraintSummary { get; set; } = string.Empty;
+        public string SearchUrl { get; set; } = string.Empty;
+        public string Status { get; set; } = "Staged";
+        public DateTime DiscoveredUtc { get; set; } = DateTime.UtcNow;
+        public JObject Listing { get; set; }
     }
 
     public sealed class CurrencyArbitrageOrder
@@ -163,6 +190,7 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly object SyncLock = new object();
         private static readonly Stopwatch SnapshotSw = Stopwatch.StartNew();
         private static readonly List<MarketBuyOrder> Orders = new List<MarketBuyOrder>();
+        private static readonly List<StagedUpgradeAlert> StagedUpgrades = new List<StagedUpgradeAlert>();
         private static readonly List<CurrencyArbitrageOrder> ArbitrageOrders = new List<CurrencyArbitrageOrder>();
         private static readonly List<ProfitLedgerEntry> ProfitLedger = new List<ProfitLedgerEntry>();
         private static readonly List<LootDropEntry> RecentDrops = new List<LootDropEntry>();
@@ -185,6 +213,7 @@ namespace ForbiddenRitesSuite.Bot
         private static string PluginDir => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", "ForbiddenRitesBot");
         private static string SnapshotPath => Path.Combine(PluginDir, "LiveCharacterSnapshot.json");
         private static string QueuePath => Path.Combine(PluginDir, "PendingMarketBuyQueue.json");
+        private static string StagedUpgradesPath => Path.Combine(PluginDir, "StagedUpgradeAlerts.json");
         private static string ArbitrageQueuePath => Path.Combine(PluginDir, "PendingArbitrageQueue.json");
         private static string ProfitLedgerPath => Path.Combine(PluginDir, "ProfitLedger.json");
 
@@ -281,6 +310,14 @@ namespace ForbiddenRitesSuite.Bot
                         statusCode = 400;
                         responseJson = JsonConvert.SerializeObject(new { queued = false, error = "Missing hideoutToken" });
                     }
+                    else if (!order.IsFlipOrder &&
+                             _latestSnapshot.IsInGame &&
+                             !_latestSnapshot.EternalLifeAllocated &&
+                             IsAtzirisDisdainItemName(order.ItemName))
+                    {
+                        statusCode = 400;
+                        responseJson = JsonConvert.SerializeObject(new { queued = false, error = "Blocked Atziri's Disdain: Eternal Life passive is not allocated" });
+                    }
                     else
                     {
                         order.OrderId = string.IsNullOrWhiteSpace(order.OrderId) ? Guid.NewGuid().ToString("N") : order.OrderId;
@@ -313,6 +350,38 @@ namespace ForbiddenRitesSuite.Bot
                         Orders.RemoveAll(o => o.Status != "Pending" && o.Status != "Teleporting");
                         SaveOrdersLocked();
                     }
+                    responseJson = JsonConvert.SerializeObject(new { cleared = true });
+                }
+                else if (ctx.Request.HttpMethod == "GET" && path == "/api/staged-upgrades")
+                {
+                    EnsureOrdersLoaded();
+                    lock (SyncLock)
+                    {
+                        responseJson = JsonConvert.SerializeObject(StagedUpgrades.OrderByDescending(s => s.DiscoveredUtc).ToList(), Formatting.Indented);
+                    }
+                }
+                else if (ctx.Request.HttpMethod == "POST" && path == "/api/stage-upgrades")
+                {
+                    using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                    string body = reader.ReadToEnd();
+                    List<StagedUpgradeAlert> incoming = null;
+                    try { incoming = JsonConvert.DeserializeObject<List<StagedUpgradeAlert>>(body); } catch { }
+                    if (incoming == null)
+                    {
+                        try
+                        {
+                            var single = JsonConvert.DeserializeObject<StagedUpgradeAlert>(body);
+                            if (single != null)
+                                incoming = new List<StagedUpgradeAlert> { single };
+                        }
+                        catch { }
+                    }
+                    int added = StageUpgradeAlerts(incoming);
+                    responseJson = JsonConvert.SerializeObject(new { staged = added });
+                }
+                else if (ctx.Request.HttpMethod == "POST" && path == "/api/staged-upgrades/clear")
+                {
+                    ClearStagedUpgradeAlerts();
                     responseJson = JsonConvert.SerializeObject(new { cleared = true });
                 }
                 else if (ctx.Request.HttpMethod == "GET" && path == "/api/arbitrage-orders")
@@ -515,10 +584,23 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 catch { }
 
+                var activeProfile = Poe2BuildProfileEngine.GetActiveProfile(settings);
+                var activeStage = Poe2BuildProfileEngine.GetActiveStage(settings);
+                var offHandEquipped = LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryOffHand?.Inventory?.Items?.FirstOrDefault();
+                string offHandTradeCategory = (offHandEquipped != null && offHandEquipped.IsValid && offHandEquipped.Class != null &&
+                                               offHandEquipped.Class.Contains("Focus", StringComparison.OrdinalIgnoreCase))
+                    ? "armour.focus"
+                    : (offHandEquipped != null && offHandEquipped.IsValid && offHandEquipped.Class != null &&
+                       offHandEquipped.Class.Contains("Sceptre", StringComparison.OrdinalIgnoreCase))
+                        ? "weapon.sceptre"
+                        : (activeStage?.SlotMinGates != null && activeStage.SlotMinGates.ContainsKey("Focus")
+                            ? "armour.focus"
+                            : "weapon.sceptre");
+
                 var slotsToInspect = new (string SlotName, string TradeCategory, Item Equipped)[]
                 {
                     ("PrimaryMainHand", "weapon.wand", LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryMainHand?.Inventory?.Items?.FirstOrDefault()),
-                    ("PrimaryOffHand", "weapon.sceptre", LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryOffHand?.Inventory?.Items?.FirstOrDefault()),
+                    ("PrimaryOffHand", offHandTradeCategory, offHandEquipped),
                     ("Boots", "armour.boots", LokiPoe.InGameState.InventoryUi.InventoryControl_Boots?.Inventory?.Items?.FirstOrDefault()),
                     ("Chest", "armour.chest", LokiPoe.InGameState.InventoryUi.InventoryControl_Chest?.Inventory?.Items?.FirstOrDefault()),
                     ("Head", "armour.helmet", LokiPoe.InGameState.InventoryUi.InventoryControl_Head?.Inventory?.Items?.FirstOrDefault()),
@@ -576,9 +658,44 @@ namespace ForbiddenRitesSuite.Bot
 
                 var totalEleRes = Poe2LootTriageEngine.GetTotalEquippedElementalResistances();
                 int zonePenalty = Poe2LootTriageEngine.GetCombatZoneResistancePenalty(charLevel);
-                var activeProfile = Poe2BuildProfileEngine.GetActiveProfile(settings);
-                var activeStage = Poe2BuildProfileEngine.GetActiveStage(settings);
                 int effectiveGoldFloor = charLevel < 60 ? Math.Min(settings.MinGoldReserveFloor, 2000) : settings.MinGoldReserveFloor;
+
+                bool eternalLifeAllocated = false;
+                try { eternalLifeAllocated = AutoAllocatePassivesTask.IsEternalLifeAllocated(); } catch { }
+
+                bool ciAllocated = false;
+                try
+                {
+                    ciAllocated = LokiPoe.Me != null && LokiPoe.Me.MaxHealth == 1 && LokiPoe.Me.EnergyShieldMax > 100;
+                    if (!ciAllocated)
+                    {
+                        var graph = LokiPoe.InstanceInfo.PassiveSkillGraph;
+                        var allocIds = LokiPoe.InstanceInfo.PassiveSkillIds;
+                        if (graph != null && allocIds != null)
+                        {
+                            foreach (int id in allocIds)
+                            {
+                                if (graph.TryGetValue((ushort)id, out var node) && node != null &&
+                                    string.Equals(node.Name, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    ciAllocated = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                var activeSlotMinGates = new Dictionary<string, Dictionary<string, double>>(StringComparer.OrdinalIgnoreCase);
+                if (activeStage?.SlotMinGates != null)
+                {
+                    foreach (var kvp in activeStage.SlotMinGates)
+                    {
+                        if (string.IsNullOrWhiteSpace(kvp.Key) || kvp.Value == null) continue;
+                        activeSlotMinGates[kvp.Key] = new Dictionary<string, double>(kvp.Value, StringComparer.OrdinalIgnoreCase);
+                    }
+                }
 
                 var snap = new LiveCharacterSnapshot
                 {
@@ -603,6 +720,9 @@ namespace ForbiddenRitesSuite.Bot
                     EffectiveGoldReserveFloor = effectiveGoldFloor,
                     ActiveBuildProfile = activeProfile?.ProfileName ?? string.Empty,
                     ActiveBuildStage = activeStage?.StageName ?? string.Empty,
+                    EternalLifeAllocated = eternalLifeAllocated,
+                    ChaosInoculationAllocated = ciAllocated,
+                    ActiveSlotMinGates = activeSlotMinGates,
                     TargetUniques = activeStage?.TargetUniques?.ToList() ?? new List<string>(),
                     ActiveStatWeights = activeStage?.StatWeights != null
                         ? new Dictionary<string, double>(activeStage.StatWeights, StringComparer.OrdinalIgnoreCase)
@@ -635,6 +755,12 @@ namespace ForbiddenRitesSuite.Bot
 
             EnsureOrdersLoaded();
 
+            int playerGold = 0;
+            try { playerGold = (int)Math.Min((uint)int.MaxValue, LokiPoe.InstanceInfo.PlayerGolds); } catch { }
+            var bankroll = Poe2MarketAndMerchantEngine.AuditBankroll(settings);
+            bool eternalLifeAllocated = false;
+            try { eternalLifeAllocated = AutoAllocatePassivesTask.IsEternalLifeAllocated(); } catch { }
+
             MarketBuyOrder nextOrder = null;
             lock (SyncLock)
             {
@@ -642,22 +768,23 @@ namespace ForbiddenRitesSuite.Bot
                 if (nextOrder == null)
                     return false;
 
-                int playerGold = 0;
-                try { playerGold = (int)Math.Min((uint)int.MaxValue, LokiPoe.InstanceInfo.PlayerGolds); } catch { }
-                if (nextOrder.GoldFee > 0 && playerGold - nextOrder.GoldFee < settings.MinGoldReserveFloor)
-                {
-                    nextOrder.Status = "Rejected";
-                    nextOrder.StatusMessage = $"Gold ({playerGold}) - Fee ({nextOrder.GoldFee}) < Reserve ({settings.MinGoldReserveFloor})";
-                    nextOrder.UpdatedAtUtc = DateTime.UtcNow;
-                    SaveOrdersLocked();
-                    return false;
-                }
+                int maxExCap = bankroll.MaxSingleItemExaltBudget > 0
+                    ? Math.Min(settings.MaxSingleItemExaltHardCap, bankroll.MaxSingleItemExaltBudget)
+                    : settings.MaxSingleItemExaltHardCap;
+                double maxDivCap = nextOrder.MaxDivineBudget >= 0 ? nextOrder.MaxDivineBudget : 0;
 
-                var bankroll = Poe2MarketAndMerchantEngine.AuditBankroll(settings);
-                if (!HasEnoughCurrency(bankroll, nextOrder.PriceAmount, nextOrder.PriceCurrency, out int ownedAmt))
+                if (!ValidateBuyOrderSafety(
+                        nextOrder,
+                        bankroll,
+                        playerGold,
+                        settings.MinGoldReserveFloor,
+                        maxExCap,
+                        maxDivCap,
+                        eternalLifeAllocated,
+                        out string rejectReason))
                 {
                     nextOrder.Status = "Rejected";
-                    nextOrder.StatusMessage = $"Insufficient {nextOrder.PriceCurrency}: need {nextOrder.PriceAmount:0.##}, have {ownedAmt}";
+                    nextOrder.StatusMessage = rejectReason;
                     nextOrder.UpdatedAtUtc = DateTime.UtcNow;
                     SaveOrdersLocked();
                     return false;
@@ -887,6 +1014,153 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        public static bool IsAtzirisDisdainItemName(string itemName)
+        {
+            if (string.IsNullOrWhiteSpace(itemName))
+                return false;
+            return itemName.Contains("Atziri's Disdain", StringComparison.OrdinalIgnoreCase) ||
+                   itemName.Contains("Atziris Disdain", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool ValidateBuyOrderSafety(
+            MarketBuyOrder order,
+            StashBankrollSnapshot bankroll,
+            int playerGold,
+            int goldReserveFloor,
+            int maxExaltCap,
+            double maxDivineCap,
+            bool eternalLifeAllocated,
+            out string rejectReason)
+        {
+            rejectReason = string.Empty;
+            if (order == null || string.IsNullOrWhiteSpace(order.HideoutToken))
+            {
+                rejectReason = "Missing order or hideout_token";
+                return false;
+            }
+
+            if (order.GoldFee > 0 && playerGold - order.GoldFee < goldReserveFloor)
+            {
+                rejectReason = $"Gold ({playerGold}) - Fee ({order.GoldFee}) < Reserve ({goldReserveFloor})";
+                return false;
+            }
+
+            if (!HasEnoughCurrency(bankroll, order.PriceAmount, order.PriceCurrency, out int ownedAmt))
+            {
+                rejectReason = $"Insufficient {order.PriceCurrency}: need {order.PriceAmount:0.##}, have {ownedAmt}";
+                return false;
+            }
+
+            if (!order.IsFlipOrder)
+            {
+                if (!eternalLifeAllocated && IsAtzirisDisdainItemName(order.ItemName))
+                {
+                    rejectReason = "Blocked Atziri's Disdain: Eternal Life passive is not allocated";
+                    return false;
+                }
+
+                bool isDivine = (order.PriceCurrency ?? string.Empty).Contains("divine", StringComparison.OrdinalIgnoreCase);
+                double effectiveDivCap = order.MaxDivineBudget >= 0 ? order.MaxDivineBudget : maxDivineCap;
+                if (isDivine)
+                {
+                    if (effectiveDivCap >= 0)
+                    {
+                        if (order.PriceAmount > effectiveDivCap)
+                        {
+                            rejectReason = $"Price {order.PriceAmount:0.##} Div exceeds MaxDiv {effectiveDivCap:0.##}.";
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        double effExCap = order.MaxExaltBudget > 0
+                            ? (maxExaltCap > 0 ? Math.Min(maxExaltCap, order.MaxExaltBudget) : order.MaxExaltBudget)
+                            : maxExaltCap;
+                        if (effExCap > 0 && order.NormalizedPriceEx > effExCap)
+                        {
+                            rejectReason = $"Price {order.NormalizedPriceEx:0.##} Ex exceeds MaxEx ({effExCap:0.##})";
+                            return false;
+                        }
+                    }
+                }
+                else if (effectiveDivCap > 0 && order.MaxExaltBudget <= 0 && maxExaltCap <= 0)
+                {
+                    double maxExEquiv = effectiveDivCap * 380.0;
+                    if (order.NormalizedPriceEx > maxExEquiv)
+                    {
+                        rejectReason = $"Price {order.NormalizedPriceEx:0.##} Ex exceeds MaxDivEquiv ({maxExEquiv:0.##} Ex)";
+                        return false;
+                    }
+                }
+                else
+                {
+                    double effExCap = order.MaxExaltBudget > 0
+                        ? (maxExaltCap > 0 ? Math.Min(maxExaltCap, order.MaxExaltBudget) : order.MaxExaltBudget)
+                        : maxExaltCap;
+                    if (effExCap > 0 && order.NormalizedPriceEx > effExCap)
+                    {
+                        rejectReason = $"Price {order.NormalizedPriceEx:0.##} Ex exceeds MaxEx ({effExCap:0.##})";
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        public static List<StagedUpgradeAlert> GetStagedUpgradeAlerts()
+        {
+            EnsureOrdersLoaded();
+            lock (SyncLock)
+            {
+                return StagedUpgrades.OrderByDescending(s => s.DiscoveredUtc).ToList();
+            }
+        }
+
+        public static int StageUpgradeAlerts(IEnumerable<StagedUpgradeAlert> alerts)
+        {
+            if (alerts == null)
+                return 0;
+
+            EnsureOrdersLoaded();
+            int added = 0;
+            lock (SyncLock)
+            {
+                var seenIds = new HashSet<string>(
+                    StagedUpgrades.Select(s => s.ItemId).Where(id => !string.IsNullOrWhiteSpace(id)),
+                    StringComparer.OrdinalIgnoreCase);
+
+                foreach (var alert in alerts)
+                {
+                    if (alert == null) continue;
+                    if (!string.IsNullOrWhiteSpace(alert.ItemId) && !seenIds.Add(alert.ItemId))
+                        continue;
+
+                    alert.AlertId = string.IsNullOrWhiteSpace(alert.AlertId) ? Guid.NewGuid().ToString("N") : alert.AlertId;
+                    alert.Status = string.IsNullOrWhiteSpace(alert.Status) ? "Staged" : alert.Status;
+                    StagedUpgrades.Insert(0, alert);
+                    added++;
+                }
+
+                while (StagedUpgrades.Count > 100)
+                    StagedUpgrades.RemoveAt(StagedUpgrades.Count - 1);
+
+                if (added > 0)
+                    SaveStagedUpgradesLocked();
+            }
+            return added;
+        }
+
+        public static void ClearStagedUpgradeAlerts()
+        {
+            EnsureOrdersLoaded();
+            lock (SyncLock)
+            {
+                StagedUpgrades.Clear();
+                SaveStagedUpgradesLocked();
+            }
+        }
+
         private static bool HasEnoughCurrency(StashBankrollSnapshot b, double requiredAmount, string currency, out int owned)
         {
             owned = 0;
@@ -924,6 +1198,12 @@ namespace ForbiddenRitesSuite.Bot
                         if (loaded != null)
                             Orders.AddRange(loaded);
                     }
+                    if (File.Exists(StagedUpgradesPath))
+                    {
+                        var loadedStaged = JsonConvert.DeserializeObject<List<StagedUpgradeAlert>>(File.ReadAllText(StagedUpgradesPath));
+                        if (loadedStaged != null)
+                            StagedUpgrades.AddRange(loadedStaged);
+                    }
                     if (File.Exists(ArbitrageQueuePath))
                     {
                         var loadedArb = JsonConvert.DeserializeObject<List<CurrencyArbitrageOrder>>(File.ReadAllText(ArbitrageQueuePath));
@@ -947,6 +1227,16 @@ namespace ForbiddenRitesSuite.Bot
             {
                 Directory.CreateDirectory(PluginDir);
                 File.WriteAllText(QueuePath, JsonConvert.SerializeObject(Orders, Formatting.Indented));
+            }
+            catch { }
+        }
+
+        private static void SaveStagedUpgradesLocked()
+        {
+            try
+            {
+                Directory.CreateDirectory(PluginDir);
+                File.WriteAllText(StagedUpgradesPath, JsonConvert.SerializeObject(StagedUpgrades, Formatting.Indented));
             }
             catch { }
         }

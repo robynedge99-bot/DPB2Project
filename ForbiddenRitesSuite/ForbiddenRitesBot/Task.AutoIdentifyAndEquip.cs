@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -41,7 +42,305 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly HashSet<int> _failedEquipItemIds = new HashSet<int>();
         internal static bool HasFailedEquipAttempt(int localId) => _failedEquipItemIds.Contains(localId);
         private static readonly HashSet<string> _failedCharmNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<int> _failedCharmSlotIndices = new HashSet<int>();
         private static readonly HashSet<string> _failedFieldFlaskKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public const int MaxCharmSlots = 6;
+        public const int BeltCharmStartCol = 2;
+
+        private static readonly PropertyInfo[] _charmControlProps = ResolveCharmControlProperties();
+
+        private static PropertyInfo[] ResolveCharmControlProperties()
+        {
+            var uiType = typeof(LokiPoe.InGameState.InventoryUi);
+            return new[]
+            {
+                uiType.GetProperty("InventoryControl_Charm1", BindingFlags.Public | BindingFlags.Static),
+                uiType.GetProperty("InventoryControl_Charm2", BindingFlags.Public | BindingFlags.Static),
+                uiType.GetProperty("InventoryControl_Charm3", BindingFlags.Public | BindingFlags.Static),
+                uiType.GetProperty("InventoryControl_Charm4", BindingFlags.Public | BindingFlags.Static),
+                uiType.GetProperty("InventoryControl_Charm5", BindingFlags.Public | BindingFlags.Static),
+                uiType.GetProperty("InventoryControl_Charm6", BindingFlags.Public | BindingFlags.Static)
+            };
+        }
+
+        public sealed class CharmSlotPlan
+        {
+            public int TargetSlotIndex { get; init; }
+            public int BeltColumnX { get; init; }
+            public bool IsEmptySlot { get; init; }
+            public int ReplacedItemLocalId { get; init; }
+            public bool ShouldEquip { get; init; }
+            public string Reason { get; init; } = string.Empty;
+        }
+
+        public static InventoryControlWrapper[] GetCharmSlotControls()
+        {
+            var ctrls = new InventoryControlWrapper[MaxCharmSlots];
+            try { ctrls[0] = LokiPoe.InGameState.InventoryUi.InventoryControl_Charm1; } catch { }
+            try { ctrls[1] = LokiPoe.InGameState.InventoryUi.InventoryControl_Charm2; } catch { }
+            try { ctrls[2] = LokiPoe.InGameState.InventoryUi.InventoryControl_Charm3; } catch { }
+            for (int i = 3; i < MaxCharmSlots; i++)
+            {
+                try
+                {
+                    if (_charmControlProps[i] != null)
+                        ctrls[i] = _charmControlProps[i].GetValue(null) as InventoryControlWrapper;
+                }
+                catch { }
+            }
+            return ctrls;
+        }
+
+        public static InventoryControlWrapper[] GetAllBeltSlotControls()
+        {
+            var charmCtrls = GetCharmSlotControls();
+            var belt = new InventoryControlWrapper[BeltCharmStartCol + MaxCharmSlots];
+            try { belt[0] = LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksLife; } catch { }
+            try { belt[1] = LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksMana; } catch { }
+            for (int i = 0; i < MaxCharmSlots; i++)
+                belt[BeltCharmStartCol + i] = charmCtrls[i];
+            return belt;
+        }
+
+        public static int ResolveBeltSlotIndex(int locationTopLeftX, int maxBeltCols = BeltCharmStartCol + MaxCharmSlots)
+        {
+            return locationTopLeftX >= 0 && locationTopLeftX < maxBeltCols ? locationTopLeftX : -1;
+        }
+
+        public static int ComputeUnlockedCharmSlotCapacity(
+            int beltCols,
+            int explicitBeltBonusCharmSlots,
+            int playerBonusCharmSlots,
+            bool hasCharmControl4to6,
+            int highestOccupiedCharmSlotIndex = -1,
+            int maxCharmSlots = MaxCharmSlots)
+        {
+            int capLimit = Math.Max(1, maxCharmSlots);
+            int statCapacity = 1 + Math.Max(0, explicitBeltBonusCharmSlots) + Math.Max(0, playerBonusCharmSlots);
+            int occupiedCapacity = highestOccupiedCharmSlotIndex >= 0 ? highestOccupiedCharmSlotIndex + 1 : 0;
+            int colCapacity = beltCols > BeltCharmStartCol ? Math.Min(capLimit, beltCols - BeltCharmStartCol) : 0;
+
+            int capacity = Math.Max(statCapacity, Math.Max(occupiedCapacity, colCapacity > 0 ? colCapacity : (hasCharmControl4to6 ? capLimit : 3)));
+            return Math.Clamp(capacity, 1, capLimit);
+        }
+
+        public static int GetUnlockedCharmSlotCapacity()
+        {
+            int beltCols = 0;
+            int beltBonus = 0;
+            int playerBonus = 0;
+            bool hasCharm4to6 = false;
+            int highestOccupied = -1;
+
+            try
+            {
+                for (int i = 3; i < MaxCharmSlots; i++)
+                {
+                    if (_charmControlProps[i] != null)
+                    {
+                        hasCharm4to6 = true;
+                        break;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                var flasksInv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Flasks)
+                    ?? LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksLife?.Inventory;
+                if (flasksInv != null)
+                    beltCols = flasksInv.Cols;
+            }
+            catch { }
+
+            try
+            {
+                var beltItem = LokiPoe.InGameState.InventoryUi.InventoryControl_Belt?.Inventory?.Items?.FirstOrDefault();
+                if (beltItem != null && beltItem.IsValid)
+                    beltBonus += Poe2LootTriageEngine.GetStatSumMatching(beltItem, "CharmSlot");
+
+                var mainHand = LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryMainHand?.Inventory?.Items?.FirstOrDefault();
+                if (mainHand != null && mainHand.IsValid)
+                    beltBonus += Poe2LootTriageEngine.GetStatSumMatching(mainHand, "CharmSlot");
+
+                var offHand = LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryOffHand?.Inventory?.Items?.FirstOrDefault();
+                if (offHand != null && offHand.IsValid)
+                    beltBonus += Poe2LootTriageEngine.GetStatSumMatching(offHand, "CharmSlot");
+            }
+            catch { }
+
+            try
+            {
+                if (LokiPoe.Me?.Stats != null)
+                {
+                    foreach (var kv in LokiPoe.Me.Stats)
+                    {
+                        if (kv.Value <= 0) continue;
+                        string k = kv.Key.ToString();
+                        if (!k.Contains("CharmSlot", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (k.Contains("Additional", StringComparison.OrdinalIgnoreCase) ||
+                            k.Contains("Extra", StringComparison.OrdinalIgnoreCase) ||
+                            k.Contains("Bonus", StringComparison.OrdinalIgnoreCase))
+                        {
+                            playerBonus += kv.Value;
+                        }
+                        else if (kv.Value <= MaxCharmSlots)
+                        {
+                            playerBonus = Math.Max(playerBonus, kv.Value - 1);
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                var eq = GetEquippedCharmsBySlotIndex();
+                if (eq.Count > 0)
+                    highestOccupied = eq.Keys.Max();
+            }
+            catch { }
+
+            return ComputeUnlockedCharmSlotCapacity(beltCols, beltBonus, playerBonus, hasCharm4to6, highestOccupied, MaxCharmSlots);
+        }
+
+        public static Dictionary<int, (int LocalId, string Name, int RequiredLevel, Rarity Rarity)> GetEquippedCharmsBySlotIndex()
+        {
+            var map = new Dictionary<int, (int LocalId, string Name, int RequiredLevel, Rarity Rarity)>();
+            try
+            {
+                var sharedItems = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Flasks)?.Items
+                    ?? LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksLife?.Inventory?.Items;
+                if (sharedItems != null)
+                {
+                    foreach (var itm in sharedItems)
+                    {
+                        if (itm == null || !itm.IsValid || !Poe2LootTriageEngine.IsCharmItem(itm))
+                            continue;
+                        int slotIdx = itm.LocationTopLeft.X - BeltCharmStartCol;
+                        if (slotIdx >= 0 && slotIdx < MaxCharmSlots && !map.ContainsKey(slotIdx))
+                        {
+                            map[slotIdx] = (itm.LocalId, itm.FullName ?? itm.Name ?? string.Empty, itm.RequiredLevel, itm.Rarity);
+                        }
+                    }
+                }
+
+                var charmCtrls = GetCharmSlotControls();
+                for (int i = 0; i < charmCtrls.Length; i++)
+                {
+                    if (map.ContainsKey(i) || charmCtrls[i]?.Inventory?.Items == null)
+                        continue;
+                    var direct = charmCtrls[i].Inventory.Items.FirstOrDefault(x => x != null && x.IsValid && Poe2LootTriageEngine.IsCharmItem(x));
+                    if (direct != null)
+                    {
+                        map[i] = (direct.LocalId, direct.FullName ?? direct.Name ?? string.Empty, direct.RequiredLevel, direct.Rarity);
+                    }
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        private static bool IsColdImmunityCharmName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                return false;
+            return name.Contains("Sapphire Charm", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Thawing Charm", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static CharmSlotPlan SelectCharmTargetSlot(
+            string candidateName,
+            int candidateRequiredLevel,
+            Rarity candidateRarity,
+            bool candidateFitsRequirements,
+            IReadOnlyDictionary<int, (int LocalId, string Name, int RequiredLevel, Rarity Rarity)> equippedBySlotIndex,
+            int unlockedSlotCapacity,
+            ISet<string> failedCharmNames = null,
+            ISet<int> failedCharmSlotIndices = null)
+        {
+            if (!candidateFitsRequirements)
+                return new CharmSlotPlan { ShouldEquip = false, Reason = "Candidate does not meet requirements." };
+
+            string candName = candidateName ?? string.Empty;
+            if (failedCharmNames != null && !string.IsNullOrEmpty(candName) && failedCharmNames.Contains(candName))
+                return new CharmSlotPlan { ShouldEquip = false, Reason = "Charm name previously failed equip." };
+
+            int capacity = Math.Clamp(unlockedSlotCapacity, 1, MaxCharmSlots);
+
+            for (int slotIdx = 0; slotIdx < capacity; slotIdx++)
+            {
+                if (failedCharmSlotIndices != null && failedCharmSlotIndices.Contains(slotIdx))
+                    continue;
+
+                if (equippedBySlotIndex == null || !equippedBySlotIndex.ContainsKey(slotIdx))
+                {
+                    return new CharmSlotPlan
+                    {
+                        TargetSlotIndex = slotIdx,
+                        BeltColumnX = BeltCharmStartCol + slotIdx,
+                        IsEmptySlot = true,
+                        ShouldEquip = true,
+                        Reason = $"Empty unlocked charm slot {slotIdx + 1}/{capacity}."
+                    };
+                }
+            }
+
+            bool candIsCold = IsColdImmunityCharmName(candName);
+            int bestSlotIdx = -1;
+            int bestOldLocalId = -1;
+            int bestColdRank = int.MaxValue;
+            int bestReqLvl = int.MaxValue;
+            int bestRarity = int.MaxValue;
+
+            for (int slotIdx = 0; slotIdx < capacity; slotIdx++)
+            {
+                if (failedCharmSlotIndices != null && failedCharmSlotIndices.Contains(slotIdx))
+                    continue;
+                if (equippedBySlotIndex == null || !equippedBySlotIndex.TryGetValue(slotIdx, out var eq))
+                    continue;
+
+                bool eqIsCold = IsColdImmunityCharmName(eq.Name);
+                bool isColdUpgrade = candIsCold && !eqIsCold;
+                bool isTierUpgrade = candidateRequiredLevel > eq.RequiredLevel ||
+                                     (candidateRequiredLevel == eq.RequiredLevel && candidateRarity > eq.Rarity);
+
+                if (eqIsCold && !candIsCold && candidateRequiredLevel <= eq.RequiredLevel)
+                    continue;
+
+                if (!isColdUpgrade && !isTierUpgrade)
+                    continue;
+
+                int coldRank = eqIsCold ? 1 : 0;
+                if (bestSlotIdx < 0 ||
+                    coldRank < bestColdRank ||
+                    (coldRank == bestColdRank && eq.RequiredLevel < bestReqLvl) ||
+                    (coldRank == bestColdRank && eq.RequiredLevel == bestReqLvl && (int)eq.Rarity < bestRarity))
+                {
+                    bestSlotIdx = slotIdx;
+                    bestOldLocalId = eq.LocalId;
+                    bestColdRank = coldRank;
+                    bestReqLvl = eq.RequiredLevel;
+                    bestRarity = (int)eq.Rarity;
+                }
+            }
+
+            if (bestSlotIdx >= 0)
+            {
+                return new CharmSlotPlan
+                {
+                    TargetSlotIndex = bestSlotIdx,
+                    BeltColumnX = BeltCharmStartCol + bestSlotIdx,
+                    IsEmptySlot = false,
+                    ReplacedItemLocalId = bestOldLocalId,
+                    ShouldEquip = true,
+                    Reason = $"Upgrades charm slot {bestSlotIdx + 1}/{capacity}."
+                };
+            }
+
+            return new CharmSlotPlan { ShouldEquip = false, Reason = "All unlocked charm slots hold equal or better charms." };
+        }
         private readonly HashSet<int> _failedIdentifyItemIds = new HashSet<int>();
         private readonly HashSet<int> _failedFieldDropItemIds = new HashSet<int>();
         private readonly HashSet<string> _craftedBeltItemKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -133,6 +432,7 @@ namespace ForbiddenRitesSuite.Bot
                 _failedFieldFlaskKeys.Clear();
                 _failedIdentifyItemIds.Clear();
                 _failedFieldDropItemIds.Clear();
+                _failedCharmSlotIndices.Clear();
                 _craftedBeltItemKeys.Clear();
             }
 
@@ -322,7 +622,7 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
-            // 1b. Flask & Charm step: equip higher-tier or Magic-over-Normal Life/Mana flasks and Charms (UtilityFlask -> InventoryControl_Charm1)
+            // 1b. Flask & Charm step: equip higher-tier or Magic-over-Normal Life/Mana flasks and Charms (up to 6 Charm slots)
             var flaskCandidate = items.FirstOrDefault(i =>
                 i != null &&
                 i.IsValid &&
@@ -341,34 +641,57 @@ namespace ForbiddenRitesSuite.Bot
                                fName.Contains("Charm", StringComparison.OrdinalIgnoreCase);
                 bool isLife = !isCharm && fCls.Contains("LifeFlask", StringComparison.OrdinalIgnoreCase);
 
-                var flaskCtrl = isCharm
-                    ? LokiPoe.InGameState.InventoryUi.InventoryControl_Charm1
-                    : (isLife
-                        ? LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksLife
-                        : LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksMana);
-
-                var eqFlask = isCharm
-                    ? flaskCtrl?.Inventory?.Items?.FirstOrDefault(x => x != null && x.IsValid &&
-                        ((x.Class ?? string.Empty).Contains("UtilityFlask", StringComparison.OrdinalIgnoreCase) ||
-                         (x.Class ?? string.Empty).Contains("Charm", StringComparison.OrdinalIgnoreCase) ||
-                         (x.FullName ?? x.Name ?? string.Empty).Contains("Charm", StringComparison.OrdinalIgnoreCase)))
-                    : GetEquippedFlask(flaskCandidate);
-
                 bool fits = false;
                 try { fits = flaskCandidate.FitsEquipRequirements; } catch { }
 
-                bool isColdCharmUpgrade = isCharm && eqFlask != null &&
-                    (fName.Contains("Sapphire Charm", StringComparison.OrdinalIgnoreCase) ||
-                     fName.Contains("Thawing Charm", StringComparison.OrdinalIgnoreCase)) &&
-                    !(eqFlask.FullName ?? eqFlask.Name ?? string.Empty).Contains("Sapphire Charm", StringComparison.OrdinalIgnoreCase) &&
-                    !(eqFlask.FullName ?? eqFlask.Name ?? string.Empty).Contains("Thawing Charm", StringComparison.OrdinalIgnoreCase);
+                InventoryControlWrapper flaskCtrl = null;
+                Item eqFlask = null;
+                bool isUpgrade = false;
+                CharmSlotPlan charmPlan = null;
 
-                bool isUpgrade = fits &&
-                    !(isCharm && _failedCharmNames.Contains(fName)) &&
-                    (eqFlask == null ||
-                    isColdCharmUpgrade ||
-                    flaskCandidate.RequiredLevel > eqFlask.RequiredLevel ||
-                    (flaskCandidate.RequiredLevel == eqFlask.RequiredLevel && flaskCandidate.Rarity > eqFlask.Rarity));
+                if (isCharm)
+                {
+                    var charmCtrls = GetCharmSlotControls();
+                    var eqCharms = GetEquippedCharmsBySlotIndex();
+                    int unlockedCap = GetUnlockedCharmSlotCapacity();
+                    charmPlan = SelectCharmTargetSlot(
+                        fName,
+                        flaskCandidate.RequiredLevel,
+                        flaskCandidate.Rarity,
+                        fits,
+                        eqCharms,
+                        unlockedCap,
+                        _failedCharmNames,
+                        _failedCharmSlotIndices);
+
+                    if (charmPlan.ShouldEquip)
+                    {
+                        flaskCtrl = charmCtrls[charmPlan.TargetSlotIndex];
+                        if (flaskCtrl == null && charmPlan.TargetSlotIndex >= 3)
+                        {
+                            var lifeCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksLife;
+                            if (lifeCtrl?.Inventory != null && lifeCtrl.Inventory.Cols > charmPlan.BeltColumnX)
+                                flaskCtrl = lifeCtrl;
+                        }
+                        isUpgrade = flaskCtrl != null;
+                        if (charmPlan.ReplacedItemLocalId > 0)
+                        {
+                            eqFlask = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Flasks)?.Items?
+                                .FirstOrDefault(x => x != null && x.LocalId == charmPlan.ReplacedItemLocalId);
+                        }
+                    }
+                }
+                else
+                {
+                    flaskCtrl = isLife
+                        ? LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksLife
+                        : LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksMana;
+                    eqFlask = GetEquippedFlask(flaskCandidate);
+                    isUpgrade = fits &&
+                        (eqFlask == null ||
+                         flaskCandidate.RequiredLevel > eqFlask.RequiredLevel ||
+                         (flaskCandidate.RequiredLevel == eqFlask.RequiredLevel && flaskCandidate.Rarity > eqFlask.Rarity));
+                }
 
                 if (isUpgrade && flaskCtrl != null)
                 {
@@ -383,12 +706,19 @@ namespace ForbiddenRitesSuite.Bot
                             return false;
                     }
 
-                    Log.InfoFormat("[AutoIdentifyAndEquipTask] Equipping upgrade {0} '{1}' (ReqLvl={2}, {3})...",
-                        isCharm ? "charm" : "flask", fName, flaskCandidate.RequiredLevel, flaskCandidate.Rarity);
-                    int oldFlaskId = eqFlask?.LocalId ?? -1;
+                    Log.InfoFormat("[AutoIdentifyAndEquipTask] Equipping upgrade {0} '{1}' (ReqLvl={2}, {3}{4})...",
+                        isCharm ? "charm" : "flask",
+                        fName,
+                        flaskCandidate.RequiredLevel,
+                        flaskCandidate.Rarity,
+                        charmPlan != null ? $", CharmSlot={charmPlan.TargetSlotIndex + 1}" : string.Empty);
+                    int oldFlaskId = charmPlan != null ? charmPlan.ReplacedItemLocalId : (eqFlask?.LocalId ?? -1);
                     mainControl.Pickup(flaskCandidate.LocalId);
                     await Humanizer.SleepRangeAsync(117, 188);
-                    flaskCtrl.PlaceCursorInto(true, true);
+                    if (charmPlan != null && charmPlan.TargetSlotIndex >= 3 && _charmControlProps[charmPlan.TargetSlotIndex] == null)
+                        flaskCtrl.PlaceCursorInto(charmPlan.BeltColumnX, 0, true, true);
+                    else
+                        flaskCtrl.PlaceCursorInto(true, true);
                     await Humanizer.SleepRangeAsync(156, 250);
                     var cursorAfter = LokiPoe.InGameState.CursorItemOverlay.Item;
                     bool failedPlace = cursorAfter != null && string.Equals(cursorAfter.FullName ?? cursorAfter.Name, fName, StringComparison.OrdinalIgnoreCase);
@@ -399,7 +729,12 @@ namespace ForbiddenRitesSuite.Bot
                             _failedEquipItemIds.Add(placedId);
                     }
                     if (failedPlace && isCharm)
-                        _failedCharmNames.Add(fName);
+                    {
+                        if (charmPlan != null && charmPlan.IsEmptySlot)
+                            _failedCharmSlotIndices.Add(charmPlan.TargetSlotIndex);
+                        else
+                            _failedCharmNames.Add(fName);
+                    }
                     if (oldFlaskId > 0)
                         _failedEquipItemIds.Add(oldFlaskId);
                     _failedEquipItemIds.Add(flaskCandidate.LocalId);
@@ -464,7 +799,7 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // 1c. Town Flask & Charm Crafting: auto-Transmute Normal equipped Flasks/Charms and auto-Augment 1-affix Magic equipped Flasks/Charms!
-            // Note: PoE2's 5 belt slots (0=FlasksLife, 1=FlasksMana, 2=Charm1, 3=Charm2, 4=Charm3) share a single 5x1 Inventory
+            // Note: PoE2's up to 8 belt slots (0=FlasksLife, 1=FlasksMana, 2..7=Charm1..Charm6) share a single Inventory
             // whose items identify their SingleSlotUiElement control via LocationTopLeft.X, and currency application on a
             // SingleSlotUiElement requires the 0-localId overload targetSlotCtrl.ApplyCursorTo(true).
             if (isTown)
@@ -476,16 +811,10 @@ namespace ForbiddenRitesSuite.Bot
 
                 if (flaskTransmute != null || flaskAugment != null)
                 {
-                    var equippedBeltSlots = new InventoryControlWrapper[]
-                    {
-                        LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksLife,
-                        LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksMana,
-                        LokiPoe.InGameState.InventoryUi.InventoryControl_Charm1,
-                        LokiPoe.InGameState.InventoryUi.InventoryControl_Charm2,
-                        LokiPoe.InGameState.InventoryUi.InventoryControl_Charm3
-                    };
+                    var equippedBeltSlots = GetAllBeltSlotControls();
 
-                    var sharedBeltItems = equippedBeltSlots[0]?.Inventory?.Items;
+                    var sharedBeltItems = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Flasks)?.Items
+                        ?? equippedBeltSlots[0]?.Inventory?.Items;
                     if (sharedBeltItems != null && sharedBeltItems.Count > 0)
                     {
                         foreach (var eqBeltItem in sharedBeltItems)
@@ -493,8 +822,8 @@ namespace ForbiddenRitesSuite.Bot
                             if (eqBeltItem == null || !eqBeltItem.IsValid || eqBeltItem.IsCorrupted || !eqBeltItem.IsIdentified)
                                 continue;
 
-                            int col = eqBeltItem.LocationTopLeft.X;
-                            if (col < 0 || col >= equippedBeltSlots.Length)
+                            int col = ResolveBeltSlotIndex(eqBeltItem.LocationTopLeft.X, equippedBeltSlots.Length);
+                            if (col < 0)
                                 continue;
 
                             var targetSlotCtrl = equippedBeltSlots[col];
@@ -560,6 +889,13 @@ namespace ForbiddenRitesSuite.Bot
                 bool fits = false;
                 try { fits = item.FitsEquipRequirements; } catch { }
                 if (!fits) continue;
+
+                // PoE2 1.0.0 Guardrail: NEVER equip Atziri's Disdain before Lich Eternal Life is allocated
+                if (Poe2LootTriageEngine.IsAtzirisDisdainItem(item.Name, item.FullName) &&
+                    !AutoAllocatePassivesTask.IsEternalLifeAllocated())
+                {
+                    continue;
+                }
 
                 var targetControl = GetTargetEquipmentControl(item, out string slotName);
                 if (targetControl == null || targetControl.Inventory == null)
@@ -1112,8 +1448,17 @@ namespace ForbiddenRitesSuite.Bot
             if (item.IsIdentified || item.IsCorrupted || item.IsMirrored)
                 return false;
 
-            // Allow identifying Magic flasks of same or higher base tier than equipped
+            // Allow identifying Magic flasks of same or higher base tier than equipped, and Magic Charms
             string itemCls = item.Class ?? string.Empty;
+            if (itemCls.Contains("Charm", StringComparison.OrdinalIgnoreCase) ||
+                itemCls.Contains("UtilityFlask", StringComparison.OrdinalIgnoreCase) ||
+                (item.Name ?? string.Empty).Contains("Charm", StringComparison.OrdinalIgnoreCase))
+            {
+                if (item.Rarity != Rarity.Magic)
+                    return false;
+                int pLvl = LokiPoe.Me?.Level ?? 1;
+                return item.RequiredLevel <= pLvl;
+            }
             if (itemCls.Contains("Flask", StringComparison.OrdinalIgnoreCase))
             {
                 if (item.Rarity != Rarity.Magic)

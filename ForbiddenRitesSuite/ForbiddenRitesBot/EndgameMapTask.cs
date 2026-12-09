@@ -104,8 +104,13 @@ namespace ForbiddenRitesSuite.Bot
             _silentExitHoldLogSw.Reset();
             _frontierExhaustedReleaseLoggedHash = 0;
             _silentExitTimeoutLoggedHash = 0;
+            SetBossBeelineActive(false);
         }
-        public void Stop() { }
+        public void Stop()
+        {
+            SetDeliriumFogSprintActive(false);
+            SetBossBeelineActive(false);
+        }
         public void Tick() { }
 
         public MessageResult Message(Message message) => MessageResult.Unprocessed;
@@ -126,12 +131,17 @@ namespace ForbiddenRitesSuite.Bot
         public async Task<bool> Run()
         {
             if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+            {
+                if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead)
+                    SetBossBeelineActive(false);
                 return false;
+            }
 
             var area = LokiPoe.CurrentWorldArea;
             if (area == null)
             {
                 SetDeliriumFogSprintActive(false);
+                SetBossBeelineActive(false);
                 return false;
             }
 
@@ -145,6 +155,7 @@ namespace ForbiddenRitesSuite.Bot
                 uint subHash = LokiPoe.LocalData.AreaHash;
                 if (subHash != 0 && subHash != _lastAreaHash)
                 {
+                    SetBossBeelineActive(false);
                     _lastAreaHash = subHash;
                     ForbiddenRitesBot.EnsureExilePatherLoadedForCurrentArea();
                     AtlasProgressionService.ScanCurrentAreaPreloads(subHash);
@@ -160,6 +171,7 @@ namespace ForbiddenRitesSuite.Bot
 
                 if (area.IsTown || area.IsHideoutArea)
                 {
+                    SetBossBeelineActive(false);
                     _lastAreaHash = 0;
             _lastAreaName = string.Empty;
             _lastScorecardMapHash = 0;
@@ -171,6 +183,7 @@ namespace ForbiddenRitesSuite.Bot
                 if (!area.IsTown && !area.IsHideoutArea &&
                     AtlasProgressionService.IsEndgameUnlocked())
                 {
+                    SetBossBeelineActive(false);
                     var portal = LokiPoe.ObjectManager.GetObjectsByType<Portal>()
                         .Where(p => p != null && p.IsValid && p.IsTargetable && p.Distance <= 45f)
                         .OrderBy(p => p.Distance)
@@ -234,6 +247,7 @@ namespace ForbiddenRitesSuite.Bot
             SetDeliriumFogSprintActive(deliriumActive);
             if (currentHash != 0 && currentHash != _lastAreaHash)
             {
+                SetBossBeelineActive(false);
                 if (_lastScorecardMapHash != 0 && _lastScorecardMapHash != currentHash)
                 {
                     AtlasProgressionService.RefreshDeliriumScorecardState(_lastScorecardMapHash);
@@ -295,6 +309,18 @@ namespace ForbiddenRitesSuite.Bot
                 .OrderBy(m => m.IsHidden ? 1 : 0)
                 .ThenBy(m => m.Distance)
                 .FirstOrDefault();
+
+            bool isLongRangeUniqueBossBeeline = boss != null &&
+                !(ZoneExplorerTask.TryGetActiveAzmeriWispTether(out Vector2i bossBeelineWispPos, out _, out _) &&
+                  boss.Position.Distance(bossBeelineWispPos) > 55f) &&
+                boss.Distance > (boss.IsHidden ? 20f : 35f) &&
+                !_bossApproachTimedOutIds.Contains(boss.Id);
+            bool hasLongRangeBossIcon = HasLongRangeLiveBossMinimapIcon(LokiPoe.MyPosition);
+            SetBossBeelineActive(!_bossKilledLogged &&
+                (AtlasProgressionService.IsActiveNodeTravelBossRush ||
+                 deliriumActive ||
+                 isLongRangeUniqueBossBeeline ||
+                 hasLongRangeBossIcon));
 
             if (boss != null)
             {
@@ -669,6 +695,7 @@ namespace ForbiddenRitesSuite.Bot
 
             if (isObjectiveComplete)
             {
+                SetBossBeelineActive(false);
                 // Hold if boss loot settle (< 3.5s), Rare/Unique monster nearby, unlooted visible item nearby, or unactivated Precursor Beacon nearby
                 if (_sawBossInMap && !_bossDropsSettled && _bossKillSettleSw.IsRunning && _bossKillSettleSw.ElapsedMilliseconds < 3500)
                     return false;
@@ -886,6 +913,34 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             return false;
+        }
+
+        private static void SetBossBeelineActive(bool active)
+        {
+            try
+            {
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_BossBeelineActive", active);
+            }
+            catch { }
+        }
+
+        private static bool HasLongRangeLiveBossMinimapIcon(Vector2i myPos)
+        {
+            try
+            {
+                var icons = LokiPoe.InstanceInfo.MinimapIcons;
+                if (icons == null)
+                    return false;
+                return icons.Any(i =>
+                    i != null && i.MinimapIcon != null && i.LastSeenPosition != Vector2i.Zero &&
+                    myPos.Distance(i.LastSeenPosition) > 55f &&
+                    ZoneExplorerTask.IsValidLiveBossMinimapIcon(i.MinimapIcon.Name, i.NetworkObject) &&
+                    !LootAndInteractTask.IsPoiCompletedOrBlacklisted(i.NetworkObject?.Id ?? 0, i.LastSeenPosition));
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static void SetDeliriumFogSprintActive(bool active)

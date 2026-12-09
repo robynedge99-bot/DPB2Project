@@ -89,10 +89,12 @@ namespace ForbiddenRitesMarketApp.Services
             int maxExaltBudget,
             LiveCharacterSnapshot? character = null,
             int? maxGoldFee = null,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            double? maxDivineBudget = null,
+            double divineToExaltRate = 380.0)
         {
             bool useWeighted = HasSessionCookie && character != null;
-            var payload = BuildSecurablePayload(slot, charLevel, maxExaltBudget, character, maxGoldFee, useWeighted);
+            var payload = BuildSecurablePayload(slot, charLevel, maxExaltBudget, character, maxGoldFee, useWeighted, maxDivineBudget, divineToExaltRate);
 
             try
             {
@@ -101,7 +103,7 @@ namespace ForbiddenRitesMarketApp.Services
             catch (InvalidOperationException ex) when (useWeighted && ex.Message.Contains("HTTP 400"))
             {
                 // Fallback to lean 2-filter 'and' query if GGG complexity cap rejects weighted query
-                var leanPayload = BuildSecurablePayload(slot, charLevel, maxExaltBudget, character, maxGoldFee, useWeighted: false);
+                var leanPayload = BuildSecurablePayload(slot, charLevel, maxExaltBudget, character, maxGoldFee, useWeighted: false, maxDivineBudget, divineToExaltRate);
                 return await ExecuteSearchAsync(league, leanPayload, ct);
             }
         }
@@ -391,7 +393,9 @@ namespace ForbiddenRitesMarketApp.Services
             int maxExaltBudget,
             LiveCharacterSnapshot? character,
             int? maxGoldFee,
-            bool useWeighted)
+            bool useWeighted,
+            double? maxDivineBudget = null,
+            double divineToExaltRate = 380.0)
         {
             var reqFilters = new JObject
             {
@@ -404,14 +408,31 @@ namespace ForbiddenRitesMarketApp.Services
                 if (slot.MaxUsableInt > 0) reqFilters["int"] = new JObject { ["max"] = slot.MaxUsableInt };
             }
 
+            JObject priceFilter;
+            if (maxDivineBudget.HasValue && maxDivineBudget.Value > 0)
+            {
+                int divEquivCeiling = Math.Max(1, (int)Math.Ceiling(maxDivineBudget.Value * Math.Max(1.0, divineToExaltRate)));
+                int combinedCeiling = maxExaltBudget <= 0
+                    ? divEquivCeiling
+                    : Math.Max(maxExaltBudget, divEquivCeiling);
+                priceFilter = new JObject { ["max"] = combinedCeiling };
+            }
+            else
+            {
+                int exMax = maxDivineBudget.HasValue && maxDivineBudget.Value == 0
+                    ? Math.Max(0, maxExaltBudget)
+                    : Math.Max(1, maxExaltBudget);
+                priceFilter = new JObject
+                {
+                    ["option"] = "exalted",
+                    ["max"] = exMax
+                };
+            }
+
             var tradeFilters = new JObject
             {
                 ["collapse"] = new JObject { ["option"] = "true" },
-                ["price"] = new JObject
-                {
-                    ["option"] = "exalted",
-                    ["max"] = Math.Max(1, maxExaltBudget)
-                }
+                ["price"] = priceFilter
             };
             if (maxGoldFee.HasValue && maxGoldFee.Value > 0)
                 tradeFilters["fee"] = new JObject { ["max"] = maxGoldFee.Value };
@@ -443,6 +464,29 @@ namespace ForbiddenRitesMarketApp.Services
                 eqFilters["spirit"] = new JObject { ["min"] = slot.RequiredMinSpirit };
             else if (slot.TradeCategory.Equals("armour.chest", StringComparison.OrdinalIgnoreCase) && character != null && character.Intelligence >= 60)
                 eqFilters["es"] = new JObject { ["min"] = charLevel >= 40 ? 150 : 80 };
+
+            if (character?.ActiveSlotMinGates != null)
+            {
+                string gateKey = slot.TradeCategory.ToLowerInvariant() switch
+                {
+                    "armour.chest" => "BodyArmour",
+                    "armour.boots" => "Boots",
+                    "armour.gloves" => "Gloves",
+                    "armour.focus" => "Focus",
+                    "armour.helmet" => "Helmet",
+                    _ => slot.SlotName
+                };
+                if (!string.IsNullOrWhiteSpace(gateKey) &&
+                    character.ActiveSlotMinGates.TryGetValue(gateKey, out var gates) &&
+                    gates != null &&
+                    gates.TryGetValue("EnergyShield", out double minEs) &&
+                    minEs > 0)
+                {
+                    int curMin = eqFilters["es"]?["min"]?.Value<int>() ?? 0;
+                    if ((int)Math.Floor(minEs) > curMin)
+                        eqFilters["es"] = new JObject { ["min"] = (int)Math.Floor(minEs) };
+                }
+            }
 
             if (eqFilters.Count > 0)
                 filtersObj["equipment_filters"] = new JObject { ["filters"] = eqFilters };
@@ -565,8 +609,32 @@ namespace ForbiddenRitesMarketApp.Services
             string uniqueName,
             int charLevel,
             int maxExaltBudget,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            int? maxGoldFee = null,
+            double? maxDivineBudget = null,
+            double divineToExaltRate = 380.0)
         {
+            JObject priceFilter;
+            if (maxDivineBudget.HasValue && maxDivineBudget.Value > 0)
+            {
+                int divEquivCeiling = Math.Max(1, (int)Math.Ceiling(maxDivineBudget.Value * Math.Max(1.0, divineToExaltRate)));
+                int combinedCeiling = maxExaltBudget <= 0
+                    ? divEquivCeiling
+                    : Math.Max(maxExaltBudget, divEquivCeiling);
+                priceFilter = new JObject { ["max"] = combinedCeiling };
+            }
+            else
+            {
+                int exMax = maxDivineBudget.HasValue && maxDivineBudget.Value == 0
+                    ? Math.Max(0, maxExaltBudget)
+                    : Math.Max(1, maxExaltBudget);
+                priceFilter = new JObject { ["option"] = "exalted", ["max"] = exMax };
+            }
+
+            var tradeFilters = new JObject { ["price"] = priceFilter };
+            if (maxGoldFee.HasValue && maxGoldFee.Value > 0)
+                tradeFilters["fee"] = new JObject { ["max"] = maxGoldFee.Value };
+
             var payload = new JObject
             {
                 ["query"] = new JObject
@@ -588,14 +656,7 @@ namespace ForbiddenRitesMarketApp.Services
                         },
                         ["trade_filters"] = new JObject
                         {
-                            ["filters"] = new JObject
-                            {
-                                ["price"] = new JObject
-                                {
-                                    ["option"] = "exalted",
-                                    ["max"] = Math.Max(1, maxExaltBudget)
-                                }
-                            }
+                            ["filters"] = tradeFilters
                         }
                     }
                 },

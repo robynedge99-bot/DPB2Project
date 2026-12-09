@@ -163,6 +163,11 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     continue;
                 }
+                if (LichDecayRoutineConfig.Current.IsBeamHazardAura(intName))
+                {
+                    activeAilment = intName;
+                    return true;
+                }
                 for (int i = 0; i < LethalAilmentAndDegenBuffIds.Length; i++)
                 {
                     if (intName.Equals(LethalAilmentAndDegenBuffIds[i], StringComparison.OrdinalIgnoreCase) ||
@@ -341,10 +346,18 @@ namespace ForbiddenRitesSuite.Bot
             bool hasNearbyThreat45 = LokiPoe.ObjectManager.Objects != null &&
                 LokiPoe.ObjectManager.GetObjectsByType<Monster>()
                     .Any(m => m != null && m.IsValid && !m.IsDead && m.IsHostile && m.IsTargetable && m.Distance <= 45f);
+            var decayConfig = LichDecayRoutineConfig.Current;
             bool degenEsConv = hasDegen && LokiPoe.Me.EnergyShieldPercent <= 70f;
-            bool emergencyConv = noEnergyShield || LokiPoe.Me.EnergyShieldPercent <= 25f || (!lifeLockedByEternalLife && LokiPoe.Me.HealthPercent <= 75f);
-            float jitteredEsThreshold = Math.Clamp(Humanizer.JitterFloat(s.EnergyShieldSkillPercent, 4f), 1f, 99f);
+            bool emergencyConv = ShouldTriggerEmergencyConvalescence(
+                noEnergyShield,
+                LokiPoe.Me.EnergyShieldPercent,
+                lifeLockedByEternalLife,
+                LokiPoe.Me.HealthPercent,
+                decayConfig);
+            float configuredEsPct = Math.Max(s.EnergyShieldSkillPercent, decayConfig.EnergyShieldEscapePercent);
+            float jitteredEsThreshold = Math.Clamp(Humanizer.JitterFloat(configuredEsPct, 4f), 1f, 99f);
             if (!convalescenceActive &&
+                ForbiddenRitesRoutine.CanActivateConvalescenceCooldown(emergencyConv ? 1500 : (degenEsConv ? 3000 : 5000)) &&
                 LokiPoe.Me.EnergyShieldMax > 20 &&
                 (emergencyConv || degenEsConv || (hasNearbyThreat45 && LokiPoe.Me.EnergyShieldPercent <= jitteredEsThreshold)) &&
                 nowMs - _lastConvalescenceMs >= (emergencyConv ? 1500 : (degenEsConv ? 3000 : 5000)))
@@ -391,8 +404,9 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         LokiPoe.InGameState.SkillBarHud.Use(convSlot, false);
                         _lastConvalescenceMs = nowMs;
-                        Log.InfoFormat("[FlaskAndDefenseTask] Activated Convalescence (ES={0:F0}%, Degen={1}).",
-                            LokiPoe.Me.EnergyShieldPercent, degenName ?? "None");
+                        ForbiddenRitesRoutine.NotifyConvalescenceActivated();
+                        Log.InfoFormat("[FlaskAndDefenseTask] Activated Convalescence (ES={0:F0}%, Threshold={1:F0}%, Degen={2}).",
+                            LokiPoe.Me.EnergyShieldPercent, decayConfig.EnergyShieldEscapePercent, degenName ?? "None");
                     }
                     catch (InvalidDataException) { }
                     await Coroutine.Sleep(60);
@@ -466,15 +480,16 @@ namespace ForbiddenRitesSuite.Bot
             if (ForbiddenRitesSuite.Routine.ForbiddenRitesRoutineSettings.Instance.AvoidGroundHazards &&
                 ForbiddenRitesSuite.Routine.ForbiddenRitesRoutine.TryFindGroundHazardEscape(LokiPoe.MyPosition, out Vector2i safeSpot, out bool urgentExplosion))
             {
-                bool hasHealthyHazardBuffer =
-                    (LokiPoe.Me.EnergyShieldMax >= 300 && LokiPoe.Me.EnergyShieldPercent > 50f) ||
-                    (LokiPoe.Me.EnergyShieldMax < 300 && LokiPoe.Me.HealthPercent > 70f);
-                bool fullPoolsForNonUrgent =
-                    (LokiPoe.Me.EnergyShieldMax <= 0 || LokiPoe.Me.EnergyShieldPercent >= 95f) &&
-                    LokiPoe.Me.HealthPercent >= 90f;
-                if (!urgentExplosion &&
-                    (fullPoolsForNonUrgent || (hasHealthyHazardBuffer && ExpeditionRuneshapeTask.IsActivelyInteractingWithPoi)))
+                if (ShouldSuppressNonUrgentHazardInTask(
+                        urgentExplosion,
+                        hasDegen,
+                        LokiPoe.Me.EnergyShieldMax,
+                        LokiPoe.Me.EnergyShieldPercent,
+                        LokiPoe.Me.HealthPercent,
+                        ExpeditionRuneshapeTask.IsActivelyInteractingWithPoi))
+                {
                     return false;
+                }
 
                 bool hasCombatHostiles = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
                     .Any(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable && !m.CannotDie &&
@@ -500,6 +515,43 @@ namespace ForbiddenRitesSuite.Bot
 
             // Return false so combat/looting/movement continue in the same tick!
             return false;
+        }
+
+        public static bool ShouldTriggerEmergencyConvalescence(
+            bool noEnergyShield,
+            float energyShieldPercent,
+            bool lifeLockedByEternalLife,
+            float healthPercent,
+            LichDecayRoutineConfig config = null)
+        {
+            config ??= LichDecayRoutineConfig.Current;
+            return noEnergyShield ||
+                   energyShieldPercent <= config.EnergyShieldEscapePercent ||
+                   (!lifeLockedByEternalLife && healthPercent <= 75f);
+        }
+
+        public static bool ShouldSuppressNonUrgentHazardInTask(
+            bool urgentExplosion,
+            bool hasActiveDegenOrBeam,
+            int energyShieldMax,
+            float energyShieldPercent,
+            float healthPercent,
+            bool isActivelyInteractingWithPoi)
+        {
+            if (urgentExplosion || hasActiveDegenOrBeam)
+                return false;
+
+            if (energyShieldMax > 0 && energyShieldPercent < 80f)
+                return false;
+
+            bool hasHealthyHazardBuffer =
+                (energyShieldMax >= 300 && energyShieldPercent > 50f) ||
+                (energyShieldMax < 300 && healthPercent > 70f);
+            bool fullPoolsForNonUrgent =
+                (energyShieldMax <= 0 || energyShieldPercent >= 95f) &&
+                healthPercent >= 90f;
+
+            return fullPoolsForNonUrgent || (hasHealthyHazardBuffer && isActivelyInteractingWithPoi);
         }
     }
 

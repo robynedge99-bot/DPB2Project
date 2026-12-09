@@ -334,10 +334,11 @@ namespace ForbiddenRitesSuite.Bot
                      !Poe2CampaignSpeedrunRouter.GetAvailableWaypointAreaIds().Contains("G4_town") ||
                      !Poe2CampaignSpeedrunRouter.IsUnlockedWaypointOnTargetBranch(wpTarget, wpAreaId) ||
                      !wpAreaId.StartsWith("G4_", StringComparison.OrdinalIgnoreCase));
-                bool blockInterludeBackTravel =
-                    (area.Id.StartsWith("P1_", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(wpAreaId) || !wpAreaId.StartsWith("P1_", StringComparison.OrdinalIgnoreCase))) ||
-                    (area.Id.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(wpAreaId) || !wpAreaId.StartsWith("P2_", StringComparison.OrdinalIgnoreCase))) ||
-                    (area.Id.StartsWith("P3_", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(wpAreaId) || !wpAreaId.StartsWith("P3_", StringComparison.OrdinalIgnoreCase)));
+                bool blockInterludeBackTravel = Poe2CampaignSpeedrunRouter.EnableLegacyInterludeRoutes
+                    ? ((area.Id.StartsWith("P1_", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(wpAreaId) || !wpAreaId.StartsWith("P1_", StringComparison.OrdinalIgnoreCase))) ||
+                       (area.Id.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(wpAreaId) || !wpAreaId.StartsWith("P2_", StringComparison.OrdinalIgnoreCase))) ||
+                       (area.Id.StartsWith("P3_", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(wpAreaId) || !wpAreaId.StartsWith("P3_", StringComparison.OrdinalIgnoreCase))))
+                    : Poe2CampaignSpeedrunRouter.IsLegacyInterludeAreaId(wpAreaId);
                 if (!blockG4PreOpenTravel &&
                     !blockInterludeBackTravel &&
                     !string.IsNullOrEmpty(wpAreaId) &&
@@ -533,13 +534,17 @@ namespace ForbiddenRitesSuite.Bot
                         }
                         if (string.IsNullOrEmpty(matchedNpcName) && activeTurnInTexts.Count > 0)
                         {
-                            string[] knownTownNpcs =
+                            var knownTownNpcs = new List<string>
                             {
                                 "Hooded One", "Una", "Renly", "Finn",
                                 "Asala", "Zarka", "Shambrin",
                                 "Alva", "Doryani", "Servi", "Oswald",
                                 "Makoru", "Kanu", "Ange", "Rog", "Tujen", "Dannig"
                             };
+                            var hookVendors = Poe2CampaignSpeedrunRouter.Loaded1_0Hooks?.Acts5And6VendorNames;
+                            if (hookVendors != null && hookVendors.Count > 0)
+                                knownTownNpcs.AddRange(hookVendors.Where(v => !string.IsNullOrWhiteSpace(v)));
+
                             matchedNpcName = knownTownNpcs.FirstOrDefault(npcName =>
                                 !IsNpcOnNoPendingTopicsCooldown(npcName, false, currentQuestSig, npcCooldownNowMs) &&
                                 activeTurnInTexts.Any(q => q.Contains(npcName, StringComparison.OrdinalIgnoreCase)));
@@ -631,10 +636,13 @@ namespace ForbiddenRitesSuite.Bot
                     (string.Equals(act2Target.AreaId, area.Id, StringComparison.OrdinalIgnoreCase) && (!hasActiveTownTurnInQuest || !turnInNpcPresentInTown));
                 string act2Wp = Poe2CampaignSpeedrunRouter.GetBestUnlockedWaypointAreaId(act2Target);
                 bool wpCrossesBackFromCurrentAct =
-                    (area.Id.StartsWith("P1_", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(act2Wp) || (!act2Wp.StartsWith("P1_", StringComparison.OrdinalIgnoreCase) && !act2Wp.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) && !act2Wp.StartsWith("P3_", StringComparison.OrdinalIgnoreCase)))) ||
-                    (area.Id.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(act2Wp) || (!act2Wp.StartsWith("P1_", StringComparison.OrdinalIgnoreCase) && !act2Wp.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) && !act2Wp.StartsWith("P3_", StringComparison.OrdinalIgnoreCase)))) ||
-                    (area.Id.StartsWith("P3_", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(act2Wp) || (!act2Wp.StartsWith("P1_", StringComparison.OrdinalIgnoreCase) && !act2Wp.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) && !act2Wp.StartsWith("P3_", StringComparison.OrdinalIgnoreCase)))) ||
-                    (string.Equals(area.Id, "G4_town", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(act2Wp) || !act2Wp.StartsWith("G4_", StringComparison.OrdinalIgnoreCase)));
+                    (!Poe2CampaignSpeedrunRouter.EnableLegacyInterludeRoutes && Poe2CampaignSpeedrunRouter.IsLegacyInterludeAreaId(act2Wp)) ||
+                    (Poe2CampaignSpeedrunRouter.EnableLegacyInterludeRoutes &&
+                     ((area.Id.StartsWith("P1_", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(act2Wp) || (!act2Wp.StartsWith("P1_", StringComparison.OrdinalIgnoreCase) && !act2Wp.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) && !act2Wp.StartsWith("P3_", StringComparison.OrdinalIgnoreCase)))) ||
+                      (area.Id.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(act2Wp) || (!act2Wp.StartsWith("P1_", StringComparison.OrdinalIgnoreCase) && !act2Wp.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) && !act2Wp.StartsWith("P3_", StringComparison.OrdinalIgnoreCase)))) ||
+                      (area.Id.StartsWith("P3_", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(act2Wp) || (!act2Wp.StartsWith("P1_", StringComparison.OrdinalIgnoreCase) && !act2Wp.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) && !act2Wp.StartsWith("P3_", StringComparison.OrdinalIgnoreCase)))))) ||
+                    (string.Equals(area.Id, "G4_town", StringComparison.OrdinalIgnoreCase) &&
+                     (string.IsNullOrEmpty(act2Wp) || (!act2Wp.StartsWith("G4_", StringComparison.OrdinalIgnoreCase) && (act2Target == null || act2Target.Act < 5))));
                 bool wpMatchesTargetOrParent = Poe2CampaignSpeedrunRouter.IsUnlockedWaypointOnTargetBranch(act2Target, act2Wp);
                 if (!TrialOfChaosTask.IsActivelySeekingTempleOfChaos() &&
                     !SekhemasTrialTask.IsActivelySeekingSekhemas() &&
@@ -1260,11 +1268,46 @@ namespace ForbiddenRitesSuite.Bot
                     }
                 }
 
+                // PoE2 1.0.0 Acts 5-6 Towns & post-Kingsmarch (G4_town) config-driven exit handler
+                bool inAct5Or6TownHook = !Poe2CampaignSpeedrunRouter.EnableLegacyInterludeRoutes &&
+                    (Poe2CampaignSpeedrunRouter.IsConfiguredAct5Or6Town(area.Id) ||
+                     (area.Act >= 5 && area.IsTown && !Poe2CampaignSpeedrunRouter.IsLegacyInterludeAreaId(area.Id)) ||
+                     (string.Equals(area.Id, "G4_town", StringComparison.OrdinalIgnoreCase) && act2Target != null && act2Target.Act >= 5));
+                if (inAct5Or6TownHook && (allowFallbackTownFootExit || string.Equals(act2Wp, area.Id, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var act56Exit = LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
+                        .Where(t => t != null && t.IsValid && t.IsTargetable &&
+                                    !(t.Name ?? string.Empty).Contains("Hideout", StringComparison.OrdinalIgnoreCase) &&
+                                    !(t.Name ?? string.Empty).Contains("Gateway", StringComparison.OrdinalIgnoreCase) &&
+                                    !(t.Name ?? string.Empty).Contains("Ziggurat Encampment", StringComparison.OrdinalIgnoreCase) &&
+                                    !Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(t.Name))
+                        .OrderByDescending(t => act2Target != null && !string.IsNullOrEmpty(act2Target.AreaName) &&
+                                                (t.Name ?? string.Empty).Contains(act2Target.AreaName, StringComparison.OrdinalIgnoreCase))
+                        .ThenBy(t => t.Distance)
+                        .FirstOrDefault();
+
+                    if (act56Exit != null)
+                    {
+                        await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.WorldUi.IsOpened, 250, 1, "TownQuestTask.Act56Exit");
+                        if (myPos.Distance(act56Exit.Position) > 16f)
+                        {
+                            PlayerMoverManager.Current?.MoveTowards(act56Exit.Position);
+                            await Coroutine.Sleep(50);
+                            return true;
+                        }
+                        Log.InfoFormat("[TownQuestTask] Taking 1.0.0 Acts 5-6 town exit '{0}'...", act56Exit.Name);
+                        await Coroutines.InteractWith(act56Exit, false);
+                        await Coroutine.Sleep(800);
+                        return true;
+                    }
+                }
+
                 // Interlude Towns (P1_Town The Refuge, P2_Town The Khari Bazaar, P3_Town The Glade):
-                // P2_1 and P3_1 have has_waypoint=false, so foot-exits via AreaTransition are mandatory!
-                if (string.Equals(area.Id, "P1_Town", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(area.Id, "P2_Town", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(area.Id, "P3_Town", StringComparison.OrdinalIgnoreCase))
+                // Only active when Poe2CampaignSpeedrunRouter.EnableLegacyInterludeRoutes is explicitly true.
+                if (Poe2CampaignSpeedrunRouter.EnableLegacyInterludeRoutes &&
+                    (string.Equals(area.Id, "P1_Town", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(area.Id, "P2_Town", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(area.Id, "P3_Town", StringComparison.OrdinalIgnoreCase)))
                 {
                     if (allowFallbackTownFootExit || string.Equals(act2Wp, area.Id, StringComparison.OrdinalIgnoreCase))
                     {
@@ -1319,9 +1362,13 @@ namespace ForbiddenRitesSuite.Bot
                 ?.Select(q => $"{q.Title}: {q.Content}")
                 .ToList() ?? new List<string>();
 
+            // Act 1 G1_town: in PoE2 1.0.0, 'Finding the Forge' starts from Renly after healing the Hooded One in Clearfell (G1_town)
             bool questWantsRenly = questTexts.Any(t =>
                 t.Contains("Blacksmith", StringComparison.OrdinalIgnoreCase) ||
-                t.Contains("Renly", StringComparison.OrdinalIgnoreCase));
+                t.Contains("Renly", StringComparison.OrdinalIgnoreCase) ||
+                (t.Contains("Finding the Forge", StringComparison.OrdinalIgnoreCase) &&
+                 !t.Contains("Ogham Village", StringComparison.OrdinalIgnoreCase) &&
+                 !t.Contains("Smithing Tools", StringComparison.OrdinalIgnoreCase)));
 
             bool clearfellUnlocked = questTexts.Any(t =>
                 t.Contains("Travel through Clearfell", StringComparison.OrdinalIgnoreCase) ||

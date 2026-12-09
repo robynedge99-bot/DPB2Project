@@ -305,15 +305,15 @@ namespace ForbiddenRitesSuite.Bot
             string s = raw.Trim().ToLowerInvariant();
             return s switch
             {
-                "exalt" or "exalted" or "exalted orb" or "exalted orbs" or "ex" => "Exalted Orb",
-                "divine" or "div" or "divine orb" or "divine orbs" => "Divine Orb",
+                "exalt" or "exalts" or "exalted" or "exalted orb" or "exalted orbs" or "ex" => "Exalted Orb",
+                "divine" or "divines" or "div" or "divine orb" or "divine orbs" => "Divine Orb",
                 "chaos" or "chaos orb" or "chaos orbs" or "c" => "Chaos Orb",
-                "regal" or "regal orb" or "regal orbs" => "Regal Orb",
-                "alchemy" or "alch" or "orb of alchemy" => "Orb of Alchemy",
-                "vaal" or "vaal orb" or "vaal orbs" => "Vaal Orb",
-                "annul" or "annulment" or "orb of annulment" => "Orb of Annulment",
-                "chance" or "orb of chance" => "Orb of Chance",
-                "mirror" or "mirror of kalandra" => "Mirror of Kalandra",
+                "regal" or "regals" or "regal orb" or "regal orbs" => "Regal Orb",
+                "alchemy" or "alch" or "alchs" or "orb of alchemy" => "Orb of Alchemy",
+                "vaal" or "vaals" or "vaal orb" or "vaal orbs" => "Vaal Orb",
+                "annul" or "annuls" or "annulment" or "orb of annulment" => "Orb of Annulment",
+                "chance" or "chances" or "orb of chance" => "Orb of Chance",
+                "mirror" or "mirrors" or "mirror of kalandra" => "Mirror of Kalandra",
                 "greater exalted orb" => "Greater Exalted Orb",
                 "perfect exalted orb" => "Perfect Exalted Orb",
                 "greater chaos orb" => "Greater Chaos Orb",

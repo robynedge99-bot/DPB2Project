@@ -1,0 +1,297 @@
+# ==============================================================================
+# Path of Exile 2 (1.0.0) — Witch_ED_Lich_1_0_Endgame_CI.filter
+# Stage: Endgame CI 10,000+ ES Strict (Lv 73-100, T15-T16 & Pinnacle Bosses)
+# Build: Witch (Lich) — Essence Drain + Contagion + Soul Extraction (Decay) + Dark Effigy
+# Targets: Chaos Inoculation + Eternal Life + Atziri's Disdain (Gold Circlet),
+#          Windscream (Feathered Sandals), Enfolding Dawn (Pilgrim Vestments),
+#          800+ ES Body Armour (Vile Robe / Sacramental Robe / Feathered Raiment),
+#          250+ ES Focus (Tasalian / Sacred / Leyline Focus), +3/+4 Spell Wands,
+#          180+ ES & 30%+ MS Boots, 150+ ES Gloves, Golden Charm, Rune of Liberation.
+# Note: Font sizes strictly capped at 28-38 to prevent DPB2 ground-label occlusion.
+#       Bounty II is removed in PoE2 1.0.0 and omitted from all Show rules.
+# ==============================================================================
+
+# 1. PINNACLE KEYS, TRIAL KEYS, LOGBOOKS, SPLINTERS & RELICS
+Show
+    Class "Quest" "Instance Local Items" "Inscribed Ultimatum"
+    SetFontSize 36
+    SetTextColor 74 230 58 255
+    SetBorderColor 74 230 58 255
+    SetBackgroundColor 0 40 0 245
+    PlayAlertSound 2 300
+    PlayEffect Green
+    MinimapIcon 0 Green Pentagon
+
+Show
+    BaseType "Barya" "Inscribed Ultimatum" "Relic" "Crisis Fragment" "Breachstone" "Simulacrum" "Audience with the King" "Call of the Shadows" "Arbiter's Ignition" "Cowardly Fate" "Deadly Fate" "Victorious Fate" "Expedition Logbook" "Reliquary Key" "Cryptic Key" "Splinter"
+    SetFontSize 36
+    SetTextColor 180 96 255 255
+    SetBorderColor 180 96 255 255
+    SetBackgroundColor 35 10 60 245
+    PlayAlertSound 2 300
+    PlayEffect Purple
+    MinimapIcon 0 Purple Diamond
+
+# 2. HIGH-TIER 1.0.0 GEMS & UNCUT SPIRIT / HIGH-LEVEL SKILL & SUPPORT GEMS
+Show
+    BaseType "Soul Extraction" "Profane Ritual" "Convalescence" "Decay" "Decaying Hex"
+    SetFontSize 38
+    SetTextColor 255 215 0 255
+    SetBorderColor 255 215 0 255
+    SetBackgroundColor 60 35 0 245
+    PlayAlertSound 1 300
+    PlayEffect Yellow
+    MinimapIcon 0 Yellow Star
+
+Show
+    BaseType "Uncut Spirit Gem" "Spirit Gem"
+    SetFontSize 38
+    SetTextColor 255 215 0 255
+    SetBorderColor 255 215 0 255
+    SetBackgroundColor 60 40 0 245
+    PlayAlertSound 1 300
+    PlayEffect Yellow
+    MinimapIcon 0 Yellow Star
+
+Show
+    BaseType "Uncut Skill Gem" "Uncut Support Gem"
+    ItemLevel >= 75
+    SetFontSize 35
+    SetTextColor 30 220 220 255
+    SetBorderColor 30 220 220 255
+    SetBackgroundColor 0 35 45 240
+    PlayAlertSound 2 300
+    PlayEffect Cyan
+    MinimapIcon 1 Cyan Triangle
+
+Show
+    BaseType "Uncut Skill Gem" "Uncut Support Gem" "Skill Gem" "Support Gem"
+    SetFontSize 31
+    SetTextColor 30 200 200 240
+    SetBorderColor 30 180 180 220
+    SetBackgroundColor 0 25 35 225
+
+# 3. TIER-1 CURRENCY, OMENS, RUNES (RUNE OF LIBERATION / BODY RUNE) & SOCKETABLES
+Show
+    BaseType "Mirror of Kalandra" "Divine Orb" "Perfect Jeweller's Orb" "Greater Jeweller's Orb" "Hinekora's Lock" "Fracturing Orb"
+    SetFontSize 38
+    SetTextColor 255 0 0 255
+    SetBorderColor 255 0 0 255
+    SetBackgroundColor 255 255 255 255
+    PlayAlertSound 6 300
+    PlayEffect Red
+    MinimapIcon 0 Red Star
+
+Show
+    BaseType "Exalted Orb" "Chaos Orb" "Orb of Annulment" "Orb of Chance" "Gemcutter's Prism" "Vaal Orb" "Orb of Alchemy" "Regal Orb" "Artificer's Orb" "Glassblower's Bauble" "Arcanist's Etcher"
+    SetFontSize 36
+    SetTextColor 255 170 0 255
+    SetBorderColor 255 170 0 255
+    SetBackgroundColor 45 25 0 240
+    PlayAlertSound 2 300
+    PlayEffect Orange
+    MinimapIcon 1 Orange Circle
+
+Show
+    BaseType "Rune of Liberation" "Body Rune" "Greater" "Soul Core" "Liquid"
+    SetFontSize 35
+    SetTextColor 255 210 90 255
+    SetBorderColor 255 170 0 255
+    SetBackgroundColor 40 25 5 240
+    PlayAlertSound 2 300
+    PlayEffect Orange
+    MinimapIcon 1 Orange Circle
+
+Show
+    Class "Omen" "Socketable"
+    SetFontSize 32
+    SetTextColor 235 200 135 255
+    SetBorderColor 220 185 120 240
+    SetBackgroundColor 30 22 12 230
+    MinimapIcon 2 Yellow Circle
+
+Show
+    Class "Stackable Currency"
+    BaseType "Lesser Jeweller's Orb" "Essence of" "Catalyst" "Shard" "Tablet" "Idol" "Jawbone" "Cranium" "Collarbone" "Ancient Rib"
+    SetFontSize 31
+    SetTextColor 210 180 120 255
+    SetBorderColor 180 150 95 230
+    SetBackgroundColor 20 16 12 225
+
+Show
+    BaseType "Scroll of Wisdom" "Orb of Transmutation" "Orb of Augmentation" "Scrap" "Whetstone"
+    SetFontSize 28
+    SetTextColor 160 140 100 200
+    SetBorderColor 90 80 60 170
+    SetBackgroundColor 15 12 10 180
+
+# 4. GOLD (COMPACT LABEL FOR FAUSTUS ARBITRAGE & VENDOR FEES)
+Show
+    BaseType "Gold"
+    SetFontSize 28
+    SetTextColor 255 215 100 215
+    SetBorderColor 100 85 35 180
+    SetBackgroundColor 18 16 10 180
+
+# 5. CHARMS (6 CHARM SLOTS — GOLDEN CHARM & TOP ENDGAME UTILITY CHARMS)
+Show
+    BaseType "Golden Charm"
+    SetFontSize 36
+    SetTextColor 255 215 0 255
+    SetBorderColor 255 215 0 255
+    SetBackgroundColor 45 30 0 245
+    PlayAlertSound 2 300
+    PlayEffect Yellow
+    MinimapIcon 1 Yellow Diamond
+
+Show
+    Class "Charm"
+    Rarity = Unique
+    SetFontSize 36
+    SetTextColor 255 150 60 255
+    SetBorderColor 255 150 60 255
+    SetBackgroundColor 55 20 5 245
+    PlayAlertSound 3 300
+    PlayEffect Brown
+    MinimapIcon 0 Brown Star
+
+Show
+    Class "Charm"
+    BaseType "Amethyst Charm" "Antidote Charm" "Thawing Charm" "Grounding Charm" "Staunching Charm" "Stone Charm"
+    Rarity >= Magic
+    SetFontSize 30
+    SetTextColor 160 220 255 240
+    SetBorderColor 130 190 230 220
+    SetBackgroundColor 15 28 40 220
+
+# 6. UNIQUES (ENDGAME TARGETS + ALL UNIQUES FOR RENDERART TRIAGE)
+# Targets: Atziri's Disdain (Gold Circlet), Windscream (Feathered Sandals), Enfolding Dawn (Pilgrim Vestments)
+Show
+    Rarity = Unique
+    BaseType == "Gold Circlet" "Feathered Sandals" "Pilgrim Vestments"
+    SetFontSize 38
+    SetTextColor 255 150 60 255
+    SetBorderColor 255 150 60 255
+    SetBackgroundColor 60 20 5 250
+    PlayAlertSound 3 300
+    PlayEffect Brown
+    MinimapIcon 0 Brown Star
+
+Show
+    Rarity = Unique
+    SetFontSize 35
+    SetTextColor 175 96 37 255
+    SetBorderColor 175 96 37 255
+    SetBackgroundColor 40 15 5 245
+    PlayAlertSound 3 300
+    PlayEffect Brown
+    MinimapIcon 0 Brown Star
+
+# 7. WAYSTONES, TABLETS & JEWELS (STRICT ENDGAME VISIBILITY)
+Show
+    Class "Waystone" "Map Fragments" "Tablet" "Jewel"
+    SetFontSize 35
+    SetTextColor 255 255 255 255
+    SetBorderColor 220 220 255 255
+    SetBackgroundColor 25 25 60 245
+    PlayEffect White
+    MinimapIcon 1 White Square
+
+# 8. EXOTIC BASES & CHANCE ORB BASES
+Show
+    BaseType "Abyssal Signet" "Breach Ring" "Distorted Amulet" "Dusk Amulet" "Dusk Ring" "Gloam Amulet" "Gloam Ring" "Pearlescent Amulet" "Penumbra Amulet" "Penumbra Ring" "Tenebrous Amulet" "Tenebrous Ring" "Two-Stone Ring" "Grasping Mail" "Sacrificial Regalia" "Runemastered" "Runeforged"
+    SetFontSize 35
+    SetTextColor 255 215 0 255
+    SetBorderColor 255 120 0 255
+    SetBackgroundColor 45 20 10 240
+    PlayEffect Orange
+    MinimapIcon 1 Orange Diamond
+
+Show
+    Rarity = Normal
+    BaseType == "Utility Belt" "Heavy Belt" "Gold Ring" "Stellar Amulet"
+    SetFontSize 34
+    SetTextColor 255 200 100 255
+    SetBorderColor 255 200 100 255
+    SetBackgroundColor 35 20 5 235
+    MinimapIcon 2 Yellow Diamond
+
+# 9. ENDGAME JEWELLERY (RARES ALWAYS)
+Show
+    Class "Ring" "Amulet" "Belt"
+    Rarity = Rare
+    SetFontSize 33
+    SetTextColor 255 230 100 255
+    SetBorderColor 255 230 100 255
+    SetBackgroundColor 35 30 10 235
+    MinimapIcon 2 Yellow Diamond
+
+# 10. ENDGAME CASTER WANDS, FOCI, SCEPTRES & RENDING STAFF (ILVL 78+ / 81+)
+Show
+    Class "Wand" "Foci" "Sceptre"
+    Rarity = Rare
+    SetFontSize 35
+    SetTextColor 210 130 255 255
+    SetBorderColor 210 130 255 255
+    SetBackgroundColor 40 15 55 240
+    PlayEffect Purple
+    MinimapIcon 1 Purple Circle
+
+Show
+    BaseType "Withered Wand" "Attuned Wand" "Siphoning Wand" "Volatile Wand" "Bone Wand" "Acrid Wand" "Rending Staff" "Tasalian Focus" "Sacred Focus" "Leyline Focus" "Druidic Focus" "Hallowed Focus" "Magus Focus"
+    ItemLevel >= 81
+    SetFontSize 33
+    SetTextColor 210 170 255 255
+    SetBorderColor 200 160 255 245
+    SetBackgroundColor 30 15 50 235
+    MinimapIcon 2 Purple Circle
+
+# 11. TOP-TIER PURE ENERGY SHIELD BASES (10K+ ES & SLOTMINGATES)
+# Body Armour: 800+ ES targets; Helmet: 300+ ES; Boots: 180+ ES & 30% MS; Gloves: 150+ ES
+Show
+    BaseType "Vile Robe" "Sacramental Robe" "Feathered Raiment" "Flowing Raiment" "Enlightened Robe" "Havoc Raiment" "Arcane Raiment" "Ceremonial Robe" "Adherent's Raiment" "Ancestral Tiara" "Kamasan Tiara" "Sorcerous Tiara" "Skycrown Tiara" "Magus Tiara" "Sekhema Sandals" "Sandsworn Sandals" "Luxurious Slippers" "Bound Sandals" "Elaborate Sandals" "Sirenscale Gloves" "Vaal Gloves" "Opulent Gloves" "Adorned Gloves" "Grim Gloves"
+    Rarity = Rare
+    SetFontSize 35
+    SetTextColor 160 225 255 255
+    SetBorderColor 140 205 255 255
+    SetBackgroundColor 20 40 70 245
+    PlayEffect Blue
+    MinimapIcon 1 Blue Circle
+
+Show
+    BaseType "Vile Robe" "Sacramental Robe" "Feathered Raiment" "Flowing Raiment" "Enlightened Robe" "Ancestral Tiara" "Kamasan Tiara" "Sorcerous Tiara" "Sekhema Sandals" "Sandsworn Sandals" "Luxurious Slippers" "Sirenscale Gloves" "Vaal Gloves" "Opulent Gloves"
+    ItemLevel >= 78
+    SetFontSize 32
+    SetTextColor 145 205 255 255
+    SetBorderColor 120 180 245 235
+    SetBackgroundColor 15 25 45 230
+
+# 12. COMPACT SALVAGE FUEL (QUALITY >= 15 OR 2+ SOCKETS ON CASTER/ES GEAR)
+Show
+    Class "Wand" "Foci" "Sceptre" "Boots" "Gloves" "Helmet"
+    Sockets >= 2
+    SetFontSize 30
+    SetBorderColor 110 185 235 220
+    SetBackgroundColor 15 22 30 220
+
+Show
+    Class "Wand" "Foci" "Sceptre" "Boots" "Gloves" "Helmet"
+    Quality >= 15
+    SetFontSize 30
+    SetBorderColor 110 185 235 220
+    SetBackgroundColor 15 22 30 220
+
+# 13. COMPACT RARES FOR GOLD / REGAL SHARDS (SKIP BULKY OFF-CLASS RARES)
+Show
+    Class "Boots" "Gloves" "Helmet" "Body Armour"
+    BaseType "Robe" "Raiment" "Tiara" "Circlet" "Sandals" "Slippers" "Wraps" "Cuffs" "Gloves"
+    Rarity = Rare
+    ItemLevel >= 75
+    SetFontSize 30
+    SetTextColor 235 235 120 245
+    SetBorderColor 190 190 95 215
+    SetBackgroundColor 22 22 10 215
+
+# 14. HIDE ALL OTHER CLUTTER (OFF-ARCHETYPE NORMAL/MAGIC/LOW RARES)
+Hide
+    Rarity <= Rare

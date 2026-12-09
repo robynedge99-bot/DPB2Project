@@ -62,7 +62,7 @@ namespace ForbiddenRitesMarketApp.Models
     {
         public DateTime GeneratedAtUtc { get; set; }
         public string CharacterName { get; set; } = string.Empty;
-        public string League { get; set; } = "Forbidden Rites";
+        public string League { get; set; } = "Conquerors of Wraeclast";
         public int Level { get; set; }
         public string AreaName { get; set; } = string.Empty;
         public bool IsInGame { get; set; }
@@ -81,6 +81,9 @@ namespace ForbiddenRitesMarketApp.Models
         public int EffectiveGoldReserveFloor { get; set; } = 2000;
         public string ActiveBuildProfile { get; set; } = string.Empty;
         public string ActiveBuildStage { get; set; } = string.Empty;
+        public bool EternalLifeAllocated { get; set; }
+        public bool ChaosInoculationAllocated { get; set; }
+        public Dictionary<string, Dictionary<string, double>> ActiveSlotMinGates { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public List<string> TargetUniques { get; set; } = new();
         public Dictionary<string, double> ActiveStatWeights { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public StashBankrollSnapshot Bankroll { get; set; } = new();
@@ -103,6 +106,9 @@ namespace ForbiddenRitesMarketApp.Models
         public double ExpectedScore { get; set; }
         public double EquippedScore { get; set; }
         public bool IsFlipOrder { get; set; }
+        public bool IsAutoStaged { get; set; }
+        public double MaxExaltBudget { get; set; }
+        public double MaxDivineBudget { get; set; } = -1;
         public double TargetRelistPriceEx { get; set; }
         public double MinProfitEx { get; set; }
         public string Status { get; set; } = "Pending";
@@ -225,5 +231,37 @@ namespace ForbiddenRitesMarketApp.Models
         public string SearchUrl { get; set; } = string.Empty;
         public string PobSummary { get; set; } = string.Empty;
         public string ModsSummary => string.Join(" | ", Listing.AllMods.Take(5));
+    }
+
+    public sealed class UpgradeEvaluationOptions
+    {
+        public string SearchUrl { get; set; } = string.Empty;
+        public int? GoldReserveFloorOverride { get; set; }
+        public double? MaxExaltBudget { get; set; }
+        public double? MaxDivineBudget { get; set; }
+        public double MinScoreDelta { get; set; }
+        public double MinRoiPerExalt { get; set; }
+        public bool RequireHideoutTokenForStaging { get; set; }
+    }
+
+    public sealed class StagedUpgradeAlert
+    {
+        public string AlertId { get; set; } = Guid.NewGuid().ToString("N");
+        public string ItemId { get; set; } = string.Empty;
+        public string SlotName { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public string PriceDisplay { get; set; } = string.Empty;
+        public double NormalizedPriceEx { get; set; }
+        public int GoldFee { get; set; }
+        public double EquippedScore { get; set; }
+        public double CandidateScore { get; set; }
+        public double ScoreDelta { get; set; }
+        public double RoiPerExalt { get; set; }
+        public string ConstraintSummary { get; set; } = string.Empty;
+        public string SearchUrl { get; set; } = string.Empty;
+        public string Status { get; set; } = "Staged";
+        public DateTime DiscoveredUtc { get; set; } = DateTime.UtcNow;
+        public bool HasHideoutToken => Listing != null && !string.IsNullOrWhiteSpace(Listing.HideoutToken);
+        public Trade2ListingItem Listing { get; set; } = new();
     }
 }

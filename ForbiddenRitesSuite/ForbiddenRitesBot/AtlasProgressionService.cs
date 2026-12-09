@@ -84,6 +84,28 @@ namespace ForbiddenRitesSuite.Bot
         public static int CompletedMapsSessionCount { get; private set; }
         public static string CurrentAtlasGoalSummary { get; private set; } = "None";
 
+        // PoE2 1.0.0 Atlas Passive Tree & League Pinnacle constants
+        public const int CoreAtlasMaxPoints = 75;
+        public const int LeaguePinnacleAtlasPoints = 3;
+        public const int ExpeditionLeagueAtlasPoints = 6;
+        public static int LastKnownCoreAtlasPointsAllocated { get; private set; }
+        public static int RemainingCoreAtlasPointsToCap => Math.Max(0, CoreAtlasMaxPoints - LastKnownCoreAtlasPointsAllocated);
+
+        public static void UpdateCoreAtlasPointsAllocated(int allocatedPoints)
+        {
+            LastKnownCoreAtlasPointsAllocated = Math.Clamp(allocatedPoints, 0, CoreAtlasMaxPoints);
+        }
+
+        public static int GetLeaguePinnacleAtlasPointsReward(string leagueName)
+        {
+            if (!string.IsNullOrWhiteSpace(leagueName) &&
+                leagueName.Contains("Expedition", StringComparison.OrdinalIgnoreCase))
+            {
+                return ExpeditionLeagueAtlasPoints;
+            }
+            return LeaguePinnacleAtlasPoints;
+        }
+
         private static readonly string[] TrackedEndgameQuestIds =
         {
             "EndgameQuestInvestigateTower",
@@ -1457,14 +1479,21 @@ namespace ForbiddenRitesSuite.Bot
                    aName.Contains("Enigma", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static bool IsJadoAnomalyNode(AtlasPanel2.AtlasNode n)
+        public static bool IsJadoAnomalyNode(AtlasPanel2.AtlasNode n)
         {
             if (n == null) return false;
-            string aName = n.Area?.Name ?? string.Empty;
-            return aName.Contains("Sealed Vault", StringComparison.OrdinalIgnoreCase) ||
-                   aName.Contains("Jade Isles", StringComparison.OrdinalIgnoreCase) ||
-                   aName.Contains("Sacred Reservoir", StringComparison.OrdinalIgnoreCase) ||
-                   aName.Contains("Derelict Mansion", StringComparison.OrdinalIgnoreCase);
+            return IsJadoAnomalyNode(n.Area?.Name);
+        }
+
+        public static bool IsJadoAnomalyNode(string areaName)
+        {
+            if (string.IsNullOrWhiteSpace(areaName)) return false;
+            return areaName.Contains("Sealed Vault", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Jade Isles", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Sacred Reservoir", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Derelict Mansion", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Patriarch Halls", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Matriarch Halls", StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool IsHildaCampsiteQuestReachStep()

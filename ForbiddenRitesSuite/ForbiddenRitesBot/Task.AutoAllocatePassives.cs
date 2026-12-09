@@ -1336,6 +1336,209 @@ namespace ForbiddenRitesSuite.Bot
             return Array.Empty<DreamPoeBot.Loki.RemoteMemoryObjects.ServerData.PassiveSkillGraphNode>();
         }
 
+        public static bool IsEternalLifeAllocated(bool hasEternalLifeStat, IEnumerable<string> allocatedPassiveNames)
+        {
+            if (hasEternalLifeStat)
+                return true;
+
+            if (allocatedPassiveNames != null)
+            {
+                foreach (string pName in allocatedPassiveNames)
+                {
+                    if (string.IsNullOrWhiteSpace(pName))
+                        continue;
+                    if (pName.Contains("Eternal Life", StringComparison.OrdinalIgnoreCase) ||
+                        pName.Contains("EternalLife", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        public static bool IsEternalLifeAllocated()
+        {
+            try
+            {
+                if (!LokiPoe.IsInGame || LokiPoe.Me == null)
+                    return false;
+
+                bool hasStat = false;
+                try { hasStat = LokiPoe.Me.GetStat(StatTypeGGG.YourLifeCannotChangeWhileYouHaveEnergyShield) > 0; } catch { }
+                if (hasStat)
+                    return true;
+
+                try
+                {
+                    if (LokiPoe.InstanceInfo.HasPassive("Eternal Life") ||
+                        LokiPoe.InstanceInfo.HasPassive("EternalLife"))
+                    {
+                        return true;
+                    }
+                }
+                catch { }
+
+                var names = new List<string>();
+                try
+                {
+                    var passives = LokiPoe.InstanceInfo.PassiveSkills;
+                    if (passives != null)
+                    {
+                        foreach (var p in passives)
+                        {
+                            if (p == null) continue;
+                            if (!string.IsNullOrWhiteSpace(p.Name)) names.Add(p.Name);
+                            if (!string.IsNullOrWhiteSpace(p.Id)) names.Add(p.Id);
+                        }
+                    }
+                }
+                catch { }
+
+                return IsEternalLifeAllocated(false, names);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool CanAllocateChaosInoculation(bool eternalLifeAllocated, int energyShieldMax, int minEsForCi = 7500)
+        {
+            return eternalLifeAllocated && energyShieldMax >= Math.Max(1, minEsForCi);
+        }
+
+        public static bool IsExcludedPassiveNode(string name, string descriptionOrStatText, uint graphId = 0)
+        {
+            BuildProfileDocument activeProfile = null;
+            try
+            {
+                if (ForbiddenRitesSettings.Instance != null)
+                    activeProfile = Poe2BuildProfileEngine.GetActiveProfile(ForbiddenRitesSettings.Instance);
+            }
+            catch { }
+
+            return IsExcludedPassiveNode(name, descriptionOrStatText, graphId, activeProfile);
+        }
+
+        private static string NormalizePassiveMatchText(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return string.Empty;
+            return Regex.Replace(raw, @"[\s_-]+", " ").Trim();
+        }
+
+        public static bool IsExcludedPassiveNode(string name, string descriptionOrStatText, uint graphId, BuildProfileDocument profileOverride)
+        {
+            string normName = NormalizePassiveMatchText(name);
+            if (!string.IsNullOrEmpty(normName) &&
+                (normName.Equals("Withering Disintegration", StringComparison.OrdinalIgnoreCase) ||
+                 normName.Equals("WitheringDisintegration", StringComparison.OrdinalIgnoreCase) ||
+                 normName.Contains("Withering Disintegration", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            string normStat = NormalizePassiveMatchText(descriptionOrStatText);
+            if (!string.IsNullOrEmpty(normStat) &&
+                (normStat.Contains("deal no Damage over Time", StringComparison.OrdinalIgnoreCase) ||
+                 normStat.Contains("deals no Damage over Time", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            if (profileOverride != null)
+            {
+                if (profileOverride.ExcludedPassives != null && !string.IsNullOrEmpty(normName))
+                {
+                    foreach (string excl in profileOverride.ExcludedPassives)
+                    {
+                        string normExcl = NormalizePassiveMatchText(excl);
+                        if (!string.IsNullOrEmpty(normExcl) &&
+                            normName.Equals(normExcl, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                if (graphId > 0 && profileOverride.ExcludedPassiveGraphIds != null &&
+                    profileOverride.ExcludedPassiveGraphIds.Contains((ushort)graphId))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool ShouldAllowPassiveAllocationAtLevel(
+            int level,
+            ForbiddenRitesSettings settings,
+            BuildProfileDocument profile,
+            BuildProfileStage activeStage)
+        {
+            if (level < 70)
+                return true;
+
+            if (settings == null || !settings.AutoLoadBuildProfile || !settings.EnableStageAwareProgression)
+                return false;
+
+            if (profile == null || profile.PassiveTargetNotables == null || profile.PassiveTargetNotables.Count == 0)
+                return false;
+
+            bool hasEndgameStage = (activeStage != null && activeStage.MaxLevel >= 70) ||
+                                   (profile.Stages != null && profile.Stages.Any(s => s != null && s.MaxLevel >= 70));
+            return hasEndgameStage;
+        }
+
+        private static string GetPassiveNodeStatText(ushort graphId)
+        {
+            try
+            {
+                if (!LokiPoe.IsInGame)
+                    return string.Empty;
+
+                var wrapper = LookupAtlasPassiveWrapper(graphId, 0);
+                if (wrapper == null)
+                    return string.Empty;
+
+                var parts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(wrapper.Name))
+                    parts.Add(wrapper.Name);
+                if (!string.IsNullOrWhiteSpace(wrapper.Id))
+                    parts.Add(wrapper.Id);
+                if (wrapper.Stats != null)
+                {
+                    foreach (var st in wrapper.Stats)
+                    {
+                        if (st.Key == null) continue;
+                        if (!string.IsNullOrWhiteSpace(st.Key.Description)) parts.Add(st.Key.Description);
+                        if (!string.IsNullOrWhiteSpace(st.Key.Name)) parts.Add(st.Key.Name);
+                        if (!string.IsNullOrWhiteSpace(st.Key.Id)) parts.Add(st.Key.Id);
+                    }
+                }
+                return string.Join(" | ", parts);
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private static bool IsExcludedPassiveGraphNode(DreamPoeBot.Loki.RemoteMemoryObjects.ServerData.PassiveSkillGraphNode node)
+        {
+            if (node == null)
+                return true;
+
+            string statText = GetPassiveNodeStatText(node.PassiveSkillGraphId);
+            if (!string.IsNullOrWhiteSpace(node.Id))
+                statText = string.IsNullOrEmpty(statText) ? node.Id : $"{node.Id} | {statText}";
+
+            return IsExcludedPassiveNode(node.Name, statText, node.PassiveSkillGraphId);
+        }
+
         private static LokiPoe.InGameState.SkillsUi.AttributeEnum ChooseDynamicAttribute()
         {
             var pc = LokiPoe.Me?.Components?.PlayerComponent;
@@ -1383,11 +1586,14 @@ namespace ForbiddenRitesSuite.Bot
             if (allocatedNodes.Count == 0)
                 return 0;
 
-            bool allowCi = LokiPoe.Me != null && LokiPoe.Me.EnergyShieldMax >= minEsForCi;
+            bool allowCi = LokiPoe.Me != null &&
+                           CanAllocateChaosInoculation(IsEternalLifeAllocated(), LokiPoe.Me.EnergyShieldMax, minEsForCi);
 
             foreach (var targetName in targetNotables)
             {
                 if (string.IsNullOrWhiteSpace(targetName))
+                    continue;
+                if (IsExcludedPassiveNode(targetName, string.Empty))
                     continue;
 
                 bool isCiTarget = string.Equals(targetName, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase);
@@ -1397,6 +1603,7 @@ namespace ForbiddenRitesSuite.Bot
                 var matchingTargets = graph.Values
                     .Where(n => n != null &&
                                 !LokiPoe.InGameState.SkillsUi.IsAscendPassive(n.PassiveSkillGraphId) &&
+                                !IsExcludedPassiveGraphNode(n) &&
                                 string.Equals(n.Name, targetName, StringComparison.OrdinalIgnoreCase))
                     .ToList();
 
@@ -1422,6 +1629,8 @@ namespace ForbiddenRitesSuite.Bot
                         if (next == null) continue;
                         ushort nextId = next.PassiveSkillGraphId;
                         if (visited.Contains(nextId) || LokiPoe.InGameState.SkillsUi.IsAscendPassive(nextId))
+                            continue;
+                        if (IsExcludedPassiveGraphNode(next))
                             continue;
                         if (!allowCi && string.Equals(next.Name, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase))
                             continue;
@@ -1449,6 +1658,8 @@ namespace ForbiddenRitesSuite.Bot
                         ushort nextId = next.PassiveSkillGraphId;
                         if (visited.Contains(nextId) || LokiPoe.InGameState.SkillsUi.IsAscendPassive(nextId))
                             continue;
+                        if (IsExcludedPassiveGraphNode(next))
+                            continue;
                         if (!allowCi && string.Equals(next.Name, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase))
                             continue;
 
@@ -1468,7 +1679,8 @@ namespace ForbiddenRitesSuite.Bot
                     step = prev;
                 }
 
-                if (LokiPoe.InGameState.SkillsUi.CanBeAllocate(step))
+                if (LokiPoe.InGameState.SkillsUi.CanBeAllocate(step) &&
+                    (!graph.TryGetValue(step, out var stepNode) || !IsExcludedPassiveGraphNode(stepNode)))
                 {
                     matchedTargetName = targetName;
                     return step;
@@ -1533,7 +1745,8 @@ namespace ForbiddenRitesSuite.Bot
             if (desiredIds.Count == 0)
                 return offPath;
 
-            bool allowCi = LokiPoe.Me != null && LokiPoe.Me.EnergyShieldMax >= minEsForCi;
+            bool allowCi = LokiPoe.Me != null &&
+                           CanAllocateChaosInoculation(IsEternalLifeAllocated(), LokiPoe.Me.EnergyShieldMax, minEsForCi);
             int totalPointBudget = allocatedIds.Count + Math.Max(0, LokiPoe.InstanceInfo.PassiveSkillPointsAvailable);
 
             // Build the minimal on-path spine from root through targetNotables up to our total point budget
@@ -1541,12 +1754,15 @@ namespace ForbiddenRitesSuite.Bot
             {
                 if (string.IsNullOrWhiteSpace(targetName))
                     continue;
+                if (IsExcludedPassiveNode(targetName, string.Empty))
+                    continue;
                 if (!allowCi && string.Equals(targetName, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 var matchingTargets = graph.Values
                     .Where(n => n != null &&
                                 (n.Id == null || !n.Id.Contains("ascendancy", StringComparison.OrdinalIgnoreCase)) &&
+                                !IsExcludedPassiveGraphNode(n) &&
                                 string.Equals(n.Name, targetName, StringComparison.OrdinalIgnoreCase))
                     .ToList();
 
@@ -1571,6 +1787,7 @@ namespace ForbiddenRitesSuite.Bot
                         ushort nextId = next.PassiveSkillGraphId;
                         if (visited.Contains(nextId)) continue;
                         if (next.Id != null && next.Id.Contains("ascendancy", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (IsExcludedPassiveGraphNode(next)) continue;
                         if (!allowCi && string.Equals(next.Name, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase)) continue;
 
                         visited.Add(nextId);
@@ -1596,6 +1813,7 @@ namespace ForbiddenRitesSuite.Bot
                         ushort nextId = next.PassiveSkillGraphId;
                         if (visited.Contains(nextId)) continue;
                         if (next.Id != null && next.Id.Contains("ascendancy", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (IsExcludedPassiveGraphNode(next)) continue;
                         if (!allowCi && string.Equals(next.Name, "Chaos Inoculation", StringComparison.OrdinalIgnoreCase)) continue;
 
                         visited.Add(nextId);
@@ -1878,20 +2096,19 @@ namespace ForbiddenRitesSuite.Bot
             if (LokiPoe.InGameState.AtlasSkillsUi.IsOpened)
                 return false;
 
-            // Never auto-respec or overwrite the player's custom Endgame passive tree (Level >= 70);
-            // Atlas passive allocation above still runs normally.
-            if (LokiPoe.Me.Level >= 70)
+            var profile = Poe2BuildProfileEngine.GetActiveProfile(ForbiddenRitesSettings.Instance);
+            var activeStage = Poe2BuildProfileEngine.GetActiveStage(ForbiddenRitesSettings.Instance);
+            if (!ShouldAllowPassiveAllocationAtLevel(LokiPoe.Me.Level, ForbiddenRitesSettings.Instance, profile, activeStage))
                 return false;
 
-            var profile = Poe2BuildProfileEngine.GetActiveProfile(ForbiddenRitesSettings.Instance);
             var targetNotables = (profile?.PassiveTargetNotables != null && profile.PassiveTargetNotables.Count > 0)
                 ? (System.Collections.Generic.IReadOnlyList<string>)profile.PassiveTargetNotables
                 : DefaultWitchTargetNotables;
 
             int minEsForCi = profile?.Stages?.Where(s => s.TargetMinEnergyShieldForCI > 0)
                 .Select(s => s.TargetMinEnergyShieldForCI)
-                .DefaultIfEmpty(5500)
-                .Min() ?? 5500;
+                .DefaultIfEmpty(7500)
+                .Min() ?? 7500;
 
             // Cost-effective Hooded One respec in town (only refunds off-path leaf nodes, keeps on-path spine)
             if (await TryRespecOffPathNodesInTown(targetNotables, minEsForCi))
@@ -1960,6 +2177,15 @@ namespace ForbiddenRitesSuite.Bot
                         _loggedPathComplete = true;
                         Log.Info("[AutoAllocatePassivesTask] All reachable build-guide notables are allocated (or gated, e.g. CI). Stopping auto-allocation without random fallback.");
                     }
+                    break;
+                }
+
+                var liveGraph = LokiPoe.InstanceInfo.PassiveSkillGraph;
+                if (liveGraph != null && liveGraph.TryGetValue(targetNode, out var targetGraphNode) &&
+                    IsExcludedPassiveGraphNode(targetGraphNode))
+                {
+                    Log.WarnFormat("[AutoAllocatePassivesTask] Blocked excluded passive node {0} ('{1}') before ChoosePassive.",
+                        targetNode, targetGraphNode?.Name ?? string.Empty);
                     break;
                 }
 

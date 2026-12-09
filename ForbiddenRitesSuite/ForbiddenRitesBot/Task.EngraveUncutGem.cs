@@ -139,9 +139,8 @@ namespace ForbiddenRitesSuite.Bot
         {
             if (string.IsNullOrWhiteSpace(gemName)) return false;
             return GetSocketedGemNames().Any(n =>
-                n.Equals(gemName, StringComparison.OrdinalIgnoreCase) ||
-                n.Contains(gemName, StringComparison.OrdinalIgnoreCase) ||
-                gemName.Contains(n, StringComparison.OrdinalIgnoreCase));
+                MatchesSkillOrConfiguredAlias(n, gemName) ||
+                MatchesSkillOrConfiguredAlias(gemName, n));
         }
         internal static HashSet<string> GetSocketedSupportGemNames()
         {
@@ -188,6 +187,7 @@ namespace ForbiddenRitesSuite.Bot
             { "Essence Drain", 6 },
             { "Dark Effigy", 6 },
             { "Despair", 22 },
+            { "Profane Ritual", 22 },
             { "Temporal Chains", 31 },
             // Spirit Buffs / Reservations
             { "Withering Presence", 10 },
@@ -198,9 +198,45 @@ namespace ForbiddenRitesSuite.Bot
             { "Blink", 58 }
         };
 
-        internal static int GetSkillMinLevel(string skillName)
+        private static bool MatchesSkillOrConfiguredAlias(string candidateName, string skillTarget)
+        {
+            if (string.IsNullOrWhiteSpace(candidateName) || string.IsNullOrWhiteSpace(skillTarget))
+                return false;
+
+            if (IsDecaySupport(skillTarget))
+                return IsDecaySupport(candidateName);
+
+            if (skillTarget.Equals("Soul Extraction", StringComparison.OrdinalIgnoreCase) &&
+                LichDecayRoutineConfig.Current.IsSoulExtractionName(candidateName))
+                return true;
+
+            if (candidateName.Contains(skillTarget, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            return false;
+        }
+
+        private static bool IsDecaySupport(string supportName)
+        {
+            if (string.IsNullOrWhiteSpace(supportName))
+                return false;
+            string trimmed = supportName.Trim();
+            if (trimmed.Contains("Decaying Hex", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return trimmed.Equals("Decay", StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.Equals("Decay Support", StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.StartsWith("Decay ", StringComparison.OrdinalIgnoreCase) ||
+                   LichDecayRoutineConfig.Current.IsDecaySupportName(trimmed);
+        }
+
+        public static int GetSkillMinLevel(string skillName)
         {
             if (string.IsNullOrWhiteSpace(skillName)) return 1;
+            if (LichDecayRoutineConfig.Current.IsSoulExtractionName(skillName) ||
+                skillName.Contains("Soul Extraction", StringComparison.OrdinalIgnoreCase))
+            {
+                return Math.Max(1, LichDecayRoutineConfig.Current.SoulExtractionMinCharLevel);
+            }
             foreach (var kv in SkillMinLevels)
             {
                 if (skillName.Equals(kv.Key, StringComparison.OrdinalIgnoreCase) ||
@@ -210,7 +246,7 @@ namespace ForbiddenRitesSuite.Bot
             return 1;
         }
 
-        internal static void HasMissingUnlockedCoreSkills(out bool needActive, out bool needSpirit)
+        public static void HasMissingUnlockedCoreSkills(out bool needActive, out bool needSpirit)
         {
             int playerLevel = LokiPoe.Me?.Level ?? 1;
             var socketed = GetSocketedGemNames();
@@ -230,14 +266,14 @@ namespace ForbiddenRitesSuite.Bot
             needActive = CoreLichActiveSkills
                 .Where(s => !s.Equals("Sigil of Power", StringComparison.OrdinalIgnoreCase))
                 .Where(s => GetSkillMinLevel(s) <= playerLevel)
-                .Any(s => !socketed.Any(n => n.Contains(s, StringComparison.OrdinalIgnoreCase)) &&
-                          !invCutNames.Any(n => n.Contains(s, StringComparison.OrdinalIgnoreCase)));
+                .Any(s => !socketed.Any(n => MatchesSkillOrConfiguredAlias(n, s)) &&
+                          !invCutNames.Any(n => MatchesSkillOrConfiguredAlias(n, s)));
 
             string[] coreSpiritTargets = { "Withering Presence", "Ravenous Swarm", "Blasphemy", "Convalescence" };
             needSpirit = coreSpiritTargets
                 .Where(s => GetSkillMinLevel(s) <= playerLevel)
-                .Any(s => !socketed.Any(n => n.Contains(s, StringComparison.OrdinalIgnoreCase)) &&
-                          !invCutNames.Any(n => n.Contains(s, StringComparison.OrdinalIgnoreCase)));
+                .Any(s => !socketed.Any(n => MatchesSkillOrConfiguredAlias(n, s)) &&
+                          !invCutNames.Any(n => MatchesSkillOrConfiguredAlias(n, s)));
         }
 
         internal static bool HasAnyOpenSupportSocketOnCoreSkills()
@@ -270,14 +306,14 @@ namespace ForbiddenRitesSuite.Bot
                 var entries = LokiPoe.InGameState.SkillGemPanelUi.Gems;
                 if (entries == null)
                     return false;
-                string[] jewellerTargets = { "Essence Drain", "Contagion", "Dark Effigy" };
+                string[] jewellerTargets = { "Essence Drain", "Soul Extraction", "Contagion", "Dark Effigy", "Profane Ritual" };
                 foreach (var entry in entries)
                 {
                     var it = entry?.Item;
                     if (it == null || !it.IsValid || it.IsCorrupted)
                         continue;
                     string n = it.FullName ?? it.Name ?? string.Empty;
-                    if (!jewellerTargets.Any(t => n.Contains(t, StringComparison.OrdinalIgnoreCase)))
+                    if (!jewellerTargets.Any(t => MatchesSkillOrConfiguredAlias(n, t)))
                         continue;
                     int totalSockets = Math.Max(it.SocketCount, entry.SupportSockets?.Count ?? 0);
                     if (totalSockets > 0 && totalSockets < 3)
@@ -294,8 +330,10 @@ namespace ForbiddenRitesSuite.Bot
         {
             "Contagion",
             "Essence Drain",
+            "Soul Extraction",
             "Dark Effigy",
             "Despair",
+            "Profane Ritual",
             "Temporal Chains",
             "Unearth",
             "Sigil of Power",
@@ -307,6 +345,8 @@ namespace ForbiddenRitesSuite.Bot
             "Essence Drain",
             "Dark Effigy",
             "Despair",
+            "Soul Extraction",
+            "Profane Ritual",
             "Temporal Chains",
             "Unearth",
             "Sigil of Power",
@@ -318,8 +358,10 @@ namespace ForbiddenRitesSuite.Bot
         public static readonly string[] SkillUpgradePriority =
         {
             "Essence Drain",
+            "Soul Extraction",
             "Dark Effigy",
             "Despair",
+            "Profane Ritual",
             "Contagion",
             "Temporal Chains",
             "Unearth",
@@ -335,6 +377,7 @@ namespace ForbiddenRitesSuite.Bot
             "Swift Affliction I",
             "Swift Affliction",
             "Chaos Mastery",
+            "Decay",
             "Withering Touch",
             "Deadly Poison II",
             "Deadly Poison I",
@@ -398,7 +441,6 @@ namespace ForbiddenRitesSuite.Bot
             "Blind II",
             "Blind I",
             "Blind",
-            "Bounty II",
             "Bounty I",
             "Bounty",
             "Execute III",
@@ -589,9 +631,9 @@ namespace ForbiddenRitesSuite.Bot
 
                     string gemName = i.FullName ?? i.Name ?? string.Empty;
                     bool isPreferred =
-                        CoreLichActiveSkills.Any(p => gemName.Contains(p, StringComparison.OrdinalIgnoreCase)) ||
-                        PreferredSpiritSkills.Any(p => gemName.Contains(p, StringComparison.OrdinalIgnoreCase)) ||
-                        PreferredSupportSkills.Any(p => gemName.Contains(p, StringComparison.OrdinalIgnoreCase));
+                        CoreLichActiveSkills.Any(p => MatchesSkillOrConfiguredAlias(gemName, p)) ||
+                        PreferredSpiritSkills.Any(p => MatchesSkillOrConfiguredAlias(gemName, p)) ||
+                        PreferredSupportSkills.Any(p => MatchesSkillOrConfiguredAlias(gemName, p));
                     if (!isPreferred)
                         return false;
 
@@ -745,7 +787,7 @@ namespace ForbiddenRitesSuite.Bot
                         openedPanelThisRun = true;
                     }
 
-                    string[] jewellerTargets = { "Essence Drain", "Dark Effigy", "Despair", "Contagion", "Ravenous Swarm", "Convalescence", "Blasphemy" };
+                    string[] jewellerTargets = { "Essence Drain", "Soul Extraction", "Dark Effigy", "Despair", "Profane Ritual", "Contagion", "Ravenous Swarm", "Convalescence", "Blasphemy" };
                     foreach (var spec in upgradeOrbSpecs)
                     {
                         var orbItem = matchingOrbs.FirstOrDefault(i => string.Equals(i.Name, spec.OrbName, StringComparison.OrdinalIgnoreCase));
@@ -753,11 +795,11 @@ namespace ForbiddenRitesSuite.Bot
 
                         var targetEntry = LokiPoe.InGameState.SkillGemPanelUi.Gems?
                             .Where(e => e?.Item != null && e.Item.IsValid && !e.Item.IsCorrupted && !_attemptedJewellerGemIds.Contains(e.Item.LocalId))
-                            .Where(e => jewellerTargets.Any(t => (e.Item.FullName ?? e.Item.Name ?? string.Empty).Contains(t, StringComparison.OrdinalIgnoreCase)))
+                            .Where(e => jewellerTargets.Any(t => MatchesSkillOrConfiguredAlias(e.Item.FullName ?? e.Item.Name ?? string.Empty, t)))
                             .OrderBy(e =>
                             {
                                 string gn = e.Item.FullName ?? e.Item.Name ?? string.Empty;
-                                int idx = Array.FindIndex(jewellerTargets, t => gn.Contains(t, StringComparison.OrdinalIgnoreCase));
+                                int idx = Array.FindIndex(jewellerTargets, t => MatchesSkillOrConfiguredAlias(gn, t));
                                 return idx >= 0 ? idx : int.MaxValue;
                             })
                             .FirstOrDefault(e =>
@@ -814,9 +856,9 @@ namespace ForbiddenRitesSuite.Bot
                       ((i.FullName ?? i.Name ?? "").Contains("Fireball", StringComparison.OrdinalIgnoreCase)) ||
                       ((i.FullName ?? i.Name ?? "").Contains("Bone Blast", StringComparison.OrdinalIgnoreCase))) ||
                      (inTownOrHideout &&
-                      !CoreLichActiveSkills.Any(s => (i.FullName ?? i.Name ?? "").Contains(s, StringComparison.OrdinalIgnoreCase)) &&
-                      !PreferredSpiritSkills.Any(s => (i.FullName ?? i.Name ?? "").Contains(s, StringComparison.OrdinalIgnoreCase)) &&
-                      !CampaignKeepSpiritSkills.Any(s => (i.FullName ?? i.Name ?? "").Contains(s, StringComparison.OrdinalIgnoreCase)))))
+                      !CoreLichActiveSkills.Any(s => MatchesSkillOrConfiguredAlias(i.FullName ?? i.Name ?? "", s)) &&
+                      !PreferredSpiritSkills.Any(s => MatchesSkillOrConfiguredAlias(i.FullName ?? i.Name ?? "", s)) &&
+                      !CampaignKeepSpiritSkills.Any(s => MatchesSkillOrConfiguredAlias(i.FullName ?? i.Name ?? "", s)))))
                 : null;
 
             if (uncutSkill == null && uncutSpirit == null && uncutSupport == null && unequippedCutGem == null && obsoleteStarter == null)
@@ -892,6 +934,23 @@ namespace ForbiddenRitesSuite.Bot
                     return false;
                 }
 
+                // Snapshot SkillGemPanelUi BEFORE SpiritGemcuttingUi opens (opening Gemcutting closes SkillGemPanelUi)
+                if (_cachedHostGems.Count == 0 && !LokiPoe.InGameState.SkillGemPanelUi.IsOpened)
+                {
+                    LokiPoe.Input.SimulateKeyEvent(Keys.G, true, false, false);
+                    await Coroutine.Sleep(300);
+                    RefreshCachedHostGemsFromOpenPanel();
+                    GetSocketedGemNames();
+                    GetSocketedSupportGemNames();
+                    await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.SkillGemPanelUi.IsOpened, 200, 1, "EngraveUncutGemTask.PreSpiritSnapshotClose");
+                }
+                else if (LokiPoe.InGameState.SkillGemPanelUi.IsOpened)
+                {
+                    RefreshCachedHostGemsFromOpenPanel();
+                    GetSocketedGemNames();
+                    GetSocketedSupportGemNames();
+                }
+
                 invCtrl.UseItem(uncutSpirit.LocalId, true);
                 await Coroutine.Sleep(500);
 
@@ -901,8 +960,14 @@ namespace ForbiddenRitesSuite.Bot
                 if (LokiPoe.InGameState.Gemcutting.SpiritGemcuttingUi.IsOpened)
                 {
                     var spiritCats = LokiPoe.InGameState.Gemcutting.SpiritGemcuttingUi.Category;
-                    var allSpiritCat = spiritCats?.FirstOrDefault(c => c.Name.Contains("All", StringComparison.OrdinalIgnoreCase))
-                                    ?? spiritCats?.FirstOrDefault();
+                    var spiritCatNames = spiritCats?
+                        .Where(c => c != null && !string.IsNullOrWhiteSpace(c.Name))
+                        .Select(c => c.Name)
+                        .ToList() ?? new List<string>();
+                    string primarySpiritCatName = ResolveSpiritFallbackCategory(spiritCatNames, null);
+                    var allSpiritCat = spiritCats?.FirstOrDefault(c => c != null &&
+                        string.Equals(c.Name, primarySpiritCatName, StringComparison.OrdinalIgnoreCase))
+                        ?? spiritCats?.FirstOrDefault();
                     if (allSpiritCat != null)
                     {
                         allSpiritCat.Select();
@@ -926,10 +991,15 @@ namespace ForbiddenRitesSuite.Bot
                     bool hasOpenActiveGemSlot = _cachedHostGems.Count > 0 &&
                         _cachedHostGems.Count < Math.Min(_observedPanelFullAtCount, Math.Max(9, _cachedPanelMaxSlots));
                     int freeSpirit = LokiPoe.Me != null ? (int)LokiPoe.Me.Spirit.Available : 0;
-                    if (hasOpenActiveGemSlot && freeSpirit >= 30)
+
+                    DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade PickMissingPreferredSpirit(
+                        List<DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade> offers,
+                        bool convalescenceOnly)
                     {
                         foreach (var pref in PreferredSpiritSkills)
                         {
+                            if (convalescenceOnly && !pref.Equals("Convalescence", StringComparison.OrdinalIgnoreCase))
+                                continue;
                             if (_failedCutGemNames.Contains(pref))
                                 continue;
                             if (GetSkillMinLevel(pref) > playerLevel)
@@ -939,11 +1009,50 @@ namespace ForbiddenRitesSuite.Bot
                                  pref.Contains("Cast on", StringComparison.OrdinalIgnoreCase)) &&
                                 freeSpirit < 60)
                                 continue;
-                            if (spiritSocketedNames.Any(n => n.Equals(pref, StringComparison.OrdinalIgnoreCase)) ||
-                                spiritInvCutNames.Any(n => n.Equals(pref, StringComparison.OrdinalIgnoreCase)))
+                            if (spiritSocketedNames.Any(n => MatchesSkillOrConfiguredAlias(n, pref)) ||
+                                spiritInvCutNames.Any(n => MatchesSkillOrConfiguredAlias(n, pref)))
                                 continue;
-                            chosenSpirit = spiritOffers.FirstOrDefault(s => s.Name.Equals(pref, StringComparison.OrdinalIgnoreCase));
-                            if (chosenSpirit != null) break;
+                            var match = offers.FirstOrDefault(s => s.Name.Equals(pref, StringComparison.OrdinalIgnoreCase));
+                            if (match != null) return match;
+                        }
+                        return null;
+                    }
+
+                    if (hasOpenActiveGemSlot && freeSpirit >= 30)
+                    {
+                        chosenSpirit = PickMissingPreferredSpirit(spiritOffers, convalescenceOnly: false);
+
+                        // PoE2 1.0: Convalescence was removed from the Witch Spirit page; route via GetSpiritCategorySearchOrder / ResolveSpiritFallbackCategory
+                        if (chosenSpirit == null)
+                        {
+                            var searchOrder = GetSpiritCategorySearchOrder("Convalescence");
+                            string fallbackCatName = ResolveSpiritFallbackCategory(spiritCatNames, "Convalescence");
+                            foreach (string catHint in searchOrder)
+                            {
+                                if (string.Equals(catHint, "All", StringComparison.OrdinalIgnoreCase) &&
+                                    allSpiritCat != null &&
+                                    (allSpiritCat.Name ?? string.Empty).Contains("All", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    continue;
+                                }
+
+                                var targetCat = spiritCats?.FirstOrDefault(c => c != null && !string.IsNullOrWhiteSpace(c.Name) &&
+                                    (string.Equals(c.Name, fallbackCatName, StringComparison.OrdinalIgnoreCase) ||
+                                     c.Name.Contains(catHint, StringComparison.OrdinalIgnoreCase)));
+                                if (targetCat == null || ReferenceEquals(targetCat, allSpiritCat))
+                                    continue;
+
+                                Log.InfoFormat("[EngraveUncutGemTask] Switching SpiritGemcuttingUi category to '{0}' for Convalescence fallback.", targetCat.Name);
+                                targetCat.Select();
+                                await Coroutine.Sleep(250);
+                                var fallbackOffers = LokiPoe.InGameState.Gemcutting.SpiritGemcuttingUi.Skills
+                                    ?.Where(s => s != null && s.CanEngraveOrUpgrade && s.IsVisible)
+                                    .ToList() ?? new List<DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade>();
+                                chosenSpirit = PickMissingPreferredSpirit(fallbackOffers, convalescenceOnly: true)
+                                            ?? PickMissingPreferredSpirit(fallbackOffers, convalescenceOnly: false);
+                                if (chosenSpirit != null)
+                                    break;
+                            }
                         }
                     }
 
@@ -1007,9 +1116,16 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     LokiPoe.Input.SimulateKeyEvent(Keys.G, true, false, false);
                     await Coroutine.Sleep(300);
+                    RefreshCachedHostGemsFromOpenPanel();
                     GetSocketedGemNames();
                     GetSocketedSupportGemNames();
                     await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.SkillGemPanelUi.IsOpened, 200, 1, "EngraveUncutGemTask.PreSupportCacheClose");
+                }
+                else if (LokiPoe.InGameState.SkillGemPanelUi.IsOpened)
+                {
+                    RefreshCachedHostGemsFromOpenPanel();
+                    GetSocketedGemNames();
+                    GetSocketedSupportGemNames();
                 }
 
                 // Never open SupportGemcuttingUi or cut an Uncut Support Gem unless at least one equipped skill
@@ -1025,7 +1141,7 @@ namespace ForbiddenRitesSuite.Bot
                         precheckOwnedSupports.Add(invGemName);
                 }
                 bool anyNeed = precheckOpenHosts.Count > 0 && PreferredSupportSkills.Any(pref =>
-                    !precheckOwnedSupports.Any(n => n.Equals(pref, StringComparison.OrdinalIgnoreCase) || n.Contains(pref, StringComparison.OrdinalIgnoreCase)) &&
+                    !precheckOwnedSupports.Any(n => MatchesSkillOrConfiguredAlias(n, pref)) &&
                     HasCompatibleOpenHostSocketForSupport(pref));
                 if (!anyNeed)
                 {
@@ -1108,13 +1224,16 @@ namespace ForbiddenRitesSuite.Bot
 
                         foreach (var pref in PreferredSupportSkills)
                         {
-                            if (ownedSupports.Any(n => n.Equals(pref, StringComparison.OrdinalIgnoreCase) || n.Contains(pref, StringComparison.OrdinalIgnoreCase)))
+                            if (ownedSupports.Any(n => MatchesSkillOrConfiguredAlias(n, pref)))
                                 continue;
-                            if (host.SocketedSupports.Any(s => s.Contains(pref, StringComparison.OrdinalIgnoreCase)))
+                            if (host.SocketedSupports.Any(s => MatchesSkillOrConfiguredAlias(s, pref)))
                                 continue;
                             if (!HasCompatibleOpenHostSocketForSupport(pref))
                                 continue;
-                            chosenSupport = hostOffers.FirstOrDefault(s => s.Name.Equals(pref, StringComparison.OrdinalIgnoreCase));
+                            chosenSupport = hostOffers.FirstOrDefault(s =>
+                                IsDecaySupport(pref)
+                                    ? IsDecaySupport(s.Name)
+                                    : s.Name.Equals(pref, StringComparison.OrdinalIgnoreCase));
                             if (chosenSupport != null) break;
                         }
                         if (chosenSupport != null) break;
@@ -1136,11 +1255,14 @@ namespace ForbiddenRitesSuite.Bot
                                      ?? new List<DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade>();
                         foreach (var pref in PreferredSupportSkills)
                         {
-                            if (ownedSupports.Any(n => n.Equals(pref, StringComparison.OrdinalIgnoreCase) || n.Contains(pref, StringComparison.OrdinalIgnoreCase)))
+                            if (ownedSupports.Any(n => MatchesSkillOrConfiguredAlias(n, pref)))
                                 continue;
                             if (!HasCompatibleOpenHostSocketForSupport(pref))
                                 continue;
-                            chosenSupport = offers.FirstOrDefault(s => s.Name.Equals(pref, StringComparison.OrdinalIgnoreCase));
+                            chosenSupport = offers.FirstOrDefault(s =>
+                                IsDecaySupport(pref)
+                                    ? IsDecaySupport(s.Name)
+                                    : s.Name.Equals(pref, StringComparison.OrdinalIgnoreCase));
                             if (chosenSupport != null) break;
                         }
                     }
@@ -1312,11 +1434,11 @@ namespace ForbiddenRitesSuite.Bot
                     continue;
                 if (!CanSocketOrReplaceInPanel(pref))
                     continue;
-                if (socketedNames.Any(n => n.Equals(pref, StringComparison.OrdinalIgnoreCase)) ||
-                    invCutNames.Any(n => n.Equals(pref, StringComparison.OrdinalIgnoreCase)))
+                if (socketedNames.Any(n => MatchesSkillOrConfiguredAlias(n, pref)) ||
+                    invCutNames.Any(n => MatchesSkillOrConfiguredAlias(n, pref)))
                     continue;
 
-                targetSkill = skills.FirstOrDefault(s => s.Name.Equals(pref, StringComparison.OrdinalIgnoreCase));
+                targetSkill = skills.FirstOrDefault(s => MatchesSkillOrConfiguredAlias(s.Name, pref));
                 if (targetSkill != null) break;
             }
 
@@ -1340,11 +1462,11 @@ namespace ForbiddenRitesSuite.Bot
                         continue;
                     if (!CanSocketOrReplaceInPanel(pref))
                         continue;
-                    if (socketedNames.Any(n => n.Equals(pref, StringComparison.OrdinalIgnoreCase)) ||
-                        invCutNames.Any(n => n.Equals(pref, StringComparison.OrdinalIgnoreCase)))
+                    if (socketedNames.Any(n => MatchesSkillOrConfiguredAlias(n, pref)) ||
+                        invCutNames.Any(n => MatchesSkillOrConfiguredAlias(n, pref)))
                         continue;
 
-                    targetSkill = allSkills.FirstOrDefault(s => s.Name.Equals(pref, StringComparison.OrdinalIgnoreCase));
+                    targetSkill = allSkills.FirstOrDefault(s => MatchesSkillOrConfiguredAlias(s.Name, pref));
                     if (targetSkill != null) break;
                 }
             }
@@ -1362,9 +1484,9 @@ namespace ForbiddenRitesSuite.Bot
                         .ToList() ?? new List<DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade>();
                     foreach (var pref in SkillUpgradePriority)
                     {
-                        if (!socketedNames.Any(n => n.Equals(pref, StringComparison.OrdinalIgnoreCase)))
+                        if (!socketedNames.Any(n => MatchesSkillOrConfiguredAlias(n, pref)))
                             continue;
-                        targetSkill = upgradeSkills.FirstOrDefault(s => s.Name.Equals(pref, StringComparison.OrdinalIgnoreCase));
+                        targetSkill = upgradeSkills.FirstOrDefault(s => MatchesSkillOrConfiguredAlias(s.Name, pref));
                         if (targetSkill != null) break;
                     }
                 }
@@ -1583,7 +1705,7 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
-        private static int GetGemBuildPriority(string gemName)
+        public static int GetGemBuildPriority(string gemName)
         {
             if (string.IsNullOrWhiteSpace(gemName))
                 return 0;
@@ -1591,9 +1713,12 @@ namespace ForbiddenRitesSuite.Bot
             if (gemName.Contains("Contagion", StringComparison.OrdinalIgnoreCase)) return 100;
             if (gemName.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 98;
             if (gemName.Contains("Withering Presence", StringComparison.OrdinalIgnoreCase)) return 95;
+            if (gemName.Contains("Soul Extraction", StringComparison.OrdinalIgnoreCase) ||
+                LichDecayRoutineConfig.Current.IsSoulExtractionName(gemName)) return 94;
             if (gemName.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 92;
             if (gemName.Contains("Despair", StringComparison.OrdinalIgnoreCase)) return 90;
             if (gemName.Contains("Grim Feast", StringComparison.OrdinalIgnoreCase)) return 88;
+            if (gemName.Contains("Profane Ritual", StringComparison.OrdinalIgnoreCase)) return 86;
             if (gemName.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 85;
             if (gemName.Contains("Bone Offering", StringComparison.OrdinalIgnoreCase)) return 80;
             if (gemName.Contains("Sigil of Power", StringComparison.OrdinalIgnoreCase)) return 75;
@@ -1655,11 +1780,32 @@ namespace ForbiddenRitesSuite.Bot
             return true;
         }
 
-        /// <summary>
-        /// Priority 4: Multi-socket Support Gem linker â€” finds the best equipped host skill gem in SkillGemPanelUi
-        /// that has an open SupportSocket index (0..4) and is compatible with the support gem.
-        /// </summary>
-        private static bool HasCompatibleOpenHostSocketForSupport(string supportName)
+        public static IReadOnlyList<string> GetSpiritCategorySearchOrder(string spiritSkillName)
+        {
+            if (!string.IsNullOrWhiteSpace(spiritSkillName) &&
+                spiritSkillName.Contains("Convalescence", StringComparison.OrdinalIgnoreCase))
+            {
+                return new[] { "All", "Sorceress" };
+            }
+            return new[] { "All" };
+        }
+
+        public static string ResolveSpiritFallbackCategory(IEnumerable<string> availableCategories, string spiritSkillName)
+        {
+            if (availableCategories == null)
+                return null;
+            var list = availableCategories.Where(c => !string.IsNullOrWhiteSpace(c)).ToList();
+            if (!string.IsNullOrWhiteSpace(spiritSkillName) &&
+                spiritSkillName.Contains("Convalescence", StringComparison.OrdinalIgnoreCase))
+            {
+                var sorc = list.FirstOrDefault(c => c.Contains("Sorceress", StringComparison.OrdinalIgnoreCase));
+                if (sorc != null)
+                    return sorc;
+            }
+            return list.FirstOrDefault(c => c.Contains("All", StringComparison.OrdinalIgnoreCase)) ?? list.FirstOrDefault();
+        }
+
+        public static bool HasCompatibleOpenHostSocketForSupport(string supportName)
         {
             if (FindBestHostGemForSupport(supportName, out _) != null)
                 return true;
@@ -1667,13 +1813,14 @@ namespace ForbiddenRitesSuite.Bot
             if (_cachedHostGems.Count == 0)
                 return false;
 
+            bool isDecaySupport = IsDecaySupport(supportName);
             bool requiresHit = supportName != null &&
                                (supportName.Contains("Controlled Destruction", StringComparison.OrdinalIgnoreCase) ||
                                 supportName.Contains("Pierce", StringComparison.OrdinalIgnoreCase) ||
                                 supportName.Contains("Multiple Projectiles", StringComparison.OrdinalIgnoreCase));
 
             bool isUnleash = supportName != null && supportName.Contains("Unleash", StringComparison.OrdinalIgnoreCase);
-            bool isSpellOnlySupport = requiresHit || isUnleash || (supportName != null &&
+            bool isSpellOnlySupport = isDecaySupport || requiresHit || isUnleash || (supportName != null &&
                 (supportName.Contains("Swift Affliction", StringComparison.OrdinalIgnoreCase) ||
                  supportName.Contains("Efficacy", StringComparison.OrdinalIgnoreCase) ||
                  supportName.Contains("Faster Casting", StringComparison.OrdinalIgnoreCase) ||
@@ -1739,7 +1886,7 @@ namespace ForbiddenRitesSuite.Bot
                     continue;
 
                 if (!string.IsNullOrWhiteSpace(supportName) &&
-                    g.SocketedSupports.Any(s => s.Contains(supportName, StringComparison.OrdinalIgnoreCase)))
+                    g.SocketedSupports.Any(s => MatchesSkillOrConfiguredAlias(s, supportName)))
                     continue;
 
                 if (g.TotalSockets <= 0 || g.SocketedSupports.Count < g.TotalSockets)
@@ -1802,7 +1949,7 @@ namespace ForbiddenRitesSuite.Bot
                 if (!IsSupportCompatibleWithWeaponSkill(supportName, target))
                     continue;
                 if (_weaponSkillSocketedSupports.TryGetValue(target, out var already) &&
-                    already.Any(s => s.Contains(supportName, StringComparison.OrdinalIgnoreCase)))
+                    already.Any(s => MatchesSkillOrConfiguredAlias(s, supportName)))
                     continue;
 
                 var row = FindVisibleSkillRowByName(root, target, 0);
@@ -1870,10 +2017,19 @@ namespace ForbiddenRitesSuite.Bot
             return null;
         }
 
-        private static bool IsSupportCompatibleWithHostName(string supportName, string hostName)
+        public static bool IsSupportCompatibleWithHostName(string supportName, string hostName)
         {
             if (string.IsNullOrWhiteSpace(supportName) || string.IsNullOrWhiteSpace(hostName))
                 return false;
+
+            if (IsDecaySupport(supportName))
+            {
+                return hostName.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase) ||
+                       hostName.Contains("Contagion", StringComparison.OrdinalIgnoreCase) ||
+                       hostName.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase) ||
+                       hostName.Contains("Profane Ritual", StringComparison.OrdinalIgnoreCase) ||
+                       hostName.Contains("Unearth", StringComparison.OrdinalIgnoreCase);
+            }
 
             bool isPersistentAuraSupport =
                 supportName.Contains("Clarity", StringComparison.OrdinalIgnoreCase) ||
@@ -2007,18 +2163,21 @@ namespace ForbiddenRitesSuite.Bot
                            supportName.Contains("Swift Affliction", StringComparison.OrdinalIgnoreCase);
                 }
 
-                if (hostName.Contains("Contagion", StringComparison.OrdinalIgnoreCase))
+                if (hostName.Contains("Contagion", StringComparison.OrdinalIgnoreCase) ||
+                    hostName.Contains("Profane Ritual", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (supportName.Contains("Controlled Destruction", StringComparison.OrdinalIgnoreCase) ||
-                        supportName.Contains("Pierce", StringComparison.OrdinalIgnoreCase) ||
+                    if (supportName.Contains("Pierce", StringComparison.OrdinalIgnoreCase) ||
                         supportName.Contains("Multiple Projectiles", StringComparison.OrdinalIgnoreCase) ||
                         supportName.Contains("Chain", StringComparison.OrdinalIgnoreCase) ||
-                        supportName.Contains("Poison", StringComparison.OrdinalIgnoreCase) ||
-                        supportName.Contains("Execute", StringComparison.OrdinalIgnoreCase) ||
-                        supportName.Contains("Extraction", StringComparison.OrdinalIgnoreCase) ||
-                        supportName.Contains("Ignite", StringComparison.OrdinalIgnoreCase) ||
                         supportName.Contains("Fortress", StringComparison.OrdinalIgnoreCase) ||
                         supportName.Contains("Runeforged Blades", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    if (hostName.Contains("Contagion", StringComparison.OrdinalIgnoreCase) &&
+                        (supportName.Contains("Controlled Destruction", StringComparison.OrdinalIgnoreCase) ||
+                         supportName.Contains("Poison", StringComparison.OrdinalIgnoreCase) ||
+                         supportName.Contains("Execute", StringComparison.OrdinalIgnoreCase) ||
+                         supportName.Contains("Extraction", StringComparison.OrdinalIgnoreCase) ||
+                         supportName.Contains("Ignite", StringComparison.OrdinalIgnoreCase)))
                         return false;
                 }
             }
@@ -2026,18 +2185,14 @@ namespace ForbiddenRitesSuite.Bot
             return true;
         }
 
-        private static LokiPoe.InGameState.SkillGemPanelUi.SkillGemEntry FindBestHostGemForSupport(
-            string supportName,
-            out int openSocketIndex,
-            InventoryControlWrapper gemCtrl = null,
-            HashSet<int> excludeHostIds = null)
+        public static int ScoreHostGemForSupport(string supportName, string hostName)
         {
-            openSocketIndex = 0;
-            var allGems = LokiPoe.InGameState.SkillGemPanelUi.Gems?.Where(g => g?.Item != null).ToList();
-            if (allGems == null || allGems.Count == 0)
-                return null;
+            if (!IsSupportCompatibleWithHostName(supportName, hostName))
+                return int.MinValue;
 
             string sup = supportName ?? string.Empty;
+            string n = hostName ?? string.Empty;
+            bool isDecay = IsDecaySupport(sup);
             bool isUnleash = sup.Contains("Unleash", StringComparison.OrdinalIgnoreCase);
             bool isControlledDestruction = sup.Contains("Controlled Destruction", StringComparison.OrdinalIgnoreCase);
             bool isMagnifiedArea = sup.Contains("Magnified Area", StringComparison.OrdinalIgnoreCase);
@@ -2053,109 +2208,137 @@ namespace ForbiddenRitesSuite.Bot
             bool isTotemOrPoisonHit = sup.Contains("Execute", StringComparison.OrdinalIgnoreCase) ||
                                       sup.Contains("Deadly Poison", StringComparison.OrdinalIgnoreCase);
 
+            if (isDecay)
+            {
+                if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 100;
+                if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 95;
+                if (n.Contains("Contagion", StringComparison.OrdinalIgnoreCase)) return 92;
+                if (n.Contains("Profane Ritual", StringComparison.OrdinalIgnoreCase)) return 90;
+                if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 75;
+                return 40;
+            }
+            if (isUnleash)
+            {
+                if (n.Contains("Contagion", StringComparison.OrdinalIgnoreCase)) return 100;
+                if (n.Contains("Profane Ritual", StringComparison.OrdinalIgnoreCase)) return 90;
+                if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 85;
+                if (n.Contains("Entangle", StringComparison.OrdinalIgnoreCase)) return 80;
+                if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 70;
+                return 40;
+            }
+            if (isControlledDestruction)
+            {
+                if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 100;
+                if (LichDecayRoutineConfig.Current.IsSoulExtractionName(n)) return 95;
+                if (n.Contains("Frost Bomb", StringComparison.OrdinalIgnoreCase)) return 90;
+                if (n.Contains("Profane Ritual", StringComparison.OrdinalIgnoreCase)) return 85;
+                if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 80;
+                if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 35;
+                return 50;
+            }
+            if (isMagnifiedArea)
+            {
+                if (n.Contains("Contagion", StringComparison.OrdinalIgnoreCase)) return 100;
+                if (n.Contains("Profane Ritual", StringComparison.OrdinalIgnoreCase)) return 95;
+                if (n.Contains("Despair", StringComparison.OrdinalIgnoreCase)) return 92;
+                if (n.Contains("Blasphemy", StringComparison.OrdinalIgnoreCase)) return 90;
+                if (LichDecayRoutineConfig.Current.IsSoulExtractionName(n)) return 88;
+                if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 85;
+                if (n.Contains("Frost Bomb", StringComparison.OrdinalIgnoreCase)) return 80;
+                if (n.Contains("Ravenous Swarm", StringComparison.OrdinalIgnoreCase)) return 75;
+                if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 60;
+                if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 10;
+                return 50;
+            }
+            if (isProlongedDuration)
+            {
+                if (n.Contains("Contagion", StringComparison.OrdinalIgnoreCase)) return 100;
+                if (n.Contains("Profane Ritual", StringComparison.OrdinalIgnoreCase)) return 96;
+                if (n.Contains("Despair", StringComparison.OrdinalIgnoreCase)) return 92;
+                if (n.Contains("Convalescence", StringComparison.OrdinalIgnoreCase)) return 90;
+                if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 86;
+                if (n.Contains("Ravenous Swarm", StringComparison.OrdinalIgnoreCase)) return 84;
+                if (n.Contains("Withering Presence", StringComparison.OrdinalIgnoreCase)) return 82;
+                if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 75;
+                if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 35;
+                return 50;
+            }
+            if (isCooldownSupport)
+            {
+                if (n.Contains("Convalescence", StringComparison.OrdinalIgnoreCase)) return 100;
+                if (n.Contains("Blink", StringComparison.OrdinalIgnoreCase)) return 90;
+                if (n.Contains("Frost Bomb", StringComparison.OrdinalIgnoreCase)) return 80;
+                if (n.Contains("Sigil of Power", StringComparison.OrdinalIgnoreCase)) return 70;
+                return 40;
+            }
+            if (isMinionSupport)
+            {
+                if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 100;
+                if (n.Contains("Skeletal", StringComparison.OrdinalIgnoreCase)) return 85;
+                return 40;
+            }
+            if (isSlowPotency)
+            {
+                if (n.Contains("Blasphemy", StringComparison.OrdinalIgnoreCase)) return 100;
+                if (n.Contains("Temporal Chains", StringComparison.OrdinalIgnoreCase)) return 95;
+                if (n.Contains("Entangle", StringComparison.OrdinalIgnoreCase)) return 85;
+                if (n.Contains("Frost Bomb", StringComparison.OrdinalIgnoreCase)) return 80;
+                return 40;
+            }
+            if (isSwarmUtility)
+            {
+                if (n.Contains("Ravenous Swarm", StringComparison.OrdinalIgnoreCase)) return 100;
+                if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 85;
+                if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 80;
+                if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 40;
+                return 50;
+            }
+            if (isTotemOrPoisonHit)
+            {
+                if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 100;
+                if (LichDecayRoutineConfig.Current.IsSoulExtractionName(n) && sup.Contains("Execute", StringComparison.OrdinalIgnoreCase)) return 95;
+                if (n.Contains("Ravenous Swarm", StringComparison.OrdinalIgnoreCase) && sup.Contains("Poison", StringComparison.OrdinalIgnoreCase)) return 90;
+                if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 80;
+                if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 40;
+                return 50;
+            }
+            if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 100;
+            if (LichDecayRoutineConfig.Current.IsSoulExtractionName(n)) return 94;
+            if (n.Contains("Contagion", StringComparison.OrdinalIgnoreCase)) return 90;
+            if (n.Contains("Ravenous Swarm", StringComparison.OrdinalIgnoreCase) &&
+                (sup.Contains("Poison", StringComparison.OrdinalIgnoreCase) ||
+                 sup.Contains("Withering Touch", StringComparison.OrdinalIgnoreCase) ||
+                 sup.Contains("Concentrated Area", StringComparison.OrdinalIgnoreCase) ||
+                 sup.Contains("Swift Affliction", StringComparison.OrdinalIgnoreCase)))
+                return 88;
+            if (n.Contains("Profane Ritual", StringComparison.OrdinalIgnoreCase)) return 87;
+            if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 85;
+            if (n.Contains("Frost Bomb", StringComparison.OrdinalIgnoreCase)) return 82;
+            if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 80;
+            if (n.Contains("Despair", StringComparison.OrdinalIgnoreCase)) return 75;
+            if ((sup.Contains("Vitality", StringComparison.OrdinalIgnoreCase) ||
+                 sup.Contains("Cool Headed", StringComparison.OrdinalIgnoreCase) ||
+                 sup.Contains("Strong Hearted", StringComparison.OrdinalIgnoreCase)) &&
+                n.Contains("Skeletal Warrior", StringComparison.OrdinalIgnoreCase))
+                return 95;
+            return 50;
+        }
+
+        private static LokiPoe.InGameState.SkillGemPanelUi.SkillGemEntry FindBestHostGemForSupport(
+            string supportName,
+            out int openSocketIndex,
+            InventoryControlWrapper gemCtrl = null,
+            HashSet<int> excludeHostIds = null)
+        {
+            openSocketIndex = 0;
+            var allGems = LokiPoe.InGameState.SkillGemPanelUi.Gems?.Where(g => g?.Item != null).ToList();
+            if (allGems == null || allGems.Count == 0)
+                return null;
+
             // Order preferred host skills per support archetype, strictly filtering incompatible hosts first
             var orderedCandidates = allGems
                 .Where(g => IsSupportCompatibleWithHostName(supportName, g.Item.Name ?? string.Empty))
-                .OrderByDescending(g =>
-                {
-                    string n = g.Item.Name ?? string.Empty;
-                    if (isUnleash)
-                    {
-                        if (n.Contains("Contagion", StringComparison.OrdinalIgnoreCase)) return 100;
-                        if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 85;
-                        if (n.Contains("Entangle", StringComparison.OrdinalIgnoreCase)) return 80;
-                        if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 70;
-                        return 40;
-                    }
-                    if (isControlledDestruction)
-                    {
-                        if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 100;
-                        if (n.Contains("Frost Bomb", StringComparison.OrdinalIgnoreCase)) return 90;
-                        if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 80;
-                        if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 35;
-                        return 50;
-                    }
-                    if (isMagnifiedArea)
-                    {
-                        if (n.Contains("Contagion", StringComparison.OrdinalIgnoreCase)) return 100;
-                        if (n.Contains("Despair", StringComparison.OrdinalIgnoreCase)) return 92;
-                        if (n.Contains("Blasphemy", StringComparison.OrdinalIgnoreCase)) return 90;
-                        if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 85;
-                        if (n.Contains("Frost Bomb", StringComparison.OrdinalIgnoreCase)) return 80;
-                        if (n.Contains("Ravenous Swarm", StringComparison.OrdinalIgnoreCase)) return 75;
-                        if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 60;
-                        if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 10;
-                        return 50;
-                    }
-                    if (isProlongedDuration)
-                    {
-                        if (n.Contains("Contagion", StringComparison.OrdinalIgnoreCase)) return 100;
-                        if (n.Contains("Despair", StringComparison.OrdinalIgnoreCase)) return 92;
-                        if (n.Contains("Convalescence", StringComparison.OrdinalIgnoreCase)) return 90;
-                        if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 86;
-                        if (n.Contains("Ravenous Swarm", StringComparison.OrdinalIgnoreCase)) return 84;
-                        if (n.Contains("Withering Presence", StringComparison.OrdinalIgnoreCase)) return 82;
-                        if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 75;
-                        if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 35;
-                        return 50;
-                    }
-                    if (isCooldownSupport)
-                    {
-                        if (n.Contains("Convalescence", StringComparison.OrdinalIgnoreCase)) return 100;
-                        if (n.Contains("Blink", StringComparison.OrdinalIgnoreCase)) return 90;
-                        if (n.Contains("Frost Bomb", StringComparison.OrdinalIgnoreCase)) return 80;
-                        if (n.Contains("Sigil of Power", StringComparison.OrdinalIgnoreCase)) return 70;
-                        return 40;
-                    }
-                    if (isMinionSupport)
-                    {
-                        if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 100;
-                        if (n.Contains("Skeletal", StringComparison.OrdinalIgnoreCase)) return 85;
-                        return 40;
-                    }
-                    if (isSlowPotency)
-                    {
-                        if (n.Contains("Blasphemy", StringComparison.OrdinalIgnoreCase)) return 100;
-                        if (n.Contains("Temporal Chains", StringComparison.OrdinalIgnoreCase)) return 95;
-                        if (n.Contains("Entangle", StringComparison.OrdinalIgnoreCase)) return 85;
-                        if (n.Contains("Frost Bomb", StringComparison.OrdinalIgnoreCase)) return 80;
-                        return 40;
-                    }
-                    if (isSwarmUtility)
-                    {
-                        if (n.Contains("Ravenous Swarm", StringComparison.OrdinalIgnoreCase)) return 100;
-                        if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 85;
-                        if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 80;
-                        if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 40;
-                        return 50;
-                    }
-                    if (isTotemOrPoisonHit)
-                    {
-                        if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 100;
-                        if (n.Contains("Ravenous Swarm", StringComparison.OrdinalIgnoreCase) && sup.Contains("Poison", StringComparison.OrdinalIgnoreCase)) return 90;
-                        if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 80;
-                        if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 40;
-                        return 50;
-                    }
-                    if (n.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase)) return 100;
-                    if (n.Contains("Contagion", StringComparison.OrdinalIgnoreCase)) return 90;
-                    if (n.Contains("Ravenous Swarm", StringComparison.OrdinalIgnoreCase) &&
-                        (sup.Contains("Poison", StringComparison.OrdinalIgnoreCase) ||
-                         sup.Contains("Withering Touch", StringComparison.OrdinalIgnoreCase) ||
-                         sup.Contains("Concentrated Area", StringComparison.OrdinalIgnoreCase) ||
-                         sup.Contains("Swift Affliction", StringComparison.OrdinalIgnoreCase)))
-                        return 88;
-                    if (n.Contains("Dark Effigy", StringComparison.OrdinalIgnoreCase)) return 85;
-                    if (n.Contains("Frost Bomb", StringComparison.OrdinalIgnoreCase)) return 82;
-                    if (n.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) return 80;
-                    if (n.Contains("Despair", StringComparison.OrdinalIgnoreCase)) return 75;
-                    if ((sup.Contains("Vitality", StringComparison.OrdinalIgnoreCase) ||
-                         sup.Contains("Cool Headed", StringComparison.OrdinalIgnoreCase) ||
-                         sup.Contains("Strong Hearted", StringComparison.OrdinalIgnoreCase)) &&
-                        n.Contains("Skeletal Warrior", StringComparison.OrdinalIgnoreCase))
-                        return 95;
-                    return 50;
-                })
+                .OrderByDescending(g => ScoreHostGemForSupport(supportName, g.Item.Name ?? string.Empty))
                 .ToList();
 
             foreach (var candidate in orderedCandidates)
@@ -2165,7 +2348,7 @@ namespace ForbiddenRitesSuite.Bot
 
                 if (!string.IsNullOrWhiteSpace(supportName) && candidate.Item.SocketedGems != null &&
                     candidate.Item.SocketedGems.Any(sg => sg != null &&
-                        ((sg.FullName ?? sg.Name ?? string.Empty).Contains(supportName, StringComparison.OrdinalIgnoreCase))))
+                        MatchesSkillOrConfiguredAlias(sg.FullName ?? sg.Name ?? string.Empty, supportName)))
                     continue;
 
                 int idx = FindFirstOpenSupportSocketIndex(candidate);

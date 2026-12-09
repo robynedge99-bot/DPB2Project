@@ -186,11 +186,43 @@ namespace ForbiddenRitesSuite.Routine
         private readonly Dictionary<int, Vector2i> _bossSpawnPos = new Dictionary<int, Vector2i>();
         private readonly Dictionary<int, Vector2i> _bossEntryPos = new Dictionary<int, Vector2i>();
         private long _lastDarkEffigyMs;
+        private long _lastProfaneRitualMs;
         private long _lastAnyContagionMs;
         private long _lastEntangleMs;
         private long _lastSigilMs;
         private Vector2i _lastSigilPos = Vector2i.Zero;
         private uint _lastSigilAreaHash;
+        private static readonly Stopwatch _sharedConvalescenceSw = new Stopwatch();
+        private readonly Stopwatch _soulExtractionBurstSw = new Stopwatch();
+
+        public static void NotifyConvalescenceActivated() => _sharedConvalescenceSw.Restart();
+
+        public static bool HasActiveConvalescenceBuff()
+        {
+            try
+            {
+                var auras = LokiPoe.Me?.Auras;
+                if (auras == null)
+                    return false;
+                foreach (var a in auras)
+                {
+                    if (a == null || string.IsNullOrEmpty(a.InternalName))
+                        continue;
+                    if (a.InternalName.Contains("convalescence", StringComparison.OrdinalIgnoreCase) &&
+                        !a.InternalName.Contains("reservation", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static bool CanActivateConvalescenceCooldown(long minCooldownMs = 5000)
+        {
+            return !_sharedConvalescenceSw.IsRunning || _sharedConvalescenceSw.ElapsedMilliseconds >= minCooldownMs;
+        }
 
         private bool IsSigilOfPowerActiveNear(Vector2i pos, long nowMs, out Vector2i sigilPos)
         {
@@ -282,6 +314,8 @@ namespace ForbiddenRitesSuite.Routine
             _lastSigilMs = 0;
             _lastSigilPos = Vector2i.Zero;
             _lastSigilAreaHash = 0;
+            _lastProfaneRitualMs = 0;
+            _soulExtractionBurstSw.Reset();
         }
 
         private int _lastPowerSiphonCullTargetId = -1;
@@ -777,28 +811,34 @@ namespace ForbiddenRitesSuite.Routine
                 return LogicResult.Unprovided;
 
             // 1. Check deployed ground effects & ThreatSense volatile/explosion hazards
+            var decayConfig = LichDecayRoutineConfig.Current;
             if (settings.AvoidGroundHazards && TryFindGroundHazardEscape(myPos, out Vector2i safeSpot, out bool urgentExplosion))
             {
                 bool isCiHazard = LokiPoe.Me.MaxHealth <= 50;
-                bool healthy = isCiHazard
-                    ? LokiPoe.Me.EnergyShieldPercent >= 65f
-                    : (LokiPoe.Me.HealthPercent >= 75f && (LokiPoe.Me.EnergyShieldMax <= 0 || LokiPoe.Me.EnergyShieldPercent >= 40f));
+                bool hasActiveBeamOrGroundDegen = HasActiveBeamOrGroundDegenAura(decayConfig);
                 bool hasHealthyEsBuffer = LokiPoe.Me.EnergyShieldMax >= 300 && LokiPoe.Me.EnergyShieldPercent > 50f;
-                bool fullPoolsForNonUrgent =
-                    (LokiPoe.Me.EnergyShieldMax <= 0 || LokiPoe.Me.EnergyShieldPercent >= 95f) &&
-                    LokiPoe.Me.HealthPercent >= 90f;
-                if (!urgentExplosion &&
-                    (healthy || fullPoolsForNonUrgent || _castsSinceLastKite == 0 || (hasHealthyEsBuffer && IsExternalPoiInteractionActive)))
+                if (ShouldSuppressGroundHazardEscape(
+                        urgentExplosion,
+                        isCiHazard,
+                        LokiPoe.Me.HealthPercent,
+                        LokiPoe.Me.EnergyShieldMax,
+                        LokiPoe.Me.EnergyShieldPercent,
+                        _castsSinceLastKite,
+                        IsExternalPoiInteractionActive,
+                        hasActiveBeamOrGroundDegen))
                 {
                     // Avoid pulling the player off POIs or starving offensive casts on non-urgent ground effects when pools are healthy
                     safeSpot = Vector2i.Zero;
                 }
-                else if (urgentExplosion && !isCiHazard && LokiPoe.Me.HealthPercent >= 65f && _consecutiveEscapes >= 2)
+                else if (urgentExplosion && !isCiHazard && !hasActiveBeamOrGroundDegen && LokiPoe.Me.HealthPercent >= 65f && _consecutiveEscapes >= 2)
                 {
                     // Never allow overlapping ground explosions to chain-abort casts indefinitely when Life is healthy
                     safeSpot = Vector2i.Zero;
                 }
-                bool shouldDodgeHazard = urgentExplosion || (LokiPoe.Me.HealthPercent <= 55f && !hasHealthyEsBuffer);
+                bool shouldDodgeHazard = urgentExplosion ||
+                    (hasActiveBeamOrGroundDegen && LokiPoe.Me.EnergyShieldMax > 0 && LokiPoe.Me.EnergyShieldPercent <= decayConfig.EnergyShieldEscapePercent) ||
+                    (LokiPoe.Me.EnergyShieldMax > 0 && LokiPoe.Me.EnergyShieldPercent <= decayConfig.BlinkTriggerEsPercent) ||
+                    (LokiPoe.Me.HealthPercent <= 55f && !hasHealthyEsBuffer);
                 // Keep non-urgent lingering ground-effect evasion at >=3500ms and urgent explosions >=1200ms so casts aren't starved.
                 long hazardCooldownMs = urgentExplosion ? 1200 : 3500;
                 if (safeSpot != Vector2i.Zero && nowMs - _lastHazardEscapeMs >= hazardCooldownMs)
@@ -1161,18 +1201,30 @@ namespace ForbiddenRitesSuite.Routine
             // 3. ExiledBot2 v0.11.0b Adaptive 3-Mode Positioning (Boss Circling / Escape / Wiggle)
             bool tookBurstHits = RecordPlayerHitWindow(nowMs, 2000, 3);
             int closeHostileCount = hostiles.Count(m => m.Distance <= 28f);
+            int closeHostiles12f = hostiles.Count(m => m.Distance <= 12f);
             float hpPct = LokiPoe.Me.HealthPercent;
             float mpPct = LokiPoe.Me.ManaPercent;
             float esPct = LokiPoe.Me.EnergyShieldMax > 0 ? LokiPoe.Me.EnergyShieldPercent : 100f;
             bool isChaosInoculation = LokiPoe.Me.MaxHealth <= 50;
             bool isHybridOrCi = LokiPoe.Me.EnergyShieldMax >= LokiPoe.Me.MaxHealth * 0.4f;
-            bool esShieldsLowLife = isHybridOrCi && LokiPoe.Me.EnergyShieldMax >= 500 && esPct > 25f;
+            bool hasSignificantEsPool = isChaosInoculation || isHybridOrCi || LokiPoe.Me.EnergyShieldMax >= 300;
+            bool esShieldsLowLife = isHybridOrCi && LokiPoe.Me.EnergyShieldMax >= 500 && esPct > decayConfig.BlinkTriggerEsPercent;
             float effectiveHpPct = isHybridOrCi
                 ? (LokiPoe.Me.EnergyShield + LokiPoe.Me.Health) * 100f / Math.Max(1f, LokiPoe.Me.EnergyShieldMax + LokiPoe.Me.MaxHealth)
                 : hpPct;
+            EvaluateEsDefenseTrigger(
+                LokiPoe.Me.EnergyShieldMax,
+                esPct,
+                closeHostiles12f,
+                decayConfig,
+                out bool esDefensiveTrigger,
+                out bool esBlinkOrDodgeTrigger);
+            esDefensiveTrigger &= hasSignificantEsPool;
+            esBlinkOrDodgeTrigger &= hasSignificantEsPool;
             bool isUniqueBossNearby = hostiles.Any(m => m.Rarity == Rarity.Unique);
             bool forceAdaptiveEscape =
-                (isChaosInoculation ? esPct < 35f : ((!esShieldsLowLife && hpPct < 55f) || (effectiveHpPct < 35f && (esShieldsLowLife || hpPct < 75f)))) ||
+                esDefensiveTrigger ||
+                (isChaosInoculation ? esPct < decayConfig.EnergyShieldEscapePercent : ((!esShieldsLowLife && hpPct < 55f) || (effectiveHpPct < 35f && (esShieldsLowLife || hpPct < 75f)))) ||
                 closeHostileCount >= 6 ||
                 (isUniqueBossNearby && effectiveHpPct < 45f);
 
@@ -1400,10 +1452,12 @@ namespace ForbiddenRitesSuite.Routine
                         }
                     }
 
-                    // If boss closes into dangerous melee reach and is not a Close-Hug boss (e.g., Queen of Filth / Zalmarath), trigger dodge roll away!
+                    bool bossHasProximal = HasProximalIntangibility(activeBoss);
+
+                    // If boss closes into dangerous melee reach and is not a Close-Hug boss (e.g., Queen of Filth / Zalmarath) or Proximal Intangibility, trigger dodge roll away!
                     float dangerJitter = (float)(LokiPoe.Random.NextDouble() * 3.0 - 1.5);
                     float dangerDistance = (profile.PreferredOrbitRadius >= 20 ? 19f : 10f) + dangerJitter;
-                    if (!profile.DisableCloseBackKite && activeBoss.Distance <= dangerDistance && nowMs - _lastKiteMs >= 600)
+                    if (!bossHasProximal && !profile.DisableCloseBackKite && activeBoss.Distance <= dangerDistance && nowMs - _lastKiteMs >= 600)
                     {
                         Vector2i dodgeSpot;
                         bool hasDodge = profile.LateralDodgeOnly
@@ -1428,7 +1482,8 @@ namespace ForbiddenRitesSuite.Routine
                     // Kite/dodge away from close non-boss adds (e.g. Count Geonor's Court Werewolves) even during a boss fight
                     if (closestHostile != null && closestHostile.Id != activeBoss.Id &&
                         closestHostile.Distance <= 12f && nowMs - _lastKiteMs >= 700 &&
-                        TryGetKitePosition(myPos, closestHostile.Position, 22, out Vector2i addKiteSpot, null, sigilAnchorBoss))
+                        TryGetKitePosition(myPos, closestHostile.Position, 22, out Vector2i addKiteSpot, null, sigilAnchorBoss) &&
+                        (!bossHasProximal || addKiteSpot.Distance(activeBoss.Position) <= decayConfig.ProximalIntangibilityMaxDist))
                     {
                         _lastKiteMs = nowMs;
                         Log.DebugFormat("[ForbiddenRitesRoutine] Boss-Add Escape from '{0}' (dist={1:F1}) -> {2}",
@@ -1451,56 +1506,83 @@ namespace ForbiddenRitesSuite.Routine
                         }
                     }
 
-                    // For ranged profiles (radius >= 20), if boss gets closer than desired orbit, proactively back away!
-                    float minKiteBoundary = Math.Max(18f, profile.PreferredOrbitRadius - 4f);
-                    if (profile.PreferredOrbitRadius >= 20 && activeBoss.Distance < minKiteBoundary && nowMs - _lastProactiveKiteMs >= 700)
+                    if (bossHasProximal)
                     {
-                        Vector2i backupSpot = Vector2i.Zero;
-                        bool hasBackup = TryGetKitePosition(myPos, activeBoss.Position, profile.PreferredOrbitRadius, out backupSpot, null, sigilAnchorBoss) &&
-                                         IsSafeFromBackCliffs(activeBoss, backupSpot);
-                        if (!hasBackup && activeBoss.Name != null &&
-                            activeBoss.Name.Contains("Azarian", StringComparison.OrdinalIgnoreCase) &&
-                            _bossSpawnPos.TryGetValue(activeBoss.Id, out var arenaCenter) &&
-                            myPos.Distance(arenaCenter) > 12f)
+                        // Proximal Intangibility override: never kite outside 14f; clamp within 10f-14f and lateral-circle.
+                        if ((activeBoss.Distance > decayConfig.ProximalIntangibilityMaxDist ||
+                             activeBoss.Distance < decayConfig.ProximalIntangibilityMinDist ||
+                             (nowMs - _lastBossOrbitMs >= 750 && _castsSinceLastKite > 0)) &&
+                            nowMs - _lastBossOrbitMs >= 450 &&
+                            TryGetProximalIntangibilityMoveSpot(
+                                myPos,
+                                activeBoss.Position,
+                                decayConfig.ProximalIntangibilityMinDist,
+                                decayConfig.ProximalIntangibilityMaxDist,
+                                out Vector2i proxSpot) &&
+                            (!sigilAnchorBoss.HasValue || proxSpot.Distance(sigilAnchorBoss.Value) <= 25f) &&
+                            IsSafeFromBackCliffs(activeBoss, proxSpot))
                         {
-                            backupSpot = arenaCenter;
-                            hasBackup = true;
-                        }
-                        if (hasBackup)
-                        {
-                            _lastProactiveKiteMs = nowMs;
                             _lastBossOrbitMs = nowMs;
-                            Log.DebugFormat("[ForbiddenRitesRoutine] Proactive Boss Kiting from '{0}' (dist={1:F1}, minRadius={2:F0}) -> {3}",
-                                activeBoss.Name, activeBoss.Distance, minKiteBoundary, backupSpot);
-                            if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(backupSpot))
+                            if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(proxSpot))
                             {
                                 await Coroutine.Sleep(45);
                                 return LogicResult.Provided;
                             }
                         }
                     }
-
-                    // Otherwise, execute smooth tangential orbiting at the boss's preferred tactical radius when focusing the boss
-                    // For ranged profiles, do not orbit when already in the safe [minKiteBoundary..52f] casting band (avoid kite/orbit ping-pong).
-                    bool alreadySafeRanged = profile.PreferredOrbitRadius >= 20 &&
-                        activeBoss.Distance >= minKiteBoundary &&
-                        activeBoss.Distance <= 52f;
-                    long orbitCooldownMs = profile.ContinuousOrbit ? 750 : 850;
-                    if (primaryTarget.Id == activeBoss.Id &&
-                        !alreadySafeRanged &&
-                        activeBoss.Distance >= minKiteBoundary - 2f &&
-                        nowMs - Math.Max(_lastKiteMs, Math.Max(_lastBossOrbitMs, _lastProactiveKiteMs)) >= orbitCooldownMs &&
-                        TryGetBossCirclingPosition(myPos, activeBoss.Position, profile.PreferredOrbitRadius, out Vector2i orbitSpot) &&
-                        (!sigilAnchorBoss.HasValue || orbitSpot.Distance(sigilAnchorBoss.Value) <= 25f) &&
-                        IsSafeFromBackCliffs(activeBoss, orbitSpot))
+                    else
                     {
-                        _lastBossOrbitMs = nowMs;
-                        Log.DebugFormat("[ForbiddenRitesRoutine] Orbiting Unique Boss '{0}' (dist={1:F1}, radius={2}) -> {3}",
-                            activeBoss.Name, activeBoss.Distance, profile.PreferredOrbitRadius, orbitSpot);
-                        if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(orbitSpot))
+                        // For ranged profiles (radius >= 20), if boss gets closer than desired orbit, proactively back away!
+                        float minKiteBoundary = Math.Max(18f, profile.PreferredOrbitRadius - 4f);
+                        if (profile.PreferredOrbitRadius >= 20 && activeBoss.Distance < minKiteBoundary && nowMs - _lastProactiveKiteMs >= 700)
                         {
-                            await Coroutine.Sleep(45);
-                            return LogicResult.Provided;
+                            Vector2i backupSpot = Vector2i.Zero;
+                            bool hasBackup = TryGetKitePosition(myPos, activeBoss.Position, profile.PreferredOrbitRadius, out backupSpot, null, sigilAnchorBoss) &&
+                                             IsSafeFromBackCliffs(activeBoss, backupSpot);
+                            if (!hasBackup && activeBoss.Name != null &&
+                                activeBoss.Name.Contains("Azarian", StringComparison.OrdinalIgnoreCase) &&
+                                _bossSpawnPos.TryGetValue(activeBoss.Id, out var arenaCenter) &&
+                                myPos.Distance(arenaCenter) > 12f)
+                            {
+                                backupSpot = arenaCenter;
+                                hasBackup = true;
+                            }
+                            if (hasBackup)
+                            {
+                                _lastProactiveKiteMs = nowMs;
+                                _lastBossOrbitMs = nowMs;
+                                Log.DebugFormat("[ForbiddenRitesRoutine] Proactive Boss Kiting from '{0}' (dist={1:F1}, minRadius={2:F0}) -> {3}",
+                                    activeBoss.Name, activeBoss.Distance, minKiteBoundary, backupSpot);
+                                if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(backupSpot))
+                                {
+                                    await Coroutine.Sleep(45);
+                                    return LogicResult.Provided;
+                                }
+                            }
+                        }
+
+                        // Otherwise, execute smooth tangential orbiting at the boss's preferred tactical radius when focusing the boss
+                        // For ranged profiles, do not orbit when already in the safe [minKiteBoundary..52f] casting band (avoid kite/orbit ping-pong).
+                        bool alreadySafeRanged = profile.PreferredOrbitRadius >= 20 &&
+                            activeBoss.Distance >= minKiteBoundary &&
+                            activeBoss.Distance <= 52f;
+                        long orbitCooldownMs = profile.ContinuousOrbit ? 750 : 850;
+                        if (primaryTarget.Id == activeBoss.Id &&
+                            !alreadySafeRanged &&
+                            activeBoss.Distance >= minKiteBoundary - 2f &&
+                            nowMs - Math.Max(_lastKiteMs, Math.Max(_lastBossOrbitMs, _lastProactiveKiteMs)) >= orbitCooldownMs &&
+                            TryGetBossCirclingPosition(myPos, activeBoss.Position, profile.PreferredOrbitRadius, out Vector2i orbitSpot) &&
+                            (!sigilAnchorBoss.HasValue || orbitSpot.Distance(sigilAnchorBoss.Value) <= 25f) &&
+                            IsSafeFromBackCliffs(activeBoss, orbitSpot))
+                        {
+                            _lastBossOrbitMs = nowMs;
+                            Log.DebugFormat("[ForbiddenRitesRoutine] Orbiting Unique Boss '{0}' (dist={1:F1}, radius={2}) -> {3}",
+                                activeBoss.Name, activeBoss.Distance, profile.PreferredOrbitRadius, orbitSpot);
+                            if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(orbitSpot))
+                            {
+                                await Coroutine.Sleep(45);
+                                return LogicResult.Provided;
+                            }
                         }
                     }
                 }
@@ -1508,128 +1590,190 @@ namespace ForbiddenRitesSuite.Routine
                 {
                     // 3b. Normal / Magic / Rare Escape Mode: distinguish CI (MaxHealth <= 50) from Hybrid Life+ES (MaxHealth > 500)
                     // so a Hybrid Lich with healthy HP left never spam-rolls away when ES drops low!
-                    bool hybridHealthySingleTarget = !isChaosInoculation && LokiPoe.Me.MaxHealth > 500 && hpPct >= 75f && closeHostileCount <= 1;
-                    bool healthyPools = isHybridOrCi ? (esPct >= 35f || hybridHealthySingleTarget) : hpPct >= 65f;
-                    float adaptiveRange = hybridHealthySingleTarget ? 11f : (effectiveHpPct <= 50f ? 20f : 10f);
-                    float kiteDistThreshold = hybridHealthySingleTarget ? 11f : settings.KiteDistance;
-                    bool allowNonEmergencyEscape = isHybridOrCi
-                        ? (esPct <= 65f || effectiveHpPct <= 70f)
-                        : (effectiveHpPct <= 70f);
-                    bool shouldEscapePack = effectiveHpPct <= 50f
-                        ? (closestHostile.Distance <= kiteDistThreshold || (forceAdaptiveEscape && closestHostile.Distance <= adaptiveRange))
-                        : (allowNonEmergencyEscape &&
-                           ((closestHostile.Rarity >= Rarity.Rare && closestHostile.Distance <= 11f && (esPct < 50f || hpPct < 75f || tookBurstHits)) ||
-                            (closestHostile.Distance <= 8f && closeHostileCount >= 3 && (esPct < 55f || hpPct < 80f)) ||
-                            (closestHostile.Distance <= 5f && (closeHostileCount >= 4 || !healthyPools))));
-                    bool criticalHpImminent = isChaosInoculation ? esPct <= 15f : (!esShieldsLowLife && hpPct <= 35f);
-                    bool canReKite = _castsSinceLastKite > 0 || (criticalHpImminent && closestHostile.Distance <= 6f && _consecutiveEscapes < 2);
-                    bool hasActiveSigil = IsSigilOfPowerActiveNear(myPos, nowMs, out Vector2i activeSigilPos);
-                    Vector2i? sigilAnchor = hasActiveSigil ? activeSigilPos : (Vector2i?)null;
-                    if (canReKite &&
-                        shouldEscapePack &&
-                        nowMs - _lastKiteMs >= 1200 &&
-                        TryGetKitePosition(myPos, closestHostile.Position, 20, out Vector2i kiteSpot, hostiles, sigilAnchor))
+                    bool primaryHasProximal = HasProximalIntangibility(primaryTarget) || HasProximalIntangibility(closestHostile);
+                    if (primaryHasProximal)
                     {
-                        _lastKiteMs = nowMs;
-                        _castsSinceLastKite = 0;
-                        Log.DebugFormat("[ForbiddenRitesRoutine] Adaptive Escape from '{0}' (dist={1:F1}, hp={2:F0}%, es={3:F0}%, mp={4:F0}%, close={5}) -> {6}",
-                            closestHostile.Name, closestHostile.Distance, hpPct, esPct, mpPct, closeHostileCount, kiteSpot);
-
-                        bool lowEsEmergency = isHybridOrCi && esPct < 20f &&
-                            (isChaosInoculation || hpPct <= 60f ||
-                             (closeHostileCount >= 3 && closestHostile.Distance <= 12f) ||
-                             (esPct <= 5f && closestHostile.Rarity >= Rarity.Rare && closestHostile.Distance <= 16f));
-                        bool isTrueEmergency = _consecutiveEscapes < 2 &&
-                            ((!hybridHealthySingleTarget && effectiveHpPct <= 35f && (isChaosInoculation || hpPct <= 65f || closeHostileCount >= 2)) ||
-                             lowEsEmergency ||
-                             (closestHostile.Distance <= 5f && closeHostileCount >= 5));
-                        if (isTrueEmergency)
+                        if ((primaryTarget.Distance > decayConfig.ProximalIntangibilityMaxDist ||
+                             primaryTarget.Distance < decayConfig.ProximalIntangibilityMinDist ||
+                             esBlinkOrDodgeTrigger ||
+                             (tookBurstHits && _castsSinceLastKite > 0)) &&
+                            nowMs - _lastKiteMs >= 550 &&
+                            TryGetProximalIntangibilityMoveSpot(
+                                myPos,
+                                primaryTarget.Position,
+                                decayConfig.ProximalIntangibilityMinDist,
+                                decayConfig.ProximalIntangibilityMaxDist,
+                                out Vector2i proxPackSpot))
                         {
-                            _consecutiveEscapes++;
-                            LokiPoe.ProcessHookManager.ClearAllKeyStates();
-                            MouseManager.SetMousePos("ForbiddenRitesRoutine.KiteDodge", kiteSpot, false);
-                            LokiPoe.Input.SimulateKeyEvent(Keys.Space, true, false, true);
-                            await Coroutine.Sleep(220);
-                            if (!IsInputSafe())
-                                return LogicResult.Unprovided;
-                            PlayerMoverManager.Current?.MoveTowards(kiteSpot);
-                            await Coroutine.Sleep(60);
-                            return LogicResult.Provided;
-                        }
-
-                        if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(kiteSpot))
-                        {
-                            // Brief stutter-step retreat, then clear move keys and fall through to cast rotation!
-                            await Coroutine.Sleep(130);
-                            if (!IsInputSafe())
-                                return LogicResult.Unprovided;
-                            LokiPoe.ProcessHookManager.ClearAllKeyStates();
-                            try
+                            _lastKiteMs = nowMs;
+                            _castsSinceLastKite = 0;
+                            if (esBlinkOrDodgeTrigger && _consecutiveEscapes < 2)
                             {
-                                if (!primaryTarget.IsValid || primaryTarget.IsDead)
-                                    return LogicResult.Unprovided;
-                                myPos = LokiPoe.MyPosition;
+                                _consecutiveEscapes++;
+                                if (await TryBlinkOrDodgeAsync(proxPackSpot))
+                                    return LogicResult.Provided;
                             }
-                            catch (InvalidDataException)
+                            if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(proxPackSpot))
                             {
-                                return LogicResult.Unprovided;
+                                await Coroutine.Sleep(55);
+                                return LogicResult.Provided;
                             }
                         }
                     }
-
-                    // 3c. Lateral Wiggle Mode: dodge projectile volleys when taking >=3 hits in 2000ms or fighting >=2 enemies
-                    // When standing inside an active Sigil of Power, stay inside the Sigil radius unless taking burst hits.
-                    if (canReKite && (tookBurstHits || hostiles.Count >= 2) && !forceAdaptiveEscape &&
-                        nowMs - _lastWiggleMs >= 2400 &&
-                        TryGetWigglePosition(myPos, primaryTarget.Position, 16, out Vector2i wiggleSpot, sigilAnchor) &&
-                        (!hasActiveSigil || tookBurstHits || wiggleSpot.Distance(activeSigilPos) <= 24f))
+                    else
                     {
-                        _lastWiggleMs = nowMs;
-                        _castsSinceLastKite = 0;
-                        if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(wiggleSpot))
+                        bool hybridHealthySingleTarget = !isChaosInoculation && LokiPoe.Me.MaxHealth > 500 && hpPct >= 75f && closeHostileCount <= 1;
+                        bool healthyPools = isHybridOrCi ? (esPct >= decayConfig.EnergyShieldEscapePercent || hybridHealthySingleTarget) : hpPct >= 65f;
+                        float adaptiveRange = hybridHealthySingleTarget ? 11f : (esDefensiveTrigger || effectiveHpPct <= 50f ? 20f : 10f);
+                        float kiteDistThreshold = hybridHealthySingleTarget ? 11f : settings.KiteDistance;
+                        bool allowNonEmergencyEscape = isHybridOrCi
+                            ? (esPct <= Math.Max(65f, decayConfig.EnergyShieldEscapePercent) || effectiveHpPct <= 70f)
+                            : (effectiveHpPct <= 70f);
+                        bool shouldEscapePack = (esDefensiveTrigger || effectiveHpPct <= 50f)
+                            ? (closestHostile.Distance <= kiteDistThreshold || (forceAdaptiveEscape && closestHostile.Distance <= adaptiveRange))
+                            : (allowNonEmergencyEscape &&
+                               ((closestHostile.Rarity >= Rarity.Rare && closestHostile.Distance <= 11f && (esPct <= decayConfig.EnergyShieldEscapePercent || hpPct < 75f || tookBurstHits)) ||
+                                (closestHostile.Distance <= 8f && closeHostileCount >= 3 && (esPct <= decayConfig.EnergyShieldEscapePercent || hpPct < 80f)) ||
+                                (closestHostile.Distance <= 5f && (closeHostileCount >= 4 || !healthyPools))));
+                        bool criticalHpImminent = isChaosInoculation ? esPct <= decayConfig.BlinkTriggerEsPercent : (!esShieldsLowLife && hpPct <= 35f);
+                        bool canReKite = _castsSinceLastKite > 0 || ((criticalHpImminent || esBlinkOrDodgeTrigger) && closestHostile.Distance <= 12f && _consecutiveEscapes < 2);
+                        bool hasActiveSigil = IsSigilOfPowerActiveNear(myPos, nowMs, out Vector2i activeSigilPos);
+                        Vector2i? sigilAnchor = hasActiveSigil ? activeSigilPos : (Vector2i?)null;
+                        if (canReKite &&
+                            shouldEscapePack &&
+                            nowMs - _lastKiteMs >= 1200 &&
+                            TryGetKitePosition(myPos, closestHostile.Position, 20, out Vector2i kiteSpot, hostiles, sigilAnchor))
                         {
-                            // Stutter-step laterally then fall through to cast rotation instead of starving DPS
-                            await Coroutine.Sleep(75);
-                            if (!IsInputSafe())
-                                return LogicResult.Unprovided;
-                            LokiPoe.ProcessHookManager.ClearAllKeyStates();
-                            try
+                            _lastKiteMs = nowMs;
+                            _castsSinceLastKite = 0;
+                            Log.DebugFormat("[ForbiddenRitesRoutine] Adaptive Escape from '{0}' (dist={1:F1}, hp={2:F0}%, es={3:F0}%, mp={4:F0}%, close={5}) -> {6}",
+                                closestHostile.Name, closestHostile.Distance, hpPct, esPct, mpPct, closeHostileCount, kiteSpot);
+
+                            bool lowEsEmergency = esBlinkOrDodgeTrigger ||
+                                (isHybridOrCi && esPct <= decayConfig.BlinkTriggerEsPercent &&
+                                 (isChaosInoculation || hpPct <= 60f ||
+                                  (closeHostileCount >= 3 && closestHostile.Distance <= 12f) ||
+                                  (esPct <= 5f && closestHostile.Rarity >= Rarity.Rare && closestHostile.Distance <= 16f)));
+                            bool isTrueEmergency = _consecutiveEscapes < 2 &&
+                                (((!hybridHealthySingleTarget && effectiveHpPct <= 35f && (isChaosInoculation || hpPct <= 65f || closeHostileCount >= 2)) ||
+                                  lowEsEmergency ||
+                                  (closestHostile.Distance <= 5f && closeHostileCount >= 5)));
+                            if (isTrueEmergency)
                             {
-                                if (!primaryTarget.IsValid || primaryTarget.IsDead)
+                                _consecutiveEscapes++;
+                                if (await TryBlinkOrDodgeAsync(kiteSpot))
+                                    return LogicResult.Provided;
+                                if (!IsInputSafe())
                                     return LogicResult.Unprovided;
-                                myPos = LokiPoe.MyPosition;
+                                PlayerMoverManager.Current?.MoveTowards(kiteSpot);
+                                await Coroutine.Sleep(60);
+                                return LogicResult.Provided;
                             }
-                            catch (InvalidDataException)
+
+                            if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(kiteSpot))
                             {
-                                return LogicResult.Unprovided;
+                                // Brief stutter-step retreat, then clear move keys and fall through to cast rotation!
+                                await Coroutine.Sleep(130);
+                                if (!IsInputSafe())
+                                    return LogicResult.Unprovided;
+                                LokiPoe.ProcessHookManager.ClearAllKeyStates();
+                                try
+                                {
+                                    if (!primaryTarget.IsValid || primaryTarget.IsDead)
+                                        return LogicResult.Unprovided;
+                                    myPos = LokiPoe.MyPosition;
+                                }
+                                catch (InvalidDataException)
+                                {
+                                    return LogicResult.Unprovided;
+                                }
+                            }
+                        }
+
+                        // 3c. Lateral Wiggle Mode: dodge projectile volleys when taking >=3 hits in 2000ms or fighting >=2 enemies
+                        // When standing inside an active Sigil of Power, stay inside the Sigil radius unless taking burst hits.
+                        if (canReKite && (tookBurstHits || hostiles.Count >= 2) && !forceAdaptiveEscape &&
+                            nowMs - _lastWiggleMs >= 2400 &&
+                            TryGetWigglePosition(myPos, primaryTarget.Position, 16, out Vector2i wiggleSpot, sigilAnchor) &&
+                            (!hasActiveSigil || tookBurstHits || wiggleSpot.Distance(activeSigilPos) <= 24f))
+                        {
+                            _lastWiggleMs = nowMs;
+                            _castsSinceLastKite = 0;
+                            if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(wiggleSpot))
+                            {
+                                // Stutter-step laterally then fall through to cast rotation instead of starving DPS
+                                await Coroutine.Sleep(75);
+                                if (!IsInputSafe())
+                                    return LogicResult.Unprovided;
+                                LokiPoe.ProcessHookManager.ClearAllKeyStates();
+                                try
+                                {
+                                    if (!primaryTarget.IsValid || primaryTarget.IsDead)
+                                        return LogicResult.Unprovided;
+                                    myPos = LokiPoe.MyPosition;
+                                }
+                                catch (InvalidDataException)
+                                {
+                                    return LogicResult.Unprovided;
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // 3d. Critical-HP/ES Evasive Kite Guard: never stand still to cast spells at <=42% HP (or <=25% ES on Hybrid/CI) while a hostile is within 70f (or 110f for off-navmesh pit bosses);
-            // keep moving so Life Flask / ES recovery can tick up without eating animation-locked bursts (e.g. Geonor cold beams/adds, Zalmarath/Tor Gul slams).
+            // 3d. Critical-HP/ES Evasive Kite Guard & Convalescence Backup:
+            // Respect Proximal Intangibility 10f-14f clamp, and trigger Blink/Dodge Roll at ES <= 40% (or ES <= 55% with >=4 close hostiles <=12f).
+            if (esDefensiveTrigger && !HasActiveConvalescenceBuff() && CanActivateConvalescenceCooldown(5000))
+            {
+                int slotConv = FindUsableSkillSlot("Convalescence");
+                if (slotConv != -1)
+                {
+                    try
+                    {
+                        LokiPoe.InGameState.SkillBarHud.Use(slotConv, false);
+                        NotifyConvalescenceActivated();
+                        Log.InfoFormat("[ForbiddenRitesRoutine] Triggered Convalescence (ES={0:F0}% <= {1:F0}%).",
+                            esPct, decayConfig.EnergyShieldEscapePercent);
+                        await Coroutine.Sleep(60);
+                        if (!IsInputSafe())
+                            return LogicResult.Unprovided;
+                    }
+                    catch (InvalidDataException) { }
+                }
+            }
+
             bool isExtendedCritBoss = closestHostile != null &&
                 ((closestHostile.Metadata != null && closestHostile.Metadata.Contains("TitanBoss", StringComparison.OrdinalIgnoreCase)) ||
                  (closestHostile.Name != null && closestHostile.Name.Contains("Tor Gul", StringComparison.OrdinalIgnoreCase)) ||
                  (closestHostile.Metadata != null && closestHostile.Metadata.Contains("TorGul", StringComparison.OrdinalIgnoreCase)));
             float critKiteRange = isExtendedCritBoss ? 110f : 70f;
-            bool lowVitalPool = isChaosInoculation
-                ? (esPct <= 25f)
-                : ((!esShieldsLowLife && hpPct <= 55f) || (isHybridOrCi && esPct <= 12f && closestHostile != null && closestHostile.Distance <= 20f));
-            bool criticalAbortCast = isChaosInoculation
-                ? (esPct <= 15f)
-                : ((!esShieldsLowLife && hpPct <= 35f) || (hpPct <= 50f && isHybridOrCi && esPct <= 10f));
+            bool lowVitalPool = esBlinkOrDodgeTrigger ||
+                (isChaosInoculation
+                    ? (esPct <= decayConfig.EnergyShieldEscapePercent)
+                    : ((!esShieldsLowLife && hpPct <= 55f) || (isHybridOrCi && esPct <= decayConfig.BlinkTriggerEsPercent && closestHostile != null && closestHostile.Distance <= 20f)));
+            bool criticalAbortCast = esBlinkOrDodgeTrigger ||
+                (isChaosInoculation
+                    ? (esPct <= decayConfig.BlinkTriggerEsPercent)
+                    : ((!esShieldsLowLife && hpPct <= 35f) || (hpPct <= 50f && isHybridOrCi && esPct <= decayConfig.BlinkTriggerEsPercent)));
             long critCooldownMs = criticalAbortCast ? 900 : 1400;
             bool canCritKite = (nowMs - _lastCritKiteMs >= critCooldownMs) &&
                                (_castsSinceLastKite > 0 || (criticalAbortCast && _consecutiveEscapes < 2));
-            if (!asalaStormActive && lowVitalPool && canCritKite && closestHostile != null && closestHostile.Distance <= critKiteRange)
+            bool critTargetHasProximal = HasProximalIntangibility(primaryTarget) || HasProximalIntangibility(closestHostile);
+            if (!asalaStormActive && !sioraLightSafeActive && lowVitalPool && canCritKite && closestHostile != null && closestHostile.Distance <= critKiteRange)
             {
-                bool foundCritSpot = TryGetKitePosition(myPos, closestHostile.Position, 30, out Vector2i critSpot, hostiles) ||
-                                     TryGetWigglePosition(myPos, closestHostile.Position, 22, out critSpot) ||
-                                     TryGetBossCirclingPosition(myPos, closestHostile.Position, 30, out critSpot) ||
-                                     TryGetWigglePosition(myPos, closestHostile.Position, 12, out critSpot);
+                Vector2i critSpot = Vector2i.Zero;
+                bool foundCritSpot = critTargetHasProximal
+                    ? TryGetProximalIntangibilityMoveSpot(
+                        myPos,
+                        primaryTarget.Position,
+                        decayConfig.ProximalIntangibilityMinDist,
+                        decayConfig.ProximalIntangibilityMaxDist,
+                        out critSpot)
+                    : (TryGetKitePosition(myPos, closestHostile.Position, 30, out critSpot, hostiles) ||
+                       TryGetWigglePosition(myPos, closestHostile.Position, 22, out critSpot) ||
+                       TryGetBossCirclingPosition(myPos, closestHostile.Position, 30, out critSpot) ||
+                       TryGetWigglePosition(myPos, closestHostile.Position, 12, out critSpot));
                 if (foundCritSpot)
                 {
                     if (criticalAbortCast && nowMs - _lastKiteMs >= 1000)
@@ -1640,12 +1784,10 @@ namespace ForbiddenRitesSuite.Routine
                         _lastBossOrbitMs = nowMs;
                         _castsSinceLastKite = 0;
                         _consecutiveEscapes++;
-                        Log.InfoFormat("[ForbiddenRitesRoutine] Critical-HP/ES Dodge Roll (hp={0:F0}%, es={1:F0}%) away from '{2}' ({3:F1}f) -> {4}",
-                            hpPct, esPct, closestHostile.Name, closestHostile.Distance, critSpot);
-                        LokiPoe.ProcessHookManager.ClearAllKeyStates();
-                        MouseManager.SetMousePos("ForbiddenRitesRoutine.CritAbortDodge", critSpot, false);
-                        LokiPoe.Input.SimulateKeyEvent(Keys.Space, true, false, true);
-                        await Coroutine.Sleep(200);
+                        Log.InfoFormat("[ForbiddenRitesRoutine] Critical-HP/ES Blink/Dodge (hp={0:F0}%, es={1:F0}%, close12f={2}) away from '{3}' ({4:F1}f) -> {5}",
+                            hpPct, esPct, closeHostiles12f, closestHostile.Name, closestHostile.Distance, critSpot);
+                        if (await TryBlinkOrDodgeAsync(critSpot))
+                            return LogicResult.Provided;
                         if (!IsInputSafe())
                             return LogicResult.Unprovided;
                         PlayerMoverManager.Current?.MoveTowards(critSpot);
@@ -1898,6 +2040,8 @@ namespace ForbiddenRitesSuite.Routine
             // 5. Discover currently bound skills on SkillBarHud (Slots 1..13)
             int slotContagion = FindUsableSkillSlot("Contagion");
             int slotEssenceDrain = FindUsableSkillSlot("Essence Drain", "EssenceDrain");
+            int slotSoulExtraction = FindUsableSkillSlot(decayConfig.SoulExtractionAliases.ToArray());
+            int slotProfaneRitual = FindUsableSkillSlot("Profane Ritual", "ProfaneRitual");
             int slotBoneBlast = FindUsableSkillSlot("Bone Blast", "BoneBlast");
             int slotDarkEffigy = FindUsableSkillSlot("Dark Effigy", "DarkEffigy", "GenericDeployTotem");
             int slotDespair = FindUsableSkillSlot("Despair", "Enfeeble");
@@ -1917,8 +2061,8 @@ namespace ForbiddenRitesSuite.Routine
             int slotFrostBomb = FindUsableSkillSlot("Frost Bomb", "FrostBomb");
             int slotSpark = FindUsableSkillSlot("Spark");
 
-            // 5a. Defensive Convalescence is owned exclusively by FlaskAndDefenseTask (with 5000ms cooldown + active-buff guard)
-            // so routine ticks never double-burn Second Wind charges within <1s of FlaskAndDefenseTask.
+            // 5a. Defensive Convalescence runs primarily in FlaskAndDefenseTask with shared Stopwatch + active-aura guard
+            // (and backup check in 3d) so routine ticks never double-burn Second Wind charges.
             int slotFallback = FindUsableSkillSlot("Chaos Bolt", "GenericProjectileSpell", "Bonestorm", "Hexblast", "Fireball", "Spark", "Ember Fusillade", "Power Siphon", "Attack", "Default Attack", "Punch", "Melee");
             if (slotFallback == -1)
                 slotFallback = FindAnyOffensiveSlot();
@@ -1975,12 +2119,22 @@ namespace ForbiddenRitesSuite.Routine
                 }
             }
 
-            // 7. Proximal Tangibility / Proximity Shield awareness: step inside the shield if target is immune from outside
-            bool hasProximityShield = HasMonsterAura(primaryTarget, "proximal", "proximity") ||
-                                      HasMonsterAffix(primaryTarget, "proximal", "proximity");
-            if (hasProximityShield && primaryTarget.Distance > 14f)
+            // 7. Proximal Tangibility / Proximity Shield awareness: clamp range within 10f-14f and lateral-circle
+            if (HasProximalIntangibility(primaryTarget) &&
+                (primaryTarget.Distance > decayConfig.ProximalIntangibilityMaxDist ||
+                 primaryTarget.Distance < decayConfig.ProximalIntangibilityMinDist))
             {
-                if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(primaryTarget.Position))
+                Vector2i proxMoveSpot = primaryTarget.Position;
+                if (TryGetProximalIntangibilityMoveSpot(
+                        myPos,
+                        primaryTarget.Position,
+                        decayConfig.ProximalIntangibilityMinDist,
+                        decayConfig.ProximalIntangibilityMaxDist,
+                        out Vector2i clampedSpot))
+                {
+                    proxMoveSpot = clampedSpot;
+                }
+                if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(proxMoveSpot))
                 {
                     await Coroutine.Sleep(40);
                     return LogicResult.Provided;
@@ -2185,8 +2339,11 @@ namespace ForbiddenRitesSuite.Routine
                 }
             }
 
-            // 10. Deploy Dark Effigy Totem AFTER >= 1 DoT is active: only on Rare/Unique/Ritual or dense pack (>= 4 & Mana >= 55%)!
+            // 10. Deploy Dark Effigy Totem AFTER >= 1 DoT is active: only on Rare/Unique/Ritual or dense non-beeline pack (>= 4 & Mana >= 55%)!
             bool isRitualActive = settings.SustainTotemsInRituals && LokiPoe.InstanceInfo.Ritual.IsRitualActive;
+            bool isBossBeelineActive = IsBossBeelineOrSprintActive(hostiles, primaryTarget);
+            bool hasEngageableRareOrBoss = primaryTarget.Rarity >= Rarity.Rare ||
+                hostiles.Any(m => m != null && (m.Rarity == Rarity.Rare || (m.Rarity == Rarity.Unique && m.Distance <= 55f)));
             bool anyDotActive = (slotEssenceDrain == -1 && slotContagion == -1) ||
                 hostiles.Any(m =>
                     HasMonsterAura(m, "essence_drain", "Essence Drain", "contagion", "Contagion") ||
@@ -2204,16 +2361,22 @@ namespace ForbiddenRitesSuite.Routine
             }
             catch { }
             int totemCap = GetDarkEffigyTotemCap(slotDarkEffigy);
-            int desiredEffigies = (totemCap >= 2 && (hasRareOrBoss || isRitualActive)) ? Math.Min(totemCap, 2) : 1;
+            int desiredEffigies = (totemCap >= 2 && (hasEngageableRareOrBoss || isRitualActive)) ? Math.Min(totemCap, 2) : 1;
             long effigyCooldown = activeEffigyCount >= desiredEffigies
                 ? 9000
                 : (activeEffigyCount > 0 ? 2200 : (isRitualActive ? 2500 : 4500));
-            bool allowEffigyForPack = hasRareOrBoss ||
-                                      isRitualActive ||
-                                      (!IsDeliriumFogSprintActive && hostiles.Count >= 4 && LokiPoe.Me.ManaPercent >= 55f);
+            bool allowEffigyForPack = ShouldDeployDarkEffigyForPack(
+                settings.AutoDeployDarkEffigy,
+                hasEngageableRareOrBoss,
+                isRitualActive,
+                IsDeliriumFogSprintActive,
+                isBossBeelineActive,
+                decayConfig.BossBeelineSuppressNormalEffigy,
+                hostiles.Count,
+                LokiPoe.Me.ManaPercent);
             bool denseClosePack = closeHostileCount >= 4 && closestHostile != null && closestHostile.Distance <= 12f;
-            if (settings.AutoDeployDarkEffigy && slotDarkEffigy != -1 && allowEffigyForPack && anyDotActive && !isBossInSpawnDrWindow && !denseClosePack &&
-                (hasRareOrBoss || isRitualActive || LokiPoe.Me.ManaPercent >= 55f) &&
+            if (slotDarkEffigy != -1 && allowEffigyForPack && anyDotActive && !isBossInSpawnDrWindow && !denseClosePack &&
+                (hasEngageableRareOrBoss || isRitualActive || LokiPoe.Me.ManaPercent >= 55f) &&
                 nowMs - _lastDarkEffigyMs >= effigyCooldown)
             {
                 Vector2i totemPos = GetMidpoint(myPos, primaryTarget.Position);
@@ -2222,6 +2385,56 @@ namespace ForbiddenRitesSuite.Routine
                     _lastDarkEffigyMs = nowMs;
                     Log.InfoFormat("[ForbiddenRitesRoutine] Deployed Dark Effigy totem near '{0}' (RitualSustain={1}).", primaryTarget.Name, isRitualActive);
                     return LogicResult.Provided;
+                }
+            }
+
+            // 10b. Profane Ritual: inflicts strong Decay DoT & generates Power Charges (prefer usable corpse near target, or Rare/Unique)
+            if (slotProfaneRitual != -1 &&
+                (hasRareOrBoss || isDensePack) &&
+                LokiPoe.Me.ManaPercent >= 30f &&
+                nowMs - _lastProfaneRitualMs >= 4000)
+            {
+                Vector2i ritualPos = Vector2i.Zero;
+                if (TryGetBestUnearthCorpseCluster(primaryTarget.Position, 28f, out Vector2i corpsePos, out _))
+                {
+                    ritualPos = corpsePos;
+                }
+                else if (primaryTarget.Rarity >= Rarity.Rare &&
+                         !HasMonsterAura(primaryTarget, decayConfig.DecayAuraSubstrings.ToArray()) &&
+                         primaryTarget.Distance <= effectiveCastRange)
+                {
+                    ritualPos = primaryTarget.Position;
+                }
+
+                if (ritualPos != Vector2i.Zero && await CastSkillAt(slotProfaneRitual, ritualPos, true))
+                {
+                    RecordOffensiveCast();
+                    _lastProfaneRitualMs = nowMs;
+                    Log.InfoFormat("[ForbiddenRitesRoutine] Cast Profane Ritual near '{0}' -> {1}.", primaryTarget.Name, ritualPos);
+                    return LogicResult.Provided;
+                }
+            }
+
+            // 10c. Soul Extraction (Decay-Consume Burst): Rarity >= Rare, Decay active, ED active, Stopwatch >= 3500ms
+            if (slotSoulExtraction != -1 && primaryTarget.Distance <= effectiveCastRange)
+            {
+                bool targetHasDecay = HasMonsterAura(primaryTarget, decayConfig.DecayAuraSubstrings.ToArray());
+                bool targetHasEd = bossHasEdAura ||
+                    (_essDrainAppliedAtMs.TryGetValue(primaryTarget.Id, out long edRecentMs) && nowMs - edRecentMs < 4000);
+                long seElapsedMs = _soulExtractionBurstSw.IsRunning ? _soulExtractionBurstSw.ElapsedMilliseconds : 3500L;
+                if (ShouldCastSoulExtraction(primaryTarget.Rarity, targetHasDecay, targetHasEd, seElapsedMs, 3500))
+                {
+                    bool seOk = isOffNavmeshBoss
+                        ? await CastSkillOn(slotSoulExtraction, primaryTarget, true)
+                        : await CastSkillAt(slotSoulExtraction, primaryTarget.Position, true);
+                    if (seOk)
+                    {
+                        RecordOffensiveCast();
+                        _soulExtractionBurstSw.Restart();
+                        Log.InfoFormat("[ForbiddenRitesRoutine] Cast Soul Extraction (Decay burst) -> '{0}' ({1}).",
+                            primaryTarget.Name, primaryTarget.Rarity);
+                        return LogicResult.Provided;
+                    }
                 }
             }
 
@@ -4237,7 +4450,9 @@ namespace ForbiddenRitesSuite.Routine
             "GreatSnakeSkeletonBoss/groundDust",
             "DeepDweller/ao/floppy_ground",
             "VerisiumGroundSlam",
-            "FungalBurstDaemon"
+            "FungalBurstDaemon",
+            "twilightsorceror_fire_beam",
+            "twilightsorceror_fire_beam_damage"
         };
 
         public static bool IsIgnoredDaemonEntity(NetworkObject obj)
@@ -4377,8 +4592,273 @@ namespace ForbiddenRitesSuite.Routine
             "ground_desecration", "ground_lightning_shock",
             "caustic_cloud", "atlas_orion_meteor_ground", "searing_bond_in_beam",
             "chaos_bond_in_beam", "tangle_drowning", "drowning",
-            "ground_fungal_artillery"
+            "ground_fungal_artillery", "twilightsorceror_fire_beam_damage",
+            "twilightsorceror_fire_beam", "seawitch_lightning_beam"
         };
+
+        public static bool HasBeamOrGroundDegenAura(IEnumerable<string> auraNames, LichDecayRoutineConfig config = null)
+        {
+            if (auraNames == null)
+                return false;
+            config ??= LichDecayRoutineConfig.Current;
+
+            foreach (string raw in auraNames)
+            {
+                if (string.IsNullOrWhiteSpace(raw))
+                    continue;
+                if (config != null && config.IsBeamHazardAura(raw))
+                    return true;
+                for (int i = 0; i < GroundDegenAuraSubstrings.Length; i++)
+                {
+                    if (raw.Contains(GroundDegenAuraSubstrings[i], StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool HasActiveBeamOrGroundDegenAura(LichDecayRoutineConfig config = null)
+        {
+            try
+            {
+                var auras = LokiPoe.Me?.Auras;
+                if (auras == null)
+                    return false;
+                return HasBeamOrGroundDegenAura(
+                    auras.Where(a => a != null).SelectMany(a => new[] { a.InternalName, a.Name }),
+                    config);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool ShouldSuppressGroundHazardEscape(
+            bool urgentExplosion,
+            bool isCiHazard,
+            float healthPercent,
+            int energyShieldMax,
+            float energyShieldPercent,
+            int castsSinceLastKite,
+            bool isExternalPoiInteractionActive,
+            bool hasActiveBeamOrGroundDegen)
+        {
+            if (urgentExplosion || hasActiveBeamOrGroundDegen)
+                return false;
+
+            if (energyShieldMax > 0 && energyShieldPercent < 80f)
+                return false;
+
+            bool healthy = isCiHazard
+                ? energyShieldPercent >= 65f
+                : (healthPercent >= 75f && (energyShieldMax <= 0 || energyShieldPercent >= 40f));
+            bool hasHealthyEsBuffer = energyShieldMax >= 300 && energyShieldPercent > 50f;
+            bool fullPoolsForNonUrgent =
+                (energyShieldMax <= 0 || energyShieldPercent >= 95f) &&
+                healthPercent >= 90f;
+
+            return healthy || fullPoolsForNonUrgent || castsSinceLastKite == 0 || (hasHealthyEsBuffer && isExternalPoiInteractionActive);
+        }
+
+        public static void EvaluateEsDefenseTrigger(
+            int energyShieldMax,
+            float energyShieldPercent,
+            int closeHostilesWithin12f,
+            LichDecayRoutineConfig config,
+            out bool shouldDefensiveEscape,
+            out bool shouldBlinkOrDodge)
+        {
+            config ??= LichDecayRoutineConfig.Current;
+            if (energyShieldMax <= 20)
+            {
+                shouldDefensiveEscape = false;
+                shouldBlinkOrDodge = false;
+                return;
+            }
+
+            shouldDefensiveEscape = energyShieldPercent <= config.EnergyShieldEscapePercent;
+            shouldBlinkOrDodge = energyShieldPercent <= config.BlinkTriggerEsPercent ||
+                                 (shouldDefensiveEscape && closeHostilesWithin12f >= 4);
+        }
+
+        public static bool IsBossBeelineFlagActive()
+        {
+            try
+            {
+                if (AppDomain.CurrentDomain.GetData("ForbiddenRites_BossBeelineActive") is bool b && b)
+                    return true;
+            }
+            catch { }
+            return IsDeliriumFogSprintActive;
+        }
+
+        private static bool IsBossBeelineOrSprintActive(IEnumerable<Monster> hostiles, Monster primaryTarget)
+        {
+            if (IsBossBeelineFlagActive())
+                return true;
+
+            // Distant Unique boss target heuristic: if we are currently fighting Normal/Magic packs while a distant Unique boss (> 35f) is tracked
+            if (primaryTarget != null && primaryTarget.Rarity < Rarity.Rare)
+            {
+                if (hostiles != null && hostiles.Any(m =>
+                    m != null && m.IsValid && !m.IsDead && m.Rarity == Rarity.Unique && m.Distance > 35f &&
+                    !(m.Metadata ?? string.Empty).Contains("Exile", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+
+                try
+                {
+                    var raw = LokiPoe.ObjectManager.GetObjectsByType<Monster>();
+                    if (raw != null && raw.Any(m =>
+                        m != null && m.IsValid && m.IsAliveHostile && m.Rarity == Rarity.Unique &&
+                        m.Distance > 35f && m.Distance <= 140f &&
+                        !IsIgnoredDaemonEntity(m) &&
+                        !(m.Metadata ?? string.Empty).Contains("Exile", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return true;
+                    }
+                }
+                catch { }
+            }
+
+            return false;
+        }
+
+        public static bool ShouldDeployDarkEffigyForPack(
+            bool autoDeployEnabled,
+            bool hasRareOrBoss,
+            bool isRitualActive,
+            bool isDeliriumFogSprintActive,
+            bool isBossBeelineActive,
+            bool bossBeelineSuppressNormalEffigy,
+            int hostileCount,
+            float manaPercent)
+        {
+            if (!autoDeployEnabled)
+                return false;
+            if (hasRareOrBoss || isRitualActive)
+                return true;
+            if (isDeliriumFogSprintActive)
+                return false;
+            if (isBossBeelineActive && bossBeelineSuppressNormalEffigy)
+                return false;
+            return hostileCount >= 4 && manaPercent >= 55f;
+        }
+
+        public static bool ShouldCastSoulExtraction(
+            Rarity targetRarity,
+            bool hasDecayActive,
+            bool hasEssenceDrainActive,
+            long elapsedSinceLastCastMs,
+            long minCooldownMs = 3500)
+        {
+            return targetRarity >= Rarity.Rare &&
+                   hasDecayActive &&
+                   hasEssenceDrainActive &&
+                   elapsedSinceLastCastMs >= minCooldownMs;
+        }
+
+        public static bool HasProximalIntangibility(Monster m)
+        {
+            if (m == null)
+                return false;
+            return HasMonsterAura(m, "proximal_intangibility_visuals", "proximal_intangibility", "proximal", "proximity") ||
+                   HasMonsterAffix(m, "proximal_intangibility", "proximal", "proximity");
+        }
+
+        public static Vector2i ComputeProximalIntangibilityPosition(
+            Vector2i myPos,
+            Vector2i targetPos,
+            float minDist,
+            float maxDist,
+            int orbitDirection = 1)
+        {
+            float dx = myPos.X - targetPos.X;
+            float dy = myPos.Y - targetPos.Y;
+            float curDist = (float)Math.Sqrt(dx * dx + dy * dy);
+            float desiredRadius = (minDist + maxDist) * 0.5f;
+
+            if (curDist < 0.1f)
+                return new Vector2i(targetPos.X + (int)Math.Round(desiredRadius), targetPos.Y);
+
+            double curAngle = Math.Atan2(dy, dx);
+            double angleStep = curDist > maxDist ? 0.0 : (orbitDirection >= 0 ? 1 : -1) * (Math.PI / 4.0);
+            double nextAngle = curAngle + angleStep;
+
+            return new Vector2i(
+                targetPos.X + (int)Math.Round(Math.Cos(nextAngle) * desiredRadius),
+                targetPos.Y + (int)Math.Round(Math.Sin(nextAngle) * desiredRadius));
+        }
+
+        private bool TryGetProximalIntangibilityMoveSpot(
+            Vector2i myPos,
+            Vector2i targetPos,
+            float minDist,
+            float maxDist,
+            out Vector2i moveSpot)
+        {
+            moveSpot = Vector2i.Zero;
+            for (int tryDir = 0; tryDir < 2; tryDir++)
+            {
+                int dir = tryDir == 0 ? _bossOrbitDirection : -_bossOrbitDirection;
+                Vector2i candidate = ComputeProximalIntangibilityPosition(myPos, targetPos, minDist, maxDist, dir);
+                Vector2i walkable = ExilePather.FastWalkablePositionFor(candidate, 8, true);
+                if (walkable != Vector2i.Zero)
+                {
+                    float dTarget = walkable.Distance(targetPos);
+                    if (dTarget >= minDist - 1.0f &&
+                        dTarget <= maxDist + 1.0f &&
+                        ExilePather.PathExistsBetween(myPos, walkable) &&
+                        IsSafeFromClosedBlockages(myPos, walkable) &&
+                        !IsPositionInGroundHazard(walkable))
+                    {
+                        _bossOrbitDirection = dir;
+                        moveSpot = walkable;
+                        return true;
+                    }
+                }
+            }
+
+            if (myPos.Distance(targetPos) > maxDist)
+            {
+                Vector2i inward = ComputeProximalIntangibilityPosition(myPos, targetPos, minDist, maxDist, 1);
+                Vector2i walkableInward = ExilePather.FastWalkablePositionFor(inward, 10, true);
+                if (walkableInward != Vector2i.Zero &&
+                    walkableInward.Distance(targetPos) <= maxDist + 1.0f &&
+                    ExilePather.PathExistsBetween(myPos, walkableInward))
+                {
+                    moveSpot = walkableInward;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static async Task<bool> TryBlinkOrDodgeAsync(Vector2i destination)
+        {
+            if (!IsInputSafe() || destination == Vector2i.Zero)
+                return false;
+
+            int slotBlink = FindUsableSkillSlot("Blink");
+            if (slotBlink != -1 && await CastSkillAt(slotBlink, destination, true))
+            {
+                await Coroutine.Sleep(160);
+                return true;
+            }
+
+            LokiPoe.ProcessHookManager.ClearAllKeyStates();
+            MouseManager.SetMousePos("ForbiddenRitesRoutine.EsDodge", destination, false);
+            LokiPoe.Input.SimulateKeyEvent(Keys.Space, true, false, true);
+            await Coroutine.Sleep(200);
+            if (!IsInputSafe())
+                return false;
+            PlayerMoverManager.Current?.MoveTowards(destination);
+            await Coroutine.Sleep(60);
+            return true;
+        }
 
         public bool TryFindYamaSafeShadow(Vector2i myPos, long nowMs, bool forceDiagLog, out Vector2i safePos)
         {
@@ -4820,16 +5300,25 @@ namespace ForbiddenRitesSuite.Routine
                     if (aura == null)
                         continue;
                     string intName = aura.InternalName ?? string.Empty;
-                    for (int i = 0; i < GroundDegenAuraSubstrings.Length; i++)
+                    bool isGroundOrBeamHazard = LichDecayRoutineConfig.Current.IsBeamHazardAura(intName);
+                    if (!isGroundOrBeamHazard)
                     {
-                        if (intName.Contains(GroundDegenAuraSubstrings[i], StringComparison.OrdinalIgnoreCase))
+                        for (int i = 0; i < GroundDegenAuraSubstrings.Length; i++)
                         {
-                            Vector2i threatAnchor = nearestHostilePos != Vector2i.Zero ? nearestHostilePos : myPos;
-                            if (TryGetKitePosition(myPos, threatAnchor, 20, out safeSpot) ||
-                                TryGetWigglePosition(myPos, threatAnchor, 20, out safeSpot))
-                                return true;
-                            break;
+                            if (intName.Contains(GroundDegenAuraSubstrings[i], StringComparison.OrdinalIgnoreCase))
+                            {
+                                isGroundOrBeamHazard = true;
+                                break;
+                            }
                         }
+                    }
+
+                    if (isGroundOrBeamHazard)
+                    {
+                        Vector2i threatAnchor = nearestHostilePos != Vector2i.Zero ? nearestHostilePos : myPos;
+                        if (TryGetKitePosition(myPos, threatAnchor, 20, out safeSpot) ||
+                            TryGetWigglePosition(myPos, threatAnchor, 20, out safeSpot))
+                            return true;
                     }
                 }
             }

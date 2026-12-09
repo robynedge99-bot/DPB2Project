@@ -88,66 +88,123 @@
                     <Border Background="#161B22" BorderBrush="#30363D" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,10">
                         <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="League:" VerticalAlignment="Center" Margin="0,0,6,0" />
-                            <ComboBox x:Name="CmbLeague" Width="140" Margin="0,0,14,0" SelectedIndex="0">
-                                <ComboBoxItem Content="Forbidden Rites" />
-                                <ComboBoxItem Content="Runes of Aldur" />
+                            <ComboBox x:Name="CmbLeague" Width="175" Margin="0,0,12,4" SelectedIndex="0">
+                                <ComboBoxItem Content="Conquerors of Wraeclast" />
+                                <ComboBoxItem Content="HC Conquerors of Wraeclast" />
                                 <ComboBoxItem Content="Standard" />
-                                <ComboBoxItem Content="HC Forbidden Rites" />
-                                <ComboBoxItem Content="HC Runes of Aldur" />
                                 <ComboBoxItem Content="Hardcore" />
+                                <ComboBoxItem Content="Runes of Aldur" />
+                                <ComboBoxItem Content="HC Runes of Aldur" />
+                                <ComboBoxItem Content="Forbidden Rites" />
+                                <ComboBoxItem Content="HC Forbidden Rites" />
                             </ComboBox>
 
-                            <TextBlock Text="Slot:" VerticalAlignment="Center" Margin="0,0,6,0" />
-                            <ComboBox x:Name="CmbSlot" Width="155" DisplayMemberPath="SlotName" Margin="0,0,14,0" />
+                            <TextBlock Text="Slot:" VerticalAlignment="Center" Margin="0,0,6,4" />
+                            <ComboBox x:Name="CmbSlot" Width="145" DisplayMemberPath="SlotName" Margin="0,0,12,4" />
 
-                            <TextBlock Text="Max Ex:" VerticalAlignment="Center" Margin="0,0,4,0" />
-                            <TextBox x:Name="TxtMaxExalts" Text="15" Width="45" Margin="0,0,10,0" />
+                            <TextBlock Text="Max Ex:" VerticalAlignment="Center" Margin="0,0,4,4" />
+                            <TextBox x:Name="TxtMaxExalts" Text="15" Width="42" Margin="0,0,8,4" />
 
-                            <TextBlock Text="Min +Score:" VerticalAlignment="Center" Margin="0,0,4,0" />
-                            <TextBox x:Name="TxtMinDelta" Text="15" Width="45" Margin="0,0,10,0" />
+                            <TextBlock Text="Max Div:" VerticalAlignment="Center" Margin="0,0,4,4" />
+                            <TextBox x:Name="TxtMaxDivines" Text="0" Width="38" Margin="0,0,8,4" />
 
-                            <TextBlock Text="Min ROI:" VerticalAlignment="Center" Margin="0,0,4,0" />
-                            <TextBox x:Name="TxtMinRoi" Text="3" Width="40" Margin="0,0,10,0" />
+                            <TextBlock Text="Min +Score:" VerticalAlignment="Center" Margin="0,0,4,4" />
+                            <TextBox x:Name="TxtMinDelta" Text="15" Width="42" Margin="0,0,8,4" />
 
-                            <TextBlock Text="Gold Floor:" VerticalAlignment="Center" Margin="0,0,4,0" />
-                            <TextBox x:Name="TxtGoldFloor" Text="2000" Width="55" Margin="0,0,10,0" />
+                            <TextBlock Text="Min ROI:" VerticalAlignment="Center" Margin="0,0,4,4" />
+                            <TextBox x:Name="TxtMinRoi" Text="3" Width="38" Margin="0,0,8,4" />
 
-                            <Button x:Name="BtnSearchUpgrades" Content="Search Slot" Background="#238636" BorderBrush="#2EA043" FontWeight="Bold" Click="BtnSearchUpgrades_Click" Margin="0,0,8,0" />
-                            <Button x:Name="BtnScanWeakest3" Content="Scan Weakest 3" Background="#8957E5" BorderBrush="#A371F7" FontWeight="Bold" Click="BtnScanWeakest3_Click" Margin="0,0,8,0" />
-                            <Button x:Name="BtnSearchTargetUniques" Content="Target Uniques" Background="#9E6A03" BorderBrush="#D29922" FontWeight="Bold" Click="BtnSearchTargetUniques_Click" Margin="0,0,12,0" />
+                            <TextBlock Text="Gold Floor:" VerticalAlignment="Center" Margin="0,0,4,4" />
+                            <TextBox x:Name="TxtGoldFloor" Text="30000" Width="55" Margin="0,0,10,4" />
 
-                            <CheckBox x:Name="ChkSimPob2" Content="Sim PoB2" IsChecked="True" Foreground="#58A6FF" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,0" />
-                            <CheckBox x:Name="ChkAutoBuy" Content="Auto-Buy" Foreground="#F0883E" FontWeight="Bold" VerticalAlignment="Center" />
+                            <Button x:Name="BtnSearchUpgrades" Content="Search Slot" Background="#238636" BorderBrush="#2EA043" FontWeight="Bold" Click="BtnSearchUpgrades_Click" Margin="0,0,6,4" />
+                            <Button x:Name="BtnScanWeakest3" Content="Scan Weakest 3" Background="#8957E5" BorderBrush="#A371F7" FontWeight="Bold" Click="BtnScanWeakest3_Click" Margin="0,0,6,4" />
+                            <Button x:Name="BtnSearchTargetUniques" Content="Target Uniques" Background="#9E6A03" BorderBrush="#D29922" FontWeight="Bold" Click="BtnSearchTargetUniques_Click" Margin="0,0,10,4" />
+
+                            <TextBlock Text="Poll(s):" VerticalAlignment="Center" Margin="0,0,4,4" />
+                            <TextBox x:Name="TxtUpgradePollSec" Text="45" Width="36" Margin="0,0,6,4" />
+                            <Button x:Name="BtnToggleUpgradePoller" Content="Start Upgrade Poll" Background="#1F6FEB" BorderBrush="#388BFD" Click="BtnToggleUpgradePoller_Click" Margin="0,0,10,4" />
+
+                            <CheckBox x:Name="ChkSimPob2" Content="Sim PoB2" IsChecked="True" Foreground="#58A6FF" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,4" />
+                            <CheckBox x:Name="ChkAutoBuy" Content="Auto-Buy" IsChecked="False" Foreground="#F0883E" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,4" Checked="ChkAutoBuy_Changed" Unchecked="ChkAutoBuy_Changed" />
+                            <TextBlock x:Name="TxtUpgradePollStatus" Text="Upgrade Poll: Idle" Foreground="#8B949E" VerticalAlignment="Center" Margin="0,0,0,4" />
                         </WrapPanel>
                     </Border>
 
-                    <DataGrid Grid.Row="1" x:Name="GridUpgrades" AutoGenerateColumns="False" IsReadOnly="True"
-                              Background="#161B22" Foreground="#E6EDF3" RowBackground="#161B22" AlternatingRowBackground="#1C2128"
-                              GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#30363D" HeadersVisibility="Column">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="Slot" Binding="{Binding SlotName}" Width="105" />
-                            <DataGridTextColumn Header="Item" Binding="{Binding DisplayName}" Width="210" />
-                            <DataGridTextColumn Header="Price" Binding="{Binding PriceDisplay}" Width="105" />
-                            <DataGridTextColumn Header="Ex Equiv" Binding="{Binding NormalizedPriceEx}" Width="75" />
-                            <DataGridTextColumn Header="Gold Fee" Binding="{Binding GoldFee}" Width="80" />
-                            <DataGridTextColumn Header="New Score" Binding="{Binding CandidateScore}" Width="80" />
-                            <DataGridTextColumn Header="+ΔScore" Binding="{Binding ScoreDelta}" Width="75" />
-                            <DataGridTextColumn Header="ROI / Ex" Binding="{Binding RoiPerExalt}" Width="75" />
-                            <DataGridTextColumn Header="PoB2 Impact" Binding="{Binding PobSummary}" Width="195" />
-                            <DataGridTextColumn Header="Constraints" Binding="{Binding ConstraintSummary}" Width="155" />
-                            <DataGridTextColumn Header="Top Mods" Binding="{Binding ModsSummary}" Width="260" />
-                            <DataGridTemplateColumn Header="Actions" Width="185">
-                                <DataGridTemplateColumn.CellTemplate>
-                                    <DataTemplate>
-                                        <StackPanel Orientation="Horizontal">
-                                            <Button Content="Open" Padding="8,3" Margin="0,0,6,0" Background="#2D333B" BorderBrush="#444C56" Click="BtnOpenTradePage_Click" Tag="{Binding}" />
-                                            <Button Content="Queue Buy" Padding="8,3" Background="#1F6FEB" BorderBrush="#388BFD" Click="BtnQueueBuy_Click" Tag="{Binding}" />
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </DataGridTemplateColumn.CellTemplate>
-                            </DataGridTemplateColumn>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Grid Grid.Row="1">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="2*" />
+                            <RowDefinition Height="5" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <DataGrid Grid.Row="0" x:Name="GridUpgrades" AutoGenerateColumns="False" IsReadOnly="True"
+                                  Background="#161B22" Foreground="#E6EDF3" RowBackground="#161B22" AlternatingRowBackground="#1C2128"
+                                  GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#30363D" HeadersVisibility="Column">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Slot" Binding="{Binding SlotName}" Width="105" />
+                                <DataGridTextColumn Header="Item" Binding="{Binding DisplayName}" Width="210" />
+                                <DataGridTextColumn Header="Price" Binding="{Binding PriceDisplay}" Width="105" />
+                                <DataGridTextColumn Header="Ex Equiv" Binding="{Binding NormalizedPriceEx}" Width="75" />
+                                <DataGridTextColumn Header="Gold Fee" Binding="{Binding GoldFee}" Width="80" />
+                                <DataGridTextColumn Header="New Score" Binding="{Binding CandidateScore}" Width="80" />
+                                <DataGridTextColumn Header="+ΔScore" Binding="{Binding ScoreDelta}" Width="75" />
+                                <DataGridTextColumn Header="ROI / Ex" Binding="{Binding RoiPerExalt}" Width="75" />
+                                <DataGridTextColumn Header="PoB2 Impact" Binding="{Binding PobSummary}" Width="195" />
+                                <DataGridTextColumn Header="Constraints" Binding="{Binding ConstraintSummary}" Width="155" />
+                                <DataGridTextColumn Header="Top Mods" Binding="{Binding ModsSummary}" Width="260" />
+                                <DataGridTemplateColumn Header="Actions" Width="185">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button Content="Open" Padding="8,3" Margin="0,0,6,0" Background="#2D333B" BorderBrush="#444C56" Click="BtnOpenTradePage_Click" Tag="{Binding}" />
+                                                <Button Content="Queue Buy" Padding="8,3" Background="#1F6FEB" BorderBrush="#388BFD" Click="BtnQueueBuy_Click" Tag="{Binding}" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+
+                        <GridSplitter Grid.Row="1" Height="5" HorizontalAlignment="Stretch" Background="#30363D" />
+
+                        <Grid Grid.Row="2" Margin="0,4,0,0">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                <TextBlock Text="Staged Upgrade Alerts (Auto-Staged Securable Listings)" FontWeight="SemiBold" Foreground="#D2A8FF" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                <Button Content="Clear Staged" Padding="8,2" Click="BtnClearStagedAlerts_Click" />
+                            </StackPanel>
+                            <DataGrid Grid.Row="1" x:Name="GridStagedAlerts" AutoGenerateColumns="False" IsReadOnly="True"
+                                      Background="#161B22" Foreground="#E6EDF3" RowBackground="#161B22" AlternatingRowBackground="#1C2128"
+                                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#30363D" HeadersVisibility="Column">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Slot" Binding="{Binding SlotName}" Width="105" />
+                                    <DataGridTextColumn Header="Item" Binding="{Binding DisplayName}" Width="210" />
+                                    <DataGridTextColumn Header="Price" Binding="{Binding PriceDisplay}" Width="105" />
+                                    <DataGridTextColumn Header="Ex Equiv" Binding="{Binding NormalizedPriceEx}" Width="75" />
+                                    <DataGridTextColumn Header="Gold Fee" Binding="{Binding GoldFee}" Width="80" />
+                                    <DataGridTextColumn Header="+ΔScore" Binding="{Binding ScoreDelta}" Width="75" />
+                                    <DataGridTextColumn Header="ROI / Ex" Binding="{Binding RoiPerExalt}" Width="75" />
+                                    <DataGridTextColumn Header="Constraints" Binding="{Binding ConstraintSummary}" Width="175" />
+                                    <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="85" />
+                                    <DataGridTemplateColumn Header="Actions" Width="225">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Button Content="Open" Padding="6,2" Margin="0,0,5,0" Background="#2D333B" BorderBrush="#444C56" Click="BtnOpenStagedTradePage_Click" Tag="{Binding}" />
+                                                    <Button Content="Queue Buy" Padding="6,2" Margin="0,0,5,0" Background="#1F6FEB" BorderBrush="#388BFD" Click="BtnQueueStagedUpgrade_Click" Tag="{Binding}" />
+                                                    <Button Content="Dismiss" Padding="6,2" Background="#30363D" BorderBrush="#484F58" Click="BtnDismissStagedUpgrade_Click" Tag="{Binding}" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </Grid>
+                    </Grid>
                 </Grid>
             </TabItem>
 

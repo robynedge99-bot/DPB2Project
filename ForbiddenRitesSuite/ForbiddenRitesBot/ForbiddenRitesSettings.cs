@@ -29,7 +29,7 @@ namespace ForbiddenRitesSuite.Bot
         private bool _autoUseFlasksAndConvalescence = true;
         private int _lifeFlaskPercent = 65;
         private int _manaFlaskPercent = 65;
-        private int _energyShieldSkillPercent = 40;
+        private int _energyShieldSkillPercent = 55;
         private bool _enableCombat = true;
         private int _combatRange = 55;
         private bool _enableLooting = true;
@@ -44,7 +44,7 @@ namespace ForbiddenRitesSuite.Bot
         private int _minKeepRareScore = 135;
         private bool _autoDropTrashInZones = true;
         private bool _autoDisenchantTrashWhenWindowOpen = true;
-        private string _activeBuildProfileName = "Witch_ED_Contagion_Lich";
+        private string _activeBuildProfileName = "Witch_ED_Contagion_Lich_1_0";
         private bool _autoLoadBuildProfile = true;
         private bool _enableStageAwareProgression = true;
         private bool _enableTrialOfChaos = true;
@@ -298,7 +298,7 @@ namespace ForbiddenRitesSuite.Bot
         }
 
         private bool _enableMarketAndMerchantAutomation = true;
-        private string _activeTrade2League = "Runes of Aldur";
+        private string _activeTrade2League = "Conquerors of Wraeclast";
         private int _merchantTabIndex = 0;
         private int _uniqueUndercutPercent = 5;
         private int _minGoldReserveFloor = 30000;
@@ -329,11 +329,11 @@ namespace ForbiddenRitesSuite.Bot
             set { if (_enableMarketAndMerchantAutomation != value) { _enableMarketAndMerchantAutomation = value; NotifyPropertyChanged(() => EnableMarketAndMerchantAutomation); } }
         }
 
-        [DefaultValue("Runes of Aldur")]
+        [DefaultValue("Conquerors of Wraeclast")]
         public string ActiveTrade2League
         {
             get => _activeTrade2League;
-            set { if (_activeTrade2League != value) { _activeTrade2League = value ?? "Runes of Aldur"; NotifyPropertyChanged(() => ActiveTrade2League); } }
+            set { if (_activeTrade2League != value) { _activeTrade2League = value ?? "Conquerors of Wraeclast"; NotifyPropertyChanged(() => ActiveTrade2League); } }
         }
 
         [DefaultValue(0)]
@@ -476,11 +476,11 @@ namespace ForbiddenRitesSuite.Bot
             set { if (_totemsIgnoreMomCiManaFloor != value) { _totemsIgnoreMomCiManaFloor = value; NotifyPropertyChanged(() => TotemsIgnoreMomCiManaFloor); } }
         }
 
-        [DefaultValue("Witch_ED_Contagion_Lich")]
+        [DefaultValue("Witch_ED_Contagion_Lich_1_0")]
         public string ActiveBuildProfileName
         {
             get => _activeBuildProfileName;
-            set { if (_activeBuildProfileName != value) { _activeBuildProfileName = value ?? "Witch_ED_Contagion_Lich"; NotifyPropertyChanged(() => ActiveBuildProfileName); } }
+            set { if (_activeBuildProfileName != value) { _activeBuildProfileName = value ?? "Witch_ED_Contagion_Lich_1_0"; NotifyPropertyChanged(() => ActiveBuildProfileName); } }
         }
 
         [DefaultValue(true)]

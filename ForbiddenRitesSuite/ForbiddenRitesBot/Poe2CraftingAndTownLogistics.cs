@@ -33,8 +33,30 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
 
         // =========================================================================
-        // SECTION 1: REFORGING BENCH RECIPE PIPELINE (FEATURE 23)
+        // SECTION 1: REFORGING / FORGEMASTER'S BENCH RECIPE PIPELINE (FEATURE 23)
         // =========================================================================
+
+        public static bool IsForgemasterOrReforgingBench(string name, string metadata = null)
+        {
+            return (!string.IsNullOrWhiteSpace(name) &&
+                    (name.Contains("Forgemaster", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Reforging", StringComparison.OrdinalIgnoreCase))) ||
+                   (!string.IsNullOrWhiteSpace(metadata) &&
+                    (metadata.Contains("Forgemaster", StringComparison.OrdinalIgnoreCase) ||
+                     metadata.Contains("Reforging", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        public static bool IsForgemasterOrReforgingBenchUiOpened()
+        {
+            try
+            {
+                return LokiPoe.IsInGame && LokiPoe.InGameState.ReforgingBenchUi.IsOpened;
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         public enum ReforgingCategory
         {
@@ -427,7 +449,7 @@ namespace ForbiddenRitesSuite.Bot
         /// </summary>
         public static async Task<bool> ExecuteReforgingBenchPipelineAsync()
         {
-            if (!LokiPoe.InGameState.ReforgingBenchUi.IsOpened)
+            if (!IsForgemasterOrReforgingBenchUiOpened())
                 return false;
 
             var inv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main);
@@ -447,7 +469,7 @@ namespace ForbiddenRitesSuite.Bot
                 if (availableQuantity < recipe.RequiredIngredientCount)
                     continue;
 
-                Log.InfoFormat("[Poe2CraftingAndTownLogistics] Executing Reforging recipe: '{0}' ({1} -> {2})...",
+                Log.InfoFormat("[Poe2CraftingAndTownLogistics] Executing Forgemaster/Reforging recipe: '{0}' ({1} -> {2})...",
                     recipe.Name, recipe.Category, recipe.ResultName);
 
                 // Clear any leftover items in slots first
@@ -467,7 +489,9 @@ namespace ForbiddenRitesSuite.Bot
                         if (ingredientIdx >= ingredients.Count)
                         {
                             // If recipe can already reforge (e.g. single stack in slot 0 satisfies it)
-                            if (LokiPoe.InGameState.ReforgingBenchUi.CanReforge())
+                            bool canEarlyReforge = false;
+                            try { canEarlyReforge = LokiPoe.InGameState.ReforgingBenchUi.CanReforge(); } catch { }
+                            if (canEarlyReforge)
                                 break;
 
                             Log.WarnFormat("[Poe2CraftingAndTownLogistics] Not enough ingredient instances to fill slot {0}", slotEnum);
@@ -486,11 +510,22 @@ namespace ForbiddenRitesSuite.Bot
                         await Coroutine.Sleep(200);
                     }
 
-                    var placeRes = LokiPoe.InGameState.ReforgingBenchUi.PlaceCursorInSlot(slotEnum);
-                    await Coroutine.Sleep(220);
+                    LokiPoe.InGameState.PlaceCursorInSlotResult placeRes = LokiPoe.InGameState.PlaceCursorInSlotResult.None;
+                    bool hasSlotItem = false;
+                    try
+                    {
+                        placeRes = LokiPoe.InGameState.ReforgingBenchUi.PlaceCursorInSlot(slotEnum);
+                        await Coroutine.Sleep(220);
+                        hasSlotItem = LokiPoe.InGameState.ReforgingBenchUi.GetItemInSlot(slotEnum) != null;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.WarnFormat("[Poe2CraftingAndTownLogistics] ReforgingBenchUi slot {0} exception: {1}", slotEnum, ex.Message);
+                        placedAll = false;
+                        break;
+                    }
 
-                    if (placeRes != LokiPoe.InGameState.PlaceCursorInSlotResult.None &&
-                        LokiPoe.InGameState.ReforgingBenchUi.GetItemInSlot(slotEnum) == null)
+                    if (placeRes != LokiPoe.InGameState.PlaceCursorInSlotResult.None && !hasSlotItem)
                     {
                         Log.WarnFormat("[Poe2CraftingAndTownLogistics] Failed to place ingredient into slot {0}: {1}",
                             slotEnum, placeRes);
@@ -499,7 +534,9 @@ namespace ForbiddenRitesSuite.Bot
                     }
 
                     // Check if recipe is satisfied early
-                    if (LokiPoe.InGameState.ReforgingBenchUi.CanReforge())
+                    bool canReforgeNow = false;
+                    try { canReforgeNow = LokiPoe.InGameState.ReforgingBenchUi.CanReforge(); } catch { }
+                    if (canReforgeNow)
                         break;
                 }
 
@@ -517,10 +554,26 @@ namespace ForbiddenRitesSuite.Bot
                 }
 
                 // Check CanReforge() method contract
-                if (LokiPoe.InGameState.ReforgingBenchUi.CanReforge())
+                bool readyToReforge = false;
+                try { readyToReforge = LokiPoe.InGameState.ReforgingBenchUi.CanReforge(); }
+                catch (Exception ex)
                 {
-                    var reforgeRes = LokiPoe.InGameState.ReforgingBenchUi.Reforge();
-                    Log.InfoFormat("[Poe2CraftingAndTownLogistics] ReforgingBenchUi.Reforge() -> {0}", reforgeRes);
+                    Log.WarnFormat("[Poe2CraftingAndTownLogistics] ReforgingBenchUi.CanReforge() exception: {0}", ex.Message);
+                }
+
+                if (readyToReforge)
+                {
+                    try
+                    {
+                        var reforgeRes = LokiPoe.InGameState.ReforgingBenchUi.Reforge();
+                        Log.InfoFormat("[Poe2CraftingAndTownLogistics] ReforgingBenchUi.Reforge() -> {0}", reforgeRes);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.WarnFormat("[Poe2CraftingAndTownLogistics] ReforgingBenchUi.Reforge() exception: {0}", ex.Message);
+                        await ClearReforgingBenchSlotsAsync();
+                        return false;
+                    }
                     await Coroutine.Sleep(450);
 
                     // Collect results
@@ -552,12 +605,16 @@ namespace ForbiddenRitesSuite.Bot
 
             for (int slotIdx = 0; slotIdx < 4; slotIdx++)
             {
-                var slotEnum = (LokiPoe.InGameState.ReforgingBenchUi.ReforgeSlotType)slotIdx;
-                if (LokiPoe.InGameState.ReforgingBenchUi.GetItemInSlot(slotEnum) != null)
+                try
                 {
-                    LokiPoe.InGameState.ReforgingBenchUi.FastMoveFromSlot(slotEnum);
-                    await Coroutine.Sleep(200);
+                    var slotEnum = (LokiPoe.InGameState.ReforgingBenchUi.ReforgeSlotType)slotIdx;
+                    if (LokiPoe.InGameState.ReforgingBenchUi.GetItemInSlot(slotEnum) != null)
+                    {
+                        LokiPoe.InGameState.ReforgingBenchUi.FastMoveFromSlot(slotEnum);
+                        await Coroutine.Sleep(200);
+                    }
                 }
+                catch { break; }
             }
 
             // Verify cursor is clear after clearing slots

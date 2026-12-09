@@ -956,7 +956,7 @@ namespace ForbiddenRitesSuite.Bot
 
                 var payload = new JObject
                 {
-                    ["league"] = string.IsNullOrWhiteSpace(settings.ActiveTrade2League) ? "Runes of Aldur" : settings.ActiveTrade2League,
+                    ["league"] = string.IsNullOrWhiteSpace(settings.ActiveTrade2League) ? "Conquerors of Wraeclast" : settings.ActiveTrade2League,
                     ["itemName"] = item.Rarity == Rarity.Unique ? (item.FullName ?? item.Name ?? string.Empty) : string.Empty,
                     ["baseType"] = item.Name ?? string.Empty,
                     ["rarity"] = item.Rarity.ToString(),
@@ -1952,7 +1952,25 @@ namespace ForbiddenRitesSuite.Bot
                         return true;
                     }
 
-                    if (targetItem.Rarity == Rarity.Rare && targetItem.IsIdentified)
+                    if (!isFlipOrder)
+                    {
+                        bool eternalLifeAllocated = false;
+                        try { eternalLifeAllocated = AutoAllocatePassivesTask.IsEternalLifeAllocated(); } catch { }
+
+                        if (IsAtzirisDisdainBlockedByEternalLife(itemName, isFlipOrder, eternalLifeAllocated) ||
+                            IsAtzirisDisdainBlockedByEternalLife(targetItem.Name, isFlipOrder, eternalLifeAllocated))
+                        {
+                            Log.WarnFormat("[Poe2MarketAndMerchantEngine] Blocked buyout of '{0}' (Rarity={1}): Eternal Life is not allocated. Leaving hideout.",
+                                itemName, targetItem.Rarity);
+                            MarketBridgeService.MarkActiveOrderOutcome("Rejected", "Blocked Atziri's Disdain: Eternal Life passive is not allocated");
+                            PurchasedHighlightLocalIds.Add(targetLocalId);
+                            LokiPoe.InGameState.LeaveHideout();
+                            await Coroutine.Sleep(800);
+                            return true;
+                        }
+                    }
+
+                    if ((targetItem.Rarity == Rarity.Rare || targetItem.Rarity == Rarity.Unique) && targetItem.IsIdentified)
                     {
                         var upgradeCheck = Poe2LootTriageEngine.EvaluateUpgradeWithConstraints(targetItem, equippedItem, slotName);
                         if (!upgradeCheck.PassedAttributeFloor || !upgradeCheck.PassedSpiritConstraint || !upgradeCheck.PassedResistanceCapFloor)
@@ -2019,6 +2037,15 @@ namespace ForbiddenRitesSuite.Bot
                 try { LokiPoe.InGameState.LeaveHideout(); } catch { }
                 return true;
             }
+        }
+
+        public static bool IsAtzirisDisdainBlockedByEternalLife(string itemName, bool isFlipOrder, bool eternalLifeAllocated)
+        {
+            if (isFlipOrder || eternalLifeAllocated || string.IsNullOrWhiteSpace(itemName))
+                return false;
+
+            return itemName.Contains("Atziri's Disdain", StringComparison.OrdinalIgnoreCase) ||
+                   itemName.Contains("Atziris Disdain", StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool DoesCostMatchOrder(
@@ -2393,7 +2420,7 @@ namespace ForbiddenRitesSuite.Bot
                 gz.Write(rawBytes, 0, rawBytes.Length);
             }
             string b64 = Convert.ToBase64String(ms.ToArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-            string encodedLeague = Uri.EscapeDataString(string.IsNullOrWhiteSpace(leagueName) ? "Runes of Aldur" : leagueName);
+            string encodedLeague = Uri.EscapeDataString(string.IsNullOrWhiteSpace(leagueName) ? "Conquerors of Wraeclast" : leagueName);
             return $"https://www.pathofexile.com/trade2/search/poe2/{encodedLeague}/{b64}";
         }
 

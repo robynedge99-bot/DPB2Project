@@ -860,8 +860,12 @@ namespace ForbiddenRitesSuite.Bot
                 return item.Rarity >= Rarity.Rare || (playerLevel <= 5 && item.Rarity >= Rarity.Magic);
             }
 
-            if (cls.Contains("Charm", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Flask", StringComparison.OrdinalIgnoreCase))
+            if (IsCharmItem(item))
+            {
+                return ShouldPickUpCharmUpgrade(item) || (playerLevel <= 5 && item.Rarity >= Rarity.Magic);
+            }
+
+            if (cls.Contains("Flask", StringComparison.OrdinalIgnoreCase))
             {
                 return playerLevel <= 5 && item.Rarity >= Rarity.Magic;
             }
@@ -1434,13 +1438,130 @@ namespace ForbiddenRitesSuite.Bot
             return 0;
         }
 
+        public static bool IsCharmItem(Item item)
+        {
+            if (item == null || !item.IsValid)
+                return false;
+
+            string cls = string.Empty;
+            string name = string.Empty;
+            try { cls = item.Class ?? string.Empty; } catch { }
+            try { name = item.FullName ?? item.Name ?? string.Empty; } catch { }
+
+            return cls.Contains("UtilityFlask", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Charm", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Charm", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool ShouldPickUpCharmUpgrade(
+            string charmName,
+            int charmReqLevel,
+            Rarity charmRarity,
+            int playerLevel,
+            IReadOnlyDictionary<int, (int LocalId, string Name, int RequiredLevel, Rarity Rarity)> equippedCharmsBySlot,
+            int unlockedCharmCapacity)
+        {
+            if (charmReqLevel > Math.Max(1, playerLevel))
+                return false;
+
+            int cap = Math.Clamp(unlockedCharmCapacity, 1, AutoIdentifyAndEquipTask.MaxCharmSlots);
+            if (equippedCharmsBySlot == null || equippedCharmsBySlot.Count < cap)
+                return true;
+
+            var plan = AutoIdentifyAndEquipTask.SelectCharmTargetSlot(
+                charmName ?? string.Empty,
+                charmReqLevel,
+                charmRarity,
+                candidateFitsRequirements: true,
+                equippedCharmsBySlot,
+                cap);
+            return plan != null && plan.ShouldEquip;
+        }
+
+        public static bool ShouldPickUpCharmUpgrade(Item charmItem)
+        {
+            if (!IsCharmItem(charmItem))
+                return false;
+
+            int playerLevel = 1;
+            try { if (LokiPoe.Me != null) playerLevel = LokiPoe.Me.Level; } catch { }
+
+            var equippedBySlot = AutoIdentifyAndEquipTask.GetEquippedCharmsBySlotIndex();
+            int capacity = AutoIdentifyAndEquipTask.GetUnlockedCharmSlotCapacity();
+            string name = string.Empty;
+            try { name = charmItem.FullName ?? charmItem.Name ?? string.Empty; } catch { }
+
+            return ShouldPickUpCharmUpgrade(
+                name,
+                charmItem.RequiredLevel,
+                charmItem.Rarity,
+                playerLevel,
+                equippedBySlot,
+                capacity);
+        }
+
+        public static bool IsAtzirisDisdainItem(string name, string fullName = null)
+        {
+            return (!string.IsNullOrWhiteSpace(name) && name.Contains("Atziri's Disdain", StringComparison.OrdinalIgnoreCase)) ||
+                   (!string.IsNullOrWhiteSpace(fullName) && fullName.Contains("Atziri's Disdain", StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static bool IsAtzirisDisdainEquipAllowed(string itemName, string itemFullName, bool eternalLifeAllocated)
+        {
+            if (!IsAtzirisDisdainItem(itemName, itemFullName))
+                return true;
+
+            return eternalLifeAllocated;
+        }
+
+        public static bool IsAtzirisDisdainEquipAllowed(Item item, bool? eternalLifeOverride = null)
+        {
+            if (item == null || !item.IsValid)
+                return false;
+
+            string name = string.Empty;
+            string fullName = string.Empty;
+            try { name = item.Name ?? string.Empty; } catch { }
+            try { fullName = item.FullName ?? string.Empty; } catch { }
+
+            bool isAtziri = IsAtzirisDisdainItem(name, fullName);
+            if (!isAtziri && item.Rarity == Rarity.Unique)
+            {
+                try
+                {
+                    var artMatch = ResolveUniqueByRenderArt(item);
+                    if (artMatch != null && IsAtzirisDisdainItem(artMatch.Name, null))
+                        isAtziri = true;
+                }
+                catch { }
+            }
+
+            if (!isAtziri)
+                return true;
+
+            bool hasEternalLife = eternalLifeOverride ?? AutoAllocatePassivesTask.IsEternalLifeAllocated();
+            return hasEternalLife;
+        }
+
         /// <summary>
         /// Evaluates whether swapping 'equipped -> candidate' is a valid upgrade while enforcing:
-        /// (a) Str/Dex/Int Attribute Floor (with Giant's Blood 3x martial scaling & whole-gear preservation),
-        /// (b) PoE2 Spirit Reservation Budget (PostSwapSpirit >= Spirit.Reserved, accounting for Sceptre +100 base Spirit), and
-        /// (c) 75% Elemental Resistance Cap Floor evaluated against individual elements (Fire, Cold, Lightning) and combat zone area penalty.
+        /// (a) Atziri's Disdain Eternal Life gate,
+        /// (b) Str/Dex/Int Attribute Floor (with Giant's Blood 3x martial scaling & whole-gear preservation),
+        /// (c) PoE2 Spirit Reservation Budget (PostSwapSpirit >= Spirit.Reserved, accounting for Sceptre +100 base Spirit),
+        /// (d) 75% Elemental Resistance Cap Floor evaluated against individual elements (Fire, Cold, Lightning) and combat zone area penalty, and
+        /// (e) Active BuildProfileStage SlotMinGates (rejecting downgrades below stage gates while allowing upgrades from non-compliant items).
         /// </summary>
         public static UpgradeCheckResult EvaluateUpgradeWithConstraints(Item candidate, Item equipped, string slotName)
+        {
+            return EvaluateUpgradeWithConstraints(candidate, equipped, slotName, null, null);
+        }
+
+        public static UpgradeCheckResult EvaluateUpgradeWithConstraints(
+            Item candidate,
+            Item equipped,
+            string slotName,
+            bool? eternalLifeAllocatedOverride,
+            BuildProfileStage stageOverride = null)
         {
             var res = new UpgradeCheckResult
             {
@@ -1452,6 +1573,12 @@ namespace ForbiddenRitesSuite.Bot
             if (candidate == null || !candidate.IsValid || !candidate.IsIdentified || !candidate.FitsEquipRequirements)
             {
                 res.Summary = "Candidate is unidentified or does not meet equip requirements.";
+                return res;
+            }
+
+            if (!IsAtzirisDisdainEquipAllowed(candidate, eternalLifeAllocatedOverride))
+            {
+                res.Summary = $"Blocked equip/swap: 'Atziri's Disdain' in {slotName} requires Lich Ascendancy 'Eternal Life' to prevent 1 HP ES-bypass deaths.";
                 return res;
             }
 
@@ -1674,8 +1801,30 @@ namespace ForbiddenRitesSuite.Bot
             }
             catch { }
 
+            var activeStage = stageOverride ?? Poe2BuildProfileEngine.GetActiveStage(ForbiddenRitesSettings.Instance);
+            bool gateAllowed = Poe2BuildProfileEngine.IsSlotMinGateImprovementOrEqual(
+                candidate,
+                equipped,
+                slotName,
+                activeStage,
+                out bool candPassesGates,
+                out bool eqPassesGates,
+                out string gateFailReason);
+
+            if (!gateAllowed)
+            {
+                res.IsValidUpgrade = false;
+                res.Summary = $"Blocked swap for {slotName}: '{candidate.Name}' fails stage '{activeStage?.StageName}' SlotMinGates ({gateFailReason}).";
+                return res;
+            }
+
             double adjustedCandidateScore = res.CandidateScore - resistPenalty;
-            if (adjustedCandidateScore > res.EquippedScore + 3.0)
+            if (!eqPassesGates && candPassesGates)
+            {
+                res.IsValidUpgrade = true;
+                res.Summary = $"Gate-compliant upgrade for {slotName} ({activeStage?.StageName}): '{candidate.Name}' ({adjustedCandidateScore:F1}) replaces gate-failing '{equipped.Name}' ({res.EquippedScore:F1}).";
+            }
+            else if (adjustedCandidateScore > res.EquippedScore + 3.0)
             {
                 res.IsValidUpgrade = true;
                 res.Summary = $"Upgrade for {slotName}: '{candidate.Name}' ({adjustedCandidateScore:F1}) > '{equipped.Name}' ({res.EquippedScore:F1}).";
