@@ -11,6 +11,24 @@ using Newtonsoft.Json;
 
 namespace ForbiddenRitesSuite.Bot
 {
+    public sealed class BuildProfileSkillPriority
+    {
+        public string SkillName { get; set; } = string.Empty;
+        public List<string> Aliases { get; set; } = new List<string>();
+        public string Role { get; set; } = "Primary";
+        public int CooldownMs { get; set; }
+        public float MinDistance { get; set; }
+        public float MaxDistance { get; set; }
+        public bool RareOrUniqueOnly { get; set; }
+        public bool DensePackOnly { get; set; }
+        public int MinHostiles { get; set; }
+        public bool RequiresWeaponSwap { get; set; }
+        public bool IsCrossbowAmmo { get; set; }
+        public string RequiredBuffAbsent { get; set; } = string.Empty;
+        public float MinManaPercent { get; set; }
+        public int Priority { get; set; } = 100;
+    }
+
     public sealed class BuildProfileStage
     {
         public string StageName { get; set; } = "Campaign";
@@ -21,6 +39,8 @@ namespace ForbiddenRitesSuite.Bot
         public List<string> TargetUniques { get; set; } = new List<string>();
         public List<string> PreferredWeaponClasses { get; set; } = new List<string>();
         public string PreferredArmourDefense { get; set; } = "EnergyShield";
+        public string CombatStyle { get; set; } = string.Empty;
+        public List<BuildProfileSkillPriority> SkillPriority { get; set; } = new List<BuildProfileSkillPriority>();
         public Dictionary<string, Dictionary<string, double>> SlotMinGates { get; set; } = new Dictionary<string, Dictionary<string, double>>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, double> StatWeights { get; set; } = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
     }
@@ -31,6 +51,8 @@ namespace ForbiddenRitesSuite.Bot
         public string Class { get; set; } = string.Empty;
         public string Ascendancy { get; set; } = string.Empty;
         public string Description { get; set; } = string.Empty;
+        public string CombatStyle { get; set; } = string.Empty;
+        public List<BuildProfileSkillPriority> SkillPriority { get; set; } = new List<BuildProfileSkillPriority>();
         public List<string> PassiveTargetNotables { get; set; } = new List<string>();
         public List<string> ExcludedPassives { get; set; } = new List<string>();
         public List<ushort> ExcludedPassiveGraphIds { get; set; } = new List<ushort>();
@@ -48,8 +70,71 @@ namespace ForbiddenRitesSuite.Bot
         private static BuildProfileDocument _loadedProfile;
         private static DateTime _lastLoadAttemptUtc = DateTime.MinValue;
 
+        private static BuildProfileDocument _testingProfileOverride;
+
+        public static void SetActiveProfileForTesting(BuildProfileDocument profile)
+        {
+            _testingProfileOverride = profile;
+            _loadedProfile = profile;
+            _loadedProfileName = profile?.ProfileName ?? string.Empty;
+            _lastLoadAttemptUtc = DateTime.MinValue;
+            if (profile != null)
+                PushRotationPlanToAppDomain(profile);
+            else
+            {
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_BuildRotationPlan", null);
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_ActiveBuildProfileName", null);
+            }
+        }
+
+        public static string BuildRotationPlanJson(BuildProfileDocument profile, BuildProfileStage activeStage = null)
+        {
+            if (profile == null)
+                return string.Empty;
+
+            var stages = activeStage != null
+                ? new List<BuildProfileStage> { activeStage }
+                : (profile.Stages ?? new List<BuildProfileStage>());
+
+            var payload = new
+            {
+                profile.ProfileName,
+                profile.Class,
+                profile.Ascendancy,
+                profile.CombatStyle,
+                SkillPriority = profile.SkillPriority ?? new List<BuildProfileSkillPriority>(),
+                Stages = stages.Select(s => new
+                {
+                    s.StageName,
+                    s.MinLevel,
+                    s.MaxLevel,
+                    PreferredWeaponClasses = s.PreferredWeaponClasses ?? new List<string>(),
+                    s.CombatStyle,
+                    SkillPriority = s.SkillPriority ?? new List<BuildProfileSkillPriority>()
+                }).ToList()
+            };
+
+            return JsonConvert.SerializeObject(payload);
+        }
+
+        public static void PushRotationPlanToAppDomain(BuildProfileDocument profile, BuildProfileStage activeStage = null)
+        {
+            if (profile == null)
+                return;
+            try
+            {
+                string json = BuildRotationPlanJson(profile, activeStage);
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_BuildRotationPlan", json);
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_ActiveBuildProfileName", profile.ProfileName ?? string.Empty);
+            }
+            catch { }
+        }
+
         public static BuildProfileDocument GetActiveProfile(ForbiddenRitesSettings settings)
         {
+            if (_testingProfileOverride != null)
+                return _testingProfileOverride;
+
             if (settings == null || !settings.AutoLoadBuildProfile)
                 return null;
 
@@ -88,6 +173,7 @@ namespace ForbiddenRitesSuite.Bot
                     if (doc != null && doc.Stages != null && doc.Stages.Count > 0)
                     {
                         _loadedProfile = doc;
+                        PushRotationPlanToAppDomain(doc);
                         Log.InfoFormat("[Poe2BuildProfileEngine] Loaded BuildProfile '{0}' ({1} stages) from '{2}'.",
                             doc.ProfileName, doc.Stages.Count, path);
                         return _loadedProfile;
@@ -154,6 +240,39 @@ namespace ForbiddenRitesSuite.Bot
             return stage.TargetUniques.Any(u => string.Equals(u, uniqueName.Trim(), StringComparison.OrdinalIgnoreCase));
         }
 
+        public static double ScoreArmourDefense(string preferredArmourDefense, double armour, double evasion, double energyShield)
+        {
+            string pref = (preferredArmourDefense ?? string.Empty).Trim();
+            if (pref.Equals("Evasion/EnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("EvasionAndEnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("EV/ES", StringComparison.OrdinalIgnoreCase))
+            {
+                return evasion * 0.35 + energyShield * 0.35 + armour * 0.08;
+            }
+            if (pref.Equals("Armour/Evasion", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("ArmourAndEvasion", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("AR/EV", StringComparison.OrdinalIgnoreCase))
+            {
+                return armour * 0.35 + evasion * 0.35 + energyShield * 0.08;
+            }
+            if (pref.Equals("Armour/EnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("ArmourAndEnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("AR/ES", StringComparison.OrdinalIgnoreCase))
+            {
+                return armour * 0.35 + energyShield * 0.35 + evasion * 0.08;
+            }
+            if (pref.Equals("Evasion", StringComparison.OrdinalIgnoreCase))
+            {
+                return evasion * 0.45 + energyShield * 0.20 + armour * 0.10;
+            }
+            if (pref.Equals("Armour", StringComparison.OrdinalIgnoreCase))
+            {
+                return armour * 0.45 + energyShield * 0.15 + evasion * 0.10;
+            }
+
+            return energyShield * 0.45 + armour * 0.12 + evasion * 0.10;
+        }
+
         public static bool TryScoreItem(Item item, ForbiddenRitesSettings settings, out double score)
         {
             score = 0.0;
@@ -177,18 +296,7 @@ namespace ForbiddenRitesSuite.Bot
 
             try
             {
-                if (string.Equals(stage.PreferredArmourDefense, "Evasion", StringComparison.OrdinalIgnoreCase))
-                {
-                    score += item.BaseEvasion * 0.45 + item.BaseEnergyShield * 0.20 + item.ArmorValue * 0.10;
-                }
-                else if (string.Equals(stage.PreferredArmourDefense, "Armour", StringComparison.OrdinalIgnoreCase))
-                {
-                    score += item.ArmorValue * 0.45 + item.BaseEnergyShield * 0.15 + item.BaseEvasion * 0.10;
-                }
-                else
-                {
-                    score += item.BaseEnergyShield * 0.45 + item.ArmorValue * 0.12 + item.BaseEvasion * 0.10;
-                }
+                score += ScoreArmourDefense(stage.PreferredArmourDefense, item.ArmorValue, item.BaseEvasion, item.BaseEnergyShield);
             }
             catch { }
 
@@ -266,8 +374,86 @@ namespace ForbiddenRitesSuite.Bot
                     return fg;
                 if (cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Sceptre", out var sg))
                     return sg;
-                if (cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Staff", out var stg))
+                if (cls.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Quarterstaff", out var qsg))
+                    return qsg;
+                if (cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) && !cls.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Staff", out var stg))
                     return stg;
+                if (cls.Contains("Crossbow", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Crossbow", out var cbg))
+                    return cbg;
+                if (cls.Contains("Bow", StringComparison.OrdinalIgnoreCase) && !cls.Contains("Crossbow", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Bow", out var bowg))
+                    return bowg;
+                if (cls.Contains("Quiver", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Quiver", out var qvg))
+                    return qvg;
+                if (cls.Contains("Mace", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool isTwoHand = cls.Contains("Two Hand", StringComparison.OrdinalIgnoreCase) ||
+                                     cls.Contains("TwoHand", StringComparison.OrdinalIgnoreCase);
+                    bool isOneHand = cls.Contains("One Hand", StringComparison.OrdinalIgnoreCase) ||
+                                     cls.Contains("OneHand", StringComparison.OrdinalIgnoreCase);
+                    if (isTwoHand)
+                    {
+                        if (stage.SlotMinGates.TryGetValue("TwoHandMace", out var g)) return g;
+                        if (stage.SlotMinGates.TryGetValue("Two Hand Mace", out g)) return g;
+                        if (stage.SlotMinGates.TryGetValue("Mace", out g)) return g;
+                        return null;
+                    }
+                    if (isOneHand)
+                    {
+                        if (stage.SlotMinGates.TryGetValue("OneHandMace", out var g)) return g;
+                        if (stage.SlotMinGates.TryGetValue("One Hand Mace", out g)) return g;
+                        if (stage.SlotMinGates.TryGetValue("Mace", out g)) return g;
+                        return null;
+                    }
+                    if (stage.SlotMinGates.TryGetValue("Mace", out var mg)) return mg;
+                    return null;
+                }
+                if (cls.Contains("Sword", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool isTwoHand = cls.Contains("Two Hand", StringComparison.OrdinalIgnoreCase) ||
+                                     cls.Contains("TwoHand", StringComparison.OrdinalIgnoreCase);
+                    bool isOneHand = cls.Contains("One Hand", StringComparison.OrdinalIgnoreCase) ||
+                                     cls.Contains("OneHand", StringComparison.OrdinalIgnoreCase);
+                    if (isTwoHand)
+                    {
+                        if (stage.SlotMinGates.TryGetValue("TwoHandSword", out var g)) return g;
+                        if (stage.SlotMinGates.TryGetValue("Two Hand Sword", out g)) return g;
+                        if (stage.SlotMinGates.TryGetValue("Sword", out g)) return g;
+                        return null;
+                    }
+                    if (isOneHand)
+                    {
+                        if (stage.SlotMinGates.TryGetValue("OneHandSword", out var g)) return g;
+                        if (stage.SlotMinGates.TryGetValue("One Hand Sword", out g)) return g;
+                        if (stage.SlotMinGates.TryGetValue("Sword", out g)) return g;
+                        return null;
+                    }
+                    if (stage.SlotMinGates.TryGetValue("Sword", out var swg)) return swg;
+                    if (stage.SlotMinGates.TryGetValue("OneHandSword", out swg)) return swg;
+                    return null;
+                }
+                if (cls.Contains("Axe", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool isTwoHand = cls.Contains("Two Hand", StringComparison.OrdinalIgnoreCase) ||
+                                     cls.Contains("TwoHand", StringComparison.OrdinalIgnoreCase);
+                    bool isOneHand = cls.Contains("One Hand", StringComparison.OrdinalIgnoreCase) ||
+                                     cls.Contains("OneHand", StringComparison.OrdinalIgnoreCase);
+                    if (isTwoHand)
+                    {
+                        if (stage.SlotMinGates.TryGetValue("TwoHandAxe", out var g)) return g;
+                        if (stage.SlotMinGates.TryGetValue("Two Hand Axe", out g)) return g;
+                        if (stage.SlotMinGates.TryGetValue("Axe", out g)) return g;
+                        return null;
+                    }
+                    if (isOneHand)
+                    {
+                        if (stage.SlotMinGates.TryGetValue("OneHandAxe", out var g)) return g;
+                        if (stage.SlotMinGates.TryGetValue("One Hand Axe", out g)) return g;
+                        if (stage.SlotMinGates.TryGetValue("Axe", out g)) return g;
+                        return null;
+                    }
+                    if (stage.SlotMinGates.TryGetValue("Axe", out var ag)) return ag;
+                    return null;
+                }
                 if (cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Shield", out var shg))
                     return shg;
             }
@@ -293,6 +479,20 @@ namespace ForbiddenRitesSuite.Bot
             {
                 if (stage.SlotMinGates.TryGetValue("Ring", out var g)) return g;
             }
+            if (sn.Equals("PrimaryMainHand", StringComparison.OrdinalIgnoreCase) || sn.Equals("MainHand", StringComparison.OrdinalIgnoreCase) || sn.Equals("Weapon", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (string k in new[] { "Bow", "Crossbow", "Quarterstaff", "Mace", "OneHandSword", "Axe", "Wand", "Staff", "Sceptre" })
+                {
+                    if (stage.SlotMinGates.TryGetValue(k, out var g)) return g;
+                }
+            }
+            if (sn.Equals("PrimaryOffHand", StringComparison.OrdinalIgnoreCase) || sn.Equals("OffHand", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (string k in new[] { "Quiver", "Focus", "Shield", "Sceptre", "OneHandSword", "Axe", "Mace" })
+                {
+                    if (stage.SlotMinGates.TryGetValue(k, out var g)) return g;
+                }
+            }
 
             return null;
         }
@@ -304,7 +504,11 @@ namespace ForbiddenRitesSuite.Bot
                 return metrics;
 
             double baseEs = 0.0;
+            double baseArmour = 0.0;
+            double baseEvasion = 0.0;
             try { baseEs = Math.Max(0, item.BaseEnergyShield); } catch { }
+            try { baseArmour = Math.Max(0, item.ArmorValue); } catch { }
+            try { baseEvasion = Math.Max(0, item.BaseEvasion); } catch { }
 
             double totalEs = baseEs;
             double energyShieldValue = 0.0;
@@ -322,9 +526,20 @@ namespace ForbiddenRitesSuite.Bot
             double localBaseEs = 0.0;
             double localEsPct = 0.0;
             double flatMaxEs = 0.0;
+            double localBaseArmour = 0.0;
+            double localArmourPct = 0.0;
+            double flatArmour = 0.0;
+            double localBaseEvasion = 0.0;
+            double localEvasionPct = 0.0;
+            double flatEvasion = 0.0;
             double moveSpeed = 0.0;
             double allSpell = 0.0;
             double chaosSpell = 0.0;
+            double allAttack = 0.0;
+            double physDmg = 0.0;
+            double elemDmg = 0.0;
+            double attackSpeed = 0.0;
+            double critChance = 0.0;
 
             try
             {
@@ -358,18 +573,97 @@ namespace ForbiddenRitesSuite.Bot
                         {
                             allSpell += val;
                         }
+                        else if (k.Contains("AttackSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("ProjectileSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("MeleeSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("AllAttack", StringComparison.OrdinalIgnoreCase))
+                        {
+                            allAttack += val;
+                        }
+                        else if (k.Contains("AttackSpeed", StringComparison.OrdinalIgnoreCase))
+                        {
+                            attackSpeed += val;
+                        }
+                        else if (k.Contains("CriticalStrikeChance", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("BaseCritical", StringComparison.OrdinalIgnoreCase))
+                        {
+                            critChance += val;
+                        }
+                        else if (k.Contains("PhysicalDamage", StringComparison.OrdinalIgnoreCase))
+                        {
+                            physDmg += val;
+                        }
+                        else if (k.Contains("LightningDamage", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("ColdDamage", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("FireDamage", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("ElementalDamage", StringComparison.OrdinalIgnoreCase))
+                        {
+                            elemDmg += val;
+                        }
                         else if (k.Contains("LocalEnergyShieldPosPct", StringComparison.OrdinalIgnoreCase) ||
-                                 k.Contains("LocalIncreasedEnergyShield", StringComparison.OrdinalIgnoreCase) ||
-                                 k.Contains("LocalArmourAndEnergyShieldPosPct", StringComparison.OrdinalIgnoreCase) ||
-                                 k.Contains("LocalEvasionAndEnergyShieldPosPct", StringComparison.OrdinalIgnoreCase) ||
-                                 k.Contains("LocalArmourAndEvasionAndEnergyShieldPosPct", StringComparison.OrdinalIgnoreCase))
+                                 k.Contains("LocalIncreasedEnergyShield", StringComparison.OrdinalIgnoreCase))
                         {
                             localEsPct += val;
+                        }
+                        else if (k.Contains("LocalArmourAndEnergyShieldPosPct", StringComparison.OrdinalIgnoreCase))
+                        {
+                            localArmourPct += val;
+                            localEsPct += val;
+                        }
+                        else if (k.Contains("LocalEvasionAndEnergyShieldPosPct", StringComparison.OrdinalIgnoreCase))
+                        {
+                            localEvasionPct += val;
+                            localEsPct += val;
+                        }
+                        else if (k.Contains("LocalArmourAndEvasionPosPct", StringComparison.OrdinalIgnoreCase))
+                        {
+                            localArmourPct += val;
+                            localEvasionPct += val;
+                        }
+                        else if (k.Contains("LocalArmourAndEvasionAndEnergyShieldPosPct", StringComparison.OrdinalIgnoreCase))
+                        {
+                            localArmourPct += val;
+                            localEvasionPct += val;
+                            localEsPct += val;
+                        }
+                        else if (k.Contains("LocalPhysicalDamageReductionRatingPosPct", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("LocalIncreasedPhysicalDamageReductionRating", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("LocalArmourPosPct", StringComparison.OrdinalIgnoreCase))
+                        {
+                            localArmourPct += val;
+                        }
+                        else if (k.Contains("LocalEvasionRatingPosPct", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("LocalIncreasedEvasionRating", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Contains("LocalEvasionPosPct", StringComparison.OrdinalIgnoreCase))
+                        {
+                            localEvasionPct += val;
                         }
                         else if (k.Contains("LocalBaseEnergyShield", StringComparison.OrdinalIgnoreCase) ||
                                  k.Equals("LocalEnergyShield", StringComparison.OrdinalIgnoreCase))
                         {
                             localBaseEs += val;
+                        }
+                        else if (k.Contains("LocalBaseArmour", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Equals("LocalArmour", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Equals("LocalPhysicalDamageReductionRating", StringComparison.OrdinalIgnoreCase))
+                        {
+                            localBaseArmour += val;
+                        }
+                        else if (k.Contains("LocalBaseEvasion", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Equals("LocalEvasion", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Equals("LocalEvasionRating", StringComparison.OrdinalIgnoreCase))
+                        {
+                            localBaseEvasion += val;
+                        }
+                        else if (k.Equals("MaximumPhysicalDamageReductionRating", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Equals("PhysicalDamageReductionRating", StringComparison.OrdinalIgnoreCase))
+                        {
+                            flatArmour += val;
+                        }
+                        else if (k.Equals("MaximumEvasionRating", StringComparison.OrdinalIgnoreCase) ||
+                                 k.Equals("EvasionRating", StringComparison.OrdinalIgnoreCase))
+                        {
+                            flatEvasion += val;
                         }
                         else if (k.Equals("MaximumEnergyShield", StringComparison.OrdinalIgnoreCase) ||
                                  (k.Contains("EnergyShield", StringComparison.OrdinalIgnoreCase) &&
@@ -394,11 +688,24 @@ namespace ForbiddenRitesSuite.Bot
                 totalEs = Math.Max(totalEs, Math.Max(scaledEs, flatMaxEs));
             }
 
+            double scaledArmour = (baseArmour + localBaseArmour) * (1.0 + Math.Max(0.0, localArmourPct) / 100.0);
+            double totalArmour = Math.Max(baseArmour, Math.Max(scaledArmour, flatArmour));
+
+            double scaledEvasion = (baseEvasion + localBaseEvasion) * (1.0 + Math.Max(0.0, localEvasionPct) / 100.0);
+            double totalEvasion = Math.Max(baseEvasion, Math.Max(scaledEvasion, flatEvasion));
+
             metrics["EnergyShield"] = totalEs;
+            metrics["Armour"] = totalArmour;
+            metrics["Evasion"] = totalEvasion;
             metrics["MovementSpeed"] = moveSpeed;
             metrics["MovementVelocity"] = moveSpeed;
             metrics["AllSpell"] = allSpell + chaosSpell;
             metrics["ChaosSpell"] = chaosSpell;
+            metrics["AllAttack"] = allAttack;
+            metrics["AttackSpeed"] = attackSpeed;
+            metrics["CriticalStrikeChance"] = critChance;
+            metrics["PhysicalDamage"] = physDmg;
+            metrics["ElementalDamage"] = elemDmg;
             return metrics;
         }
 
@@ -434,6 +741,25 @@ namespace ForbiddenRitesSuite.Bot
                     if (kv.Key.Contains("AllSpell", StringComparison.OrdinalIgnoreCase) ||
                         kv.Key.Contains("ChaosSpell", StringComparison.OrdinalIgnoreCase) ||
                         kv.Key.Contains("SpellSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
+                        kv.Key.Contains("AllSkillGemLevel", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sum += kv.Value;
+                    }
+                }
+                return sum;
+            }
+
+            if (gateKey.Equals("AllAttack", StringComparison.OrdinalIgnoreCase) ||
+                gateKey.Equals("ProjectileSkills", StringComparison.OrdinalIgnoreCase) ||
+                gateKey.Equals("MeleeSkills", StringComparison.OrdinalIgnoreCase))
+            {
+                double sum = 0.0;
+                foreach (var kv in metrics)
+                {
+                    if (kv.Key.Contains("AllAttack", StringComparison.OrdinalIgnoreCase) ||
+                        kv.Key.Contains("AttackSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
+                        kv.Key.Contains("ProjectileSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
+                        kv.Key.Contains("MeleeSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
                         kv.Key.Contains("AllSkillGemLevel", StringComparison.OrdinalIgnoreCase))
                     {
                         sum += kv.Value;

@@ -1,0 +1,207 @@
+{
+  "ProfileName": "Monk_TempestFlurry_Invoker",
+  "Class": "Monk",
+  "Ascendancy": "Invoker",
+  "CombatStyle": "Quarterstaff",
+  "Description": "PoE2 1.0.0 Monk (Invoker) Tempest Flurry + Tempest Bell + Charged Staff Quarterstaff build. Hybrid Evasion/EnergyShield defenses, Lightning/Cold melee burst, and power-charge sustain.",
+  "SkillPriority": [
+    {
+      "SkillName": "Charged Staff",
+      "Aliases": [ "ChargedStaff" ],
+      "Role": "Buff",
+      "CooldownMs": 4500,
+      "RequiredBuffAbsent": "charged_staff",
+      "Priority": 1
+    },
+    {
+      "SkillName": "Shattering Palm",
+      "Aliases": [ "IceStrike", "Falling Thunder", "Killing Palm" ],
+      "Role": "Mobility",
+      "CooldownMs": 1800,
+      "MinDistance": 14,
+      "MaxDistance": 36,
+      "Priority": 2
+    },
+    {
+      "SkillName": "Tempest Bell",
+      "Aliases": [ "TempestBell" ],
+      "Role": "SingleTarget",
+      "CooldownMs": 3000,
+      "RareOrUniqueOnly": true,
+      "MaxDistance": 18,
+      "Priority": 3
+    },
+    {
+      "SkillName": "Storm Wave",
+      "Aliases": [ "StormWave" ],
+      "Role": "AoE",
+      "DensePackOnly": true,
+      "MinHostiles": 3,
+      "MaxDistance": 32,
+      "Priority": 4
+    },
+    {
+      "SkillName": "Tempest Flurry",
+      "Aliases": [ "TempestFlurry" ],
+      "Role": "Primary",
+      "MaxDistance": 18,
+      "Priority": 5
+    },
+    {
+      "SkillName": "Quarterstaff Strike",
+      "Aliases": [ "Attack", "Default Attack" ],
+      "Role": "Primary",
+      "MaxDistance": 16,
+      "Priority": 10
+    }
+  ],
+  "PassiveTargetNotables": [
+    "Lead me through Grace...",
+    "...and Protect me from Harm",
+    "I am the Thunder...",
+    "...and I am the Blizzard",
+    "Mindful Awareness",
+    "Subterfuge Mask",
+    "Spectral Ward",
+    "Enhanced Reflexes",
+    "Pure Energy",
+    "Lightning Quick",
+    "Stormcharged",
+    "Whirling Assault",
+    "Resonance",
+    "Combat Frenzy",
+    "Deadly Force"
+  ],
+  "ExcludedPassives": [],
+  "ExcludedPassiveGraphIds": [],
+  "Stages": [
+    {
+      "StageName": "Campaign_Acts1_6_TempestFlurry",
+      "MinLevel": 1,
+      "MaxLevel": 60,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Pillar of the Caged God",
+        "Wanderlust",
+        "Goldrim"
+      ],
+      "PreferredWeaponClasses": [ "Quarterstaff" ],
+      "PreferredArmourDefense": "Evasion/EnergyShield",
+      "CombatStyle": "Quarterstaff",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 15 },
+        "Quarterstaff": { "PhysicalDamage": 15 }
+      },
+      "StatWeights": {
+        "MeleeSkillGemLevel": 44.0,
+        "AllAttack": 42.0,
+        "PhysicalDamage": 3.0,
+        "LightningDamage": 2.8,
+        "ColdDamage": 2.2,
+        "ElementalDamage": 2.4,
+        "AttackSpeed": 3.4,
+        "CriticalStrikeChance": 2.4,
+        "CriticalStrikeMultiplier": 1.8,
+        "MovementVelocity": 4.0,
+        "MovementSpeed": 4.0,
+        "Evasion": 1.8,
+        "EnergyShield": 1.8,
+        "Life": 2.2,
+        "Spirit": 5.0,
+        "FireResist": 3.5,
+        "ColdResist": 3.5,
+        "LightningResist": 3.5,
+        "AllResist": 8.0,
+        "ChaosResist": 1.4,
+        "Dexterity": 1.1,
+        "Intelligence": 1.1
+      }
+    },
+    {
+      "StageName": "Transition_EarlyMaps_Invoker",
+      "MinLevel": 61,
+      "MaxLevel": 75,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Hand of Wisdom and Action",
+        "Ghostwrithe"
+      ],
+      "PreferredWeaponClasses": [ "Quarterstaff" ],
+      "PreferredArmourDefense": "Evasion/EnergyShield",
+      "CombatStyle": "Quarterstaff",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 25 },
+        "Quarterstaff": { "AllAttack": 1 },
+        "BodyArmour": { "Evasion": 350, "EnergyShield": 180 }
+      },
+      "StatWeights": {
+        "MeleeSkillGemLevel": 54.0,
+        "AllAttack": 52.0,
+        "PhysicalDamage": 3.4,
+        "LightningDamage": 3.2,
+        "ElementalDamage": 2.8,
+        "AttackSpeed": 3.8,
+        "CriticalStrikeChance": 3.0,
+        "CriticalStrikeMultiplier": 2.4,
+        "MovementVelocity": 3.8,
+        "MovementSpeed": 3.8,
+        "Evasion": 2.2,
+        "EnergyShield": 2.4,
+        "Life": 2.4,
+        "Spirit": 5.8,
+        "FireResist": 3.4,
+        "ColdResist": 3.4,
+        "LightningResist": 3.4,
+        "AllResist": 8.5,
+        "ChaosResist": 2.0,
+        "Dexterity": 1.3,
+        "Intelligence": 1.3
+      }
+    },
+    {
+      "StageName": "Endgame_Invoker_Atlas",
+      "MinLevel": 76,
+      "MaxLevel": 100,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Hand of Wisdom and Action",
+        "Ingenuity",
+        "Headhunter"
+      ],
+      "PreferredWeaponClasses": [ "Quarterstaff" ],
+      "PreferredArmourDefense": "Evasion/EnergyShield",
+      "CombatStyle": "Quarterstaff",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 30, "Evasion": 150, "EnergyShield": 90 },
+        "Quarterstaff": { "AllAttack": 3, "AttackSpeed": 14 },
+        "BodyArmour": { "Evasion": 600, "EnergyShield": 300 }
+      },
+      "StatWeights": {
+        "MeleeSkillGemLevel": 65.0,
+        "AllAttack": 62.0,
+        "PhysicalDamage": 3.8,
+        "LightningDamage": 3.6,
+        "ElementalDamage": 3.2,
+        "AttackSpeed": 4.2,
+        "CriticalStrikeChance": 3.6,
+        "CriticalStrikeMultiplier": 3.0,
+        "MovementVelocity": 4.0,
+        "MovementSpeed": 4.0,
+        "Evasion": 2.6,
+        "EnergyShield": 2.8,
+        "Life": 2.4,
+        "Spirit": 6.5,
+        "FireResist": 3.2,
+        "ColdResist": 3.2,
+        "LightningResist": 3.2,
+        "AllResist": 8.5,
+        "ChaosResist": 2.4,
+        "Dexterity": 1.5,
+        "Intelligence": 1.5
+      }
+    }
+  ]
+}

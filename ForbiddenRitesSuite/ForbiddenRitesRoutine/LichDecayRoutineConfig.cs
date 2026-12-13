@@ -18,7 +18,7 @@ namespace ForbiddenRitesSuite.Routine
 
         public List<string> SoulExtractionAliases { get; set; } = new List<string> { "Soul Extraction" };
 
-        public int SoulExtractionMinCharLevel { get; set; } = 22;
+        public int SoulExtractionMinCharLevel { get; set; } = 41;
 
         public List<string> DecayAuraSubstrings { get; set; } = new List<string>
         {
@@ -151,7 +151,7 @@ namespace ForbiddenRitesSuite.Routine
         public void Normalize()
         {
             SoulExtractionAliases = CleanList(SoulExtractionAliases, new[] { "Soul Extraction" });
-            SoulExtractionMinCharLevel = Math.Clamp(SoulExtractionMinCharLevel <= 0 ? 22 : SoulExtractionMinCharLevel, 1, 100);
+            SoulExtractionMinCharLevel = Math.Clamp(SoulExtractionMinCharLevel <= 0 ? 41 : SoulExtractionMinCharLevel, 1, 100);
             DecayAuraSubstrings = CleanList(DecayAuraSubstrings, new[] { "decay" });
             DecaySupportAliases = CleanList(DecaySupportAliases, new[] { "Decay" });
             EnergyShieldEscapePercent = Math.Clamp(EnergyShieldEscapePercent <= 0f ? 55f : EnergyShieldEscapePercent, 5f, 95f);
@@ -164,6 +164,41 @@ namespace ForbiddenRitesSuite.Routine
                 "searing_bond_in_beam",
                 "seawitch_lightning_beam"
             });
+        }
+
+        public bool Validate(out IReadOnlyList<string> errors)
+        {
+            var errList = new List<string>();
+
+            if (SoulExtractionAliases == null || SoulExtractionAliases.Count == 0 || SoulExtractionAliases.All(string.IsNullOrWhiteSpace))
+                errList.Add("SoulExtractionAliases must contain at least one non-empty alias.");
+
+            if (SoulExtractionMinCharLevel < 1 || SoulExtractionMinCharLevel > 100)
+                errList.Add($"SoulExtractionMinCharLevel ({SoulExtractionMinCharLevel}) must be between 1 and 100.");
+
+            if (DecayAuraSubstrings == null || DecayAuraSubstrings.Count == 0 || DecayAuraSubstrings.All(string.IsNullOrWhiteSpace))
+                errList.Add("DecayAuraSubstrings must contain at least one non-empty substring.");
+
+            if (DecaySupportAliases == null || DecaySupportAliases.Count == 0 || DecaySupportAliases.All(string.IsNullOrWhiteSpace))
+                errList.Add("DecaySupportAliases must contain at least one non-empty alias.");
+
+            if (float.IsNaN(EnergyShieldEscapePercent) || EnergyShieldEscapePercent < 5f || EnergyShieldEscapePercent > 95f)
+                errList.Add($"EnergyShieldEscapePercent ({EnergyShieldEscapePercent}) must be between 5 and 95.");
+
+            if (float.IsNaN(BlinkTriggerEsPercent) || BlinkTriggerEsPercent < 5f || BlinkTriggerEsPercent > EnergyShieldEscapePercent)
+                errList.Add($"BlinkTriggerEsPercent ({BlinkTriggerEsPercent}) must be between 5 and EnergyShieldEscapePercent ({EnergyShieldEscapePercent}).");
+
+            if (float.IsNaN(ProximalIntangibilityMinDist) || ProximalIntangibilityMinDist < 4f || ProximalIntangibilityMinDist > 20f)
+                errList.Add($"ProximalIntangibilityMinDist ({ProximalIntangibilityMinDist}) must be between 4 and 20.");
+
+            if (float.IsNaN(ProximalIntangibilityMaxDist) || ProximalIntangibilityMaxDist < ProximalIntangibilityMinDist + 1f || ProximalIntangibilityMaxDist > 28f)
+                errList.Add($"ProximalIntangibilityMaxDist ({ProximalIntangibilityMaxDist}) must be between ProximalIntangibilityMinDist + 1 ({ProximalIntangibilityMinDist + 1f}) and 28.");
+
+            if (BeamHazardAuras == null || BeamHazardAuras.Any(string.IsNullOrWhiteSpace))
+                errList.Add("BeamHazardAuras must be non-null and contain no empty entries.");
+
+            errors = errList;
+            return errList.Count == 0;
         }
 
         private static List<string> CleanList(List<string> source, string[] fallback)

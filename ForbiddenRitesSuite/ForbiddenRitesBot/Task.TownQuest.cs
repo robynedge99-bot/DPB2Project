@@ -677,8 +677,9 @@ namespace ForbiddenRitesSuite.Bot
                                    ((i.Name ?? string.Empty).Contains("Horn of the Vastiri", StringComparison.OrdinalIgnoreCase) ||
                                     (i.Metadata ?? string.Empty).Contains("AncientGateKey", StringComparison.OrdinalIgnoreCase))) == true;
                     bool needHornAtSandstorm = hasHornInInventory || Poe2CampaignSpeedrunRouter.GetActiveQuestTrackerTexts().Any(q =>
-                        q.Contains("Halani Gates", StringComparison.OrdinalIgnoreCase) ||
-                        q.Contains("Sandstorm", StringComparison.OrdinalIgnoreCase));
+                        q.Contains("Sound the Horn", StringComparison.OrdinalIgnoreCase) ||
+                        q.Contains("Approach the Sandstorm", StringComparison.OrdinalIgnoreCase) ||
+                        q.Contains("Travel to the Halani Gates", StringComparison.OrdinalIgnoreCase));
 
                     // If we are at the Sandstorm / Caravan bow and there is a targetable Horn object, sound it!
                     if (needHornAtSandstorm)
@@ -712,7 +713,9 @@ namespace ForbiddenRitesSuite.Bot
                         : LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
                             .Where(t => t != null && t.IsValid && t.IsTargetable &&
                                         !string.Equals(t.Name, "Vastiri Outskirts", StringComparison.OrdinalIgnoreCase) &&
-                                        !Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(t.Name) &&
+                                        (!Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(t.Name) ||
+                                         (act2Target != null && string.Equals(t.Name, "Valley of the Titans", StringComparison.OrdinalIgnoreCase) &&
+                                          (act2Target.AreaId ?? string.Empty).StartsWith("G2_7", StringComparison.OrdinalIgnoreCase))) &&
                                         (!act2Target?.IsTown == true ||
                                          (t.Name ?? string.Empty).Contains("Deshar", StringComparison.OrdinalIgnoreCase) ||
                                          (t.Name ?? string.Empty).Contains("Spires", StringComparison.OrdinalIgnoreCase) ||
@@ -726,8 +729,12 @@ namespace ForbiddenRitesSuite.Bot
 
                         if (myPos.Distance(caravanExit.Position) > 18)
                         {
-                            Log.InfoFormat("[TownQuestTask] Moving to Caravan exit '{0}' at {1} (dist={2:F1})...",
-                                caravanExit.Name, caravanExit.Position, caravanExit.Distance);
+                            if (_questNpcMoveLogSw.ElapsedMilliseconds >= 2000)
+                            {
+                                _questNpcMoveLogSw.Restart();
+                                Log.InfoFormat("[TownQuestTask] Moving to Caravan exit '{0}' at {1} (dist={2:F1})...",
+                                    caravanExit.Name, caravanExit.Position, caravanExit.Distance);
+                            }
                             PlayerMoverManager.Current?.MoveTowards(caravanExit.Position);
                             await Coroutine.Sleep(50);
                             return true;
@@ -754,11 +761,15 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         if (_caravanParkedSw.IsRunning && _caravanParkedSw.ElapsedMilliseconds < 15000 && !string.IsNullOrEmpty(_caravanParkedMarker))
                         {
-                            var caravanExitHintPos = new Vector2i(635, 236);
+                            var caravanExitHintPos = new Vector2i(563, 297);
                             if (myPos.Distance(caravanExitHintPos) > 22)
                             {
-                                Log.InfoFormat("[TownQuestTask] Caravan parked at '{0}'; moving toward Caravan exit {1} (dist={2:F1})...",
-                                    _caravanParkedMarker, caravanExitHintPos, myPos.Distance(caravanExitHintPos));
+                                if (_questNpcMoveLogSw.ElapsedMilliseconds >= 2000)
+                                {
+                                    _questNpcMoveLogSw.Restart();
+                                    Log.InfoFormat("[TownQuestTask] Caravan parked at '{0}'; moving toward Caravan exit {1} (dist={2:F1})...",
+                                        _caravanParkedMarker, caravanExitHintPos, myPos.Distance(caravanExitHintPos));
+                                }
                                 PlayerMoverManager.Current?.MoveTowards(caravanExitHintPos);
                                 await Coroutine.Sleep(50);
                                 return true;
@@ -767,7 +778,8 @@ namespace ForbiddenRitesSuite.Bot
 
                         var desertMap = LokiPoe.ObjectManager.GetObjectsByType<Npc>()
                             .Where(n => n != null && n.IsValid && n.IsTargetable &&
-                                        string.Equals(n.Name, "Desert Map", StringComparison.OrdinalIgnoreCase))
+                                        (string.Equals(n.Name, "Desert Map", StringComparison.OrdinalIgnoreCase) ||
+                                         (n.Metadata ?? string.Empty).Contains("MapTable", StringComparison.OrdinalIgnoreCase)))
                             .OrderBy(n => n.Distance)
                             .FirstOrDefault();
 
@@ -775,8 +787,12 @@ namespace ForbiddenRitesSuite.Bot
                         {
                             if (myPos.Distance(desertMap.Position) > 16)
                             {
-                                Log.InfoFormat("[TownQuestTask] Moving to Desert Map at {0} (dist={1:F1})...",
-                                    desertMap.Position, desertMap.Distance);
+                                if (_questNpcMoveLogSw.ElapsedMilliseconds >= 2000)
+                                {
+                                    _questNpcMoveLogSw.Restart();
+                                    Log.InfoFormat("[TownQuestTask] Moving to Desert Map at {0} (dist={1:F1})...",
+                                        desertMap.Position, desertMap.Distance);
+                                }
                                 PlayerMoverManager.Current?.MoveTowards(desertMap.Position);
                                 await Coroutine.Sleep(50);
                                 return true;

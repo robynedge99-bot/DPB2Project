@@ -84,6 +84,160 @@ namespace ForbiddenRitesSuite.Bot
         private static Dictionary<StatTypeGGG, int> _pendingDeathMapMods;
 
         public static int DeathsInCurrentMap => _deathsInCurrentMap;
+        public static DeathSummarySnapshot LastDeathSummary { get; private set; }
+
+        private static T ReadProp<T>(object obj, string name, T fallback = default)
+        {
+            if (obj == null) return fallback;
+            try
+            {
+                var prop = obj.GetType().GetProperty(name);
+                if (prop == null) return fallback;
+                object val = prop.GetValue(obj);
+                if (val == null) return fallback;
+                if (val is T typed) return typed;
+                return (T)Convert.ChangeType(val, typeof(T));
+            }
+            catch { return fallback; }
+        }
+
+        private static object ReadObj(object obj, string name)
+        {
+            if (obj == null) return null;
+            try { return obj.GetType().GetProperty(name)?.GetValue(obj); }
+            catch { return null; }
+        }
+
+        private static DeathSummarySnapshot CaptureAndLogDeathSummary(string contextLabel)
+        {
+            try
+            {
+                var dsProp = typeof(LokiPoe.InGameState.ResurrectPanel).GetProperty("DeathSummary");
+                var ds = dsProp?.GetValue(null);
+                if (ds == null)
+                    return null;
+
+                var phys = ReadObj(ds, "Physical");
+                var fire = ReadObj(ds, "Fire");
+                var cold = ReadObj(ds, "Cold");
+                var light = ReadObj(ds, "Lightning");
+                var chaos = ReadObj(ds, "Chaos");
+
+                var snap = new DeathSummarySnapshot
+                {
+                    DurationSeconds = ReadProp<float>(ds, "DurationSeconds"),
+                    DamageTaken = ReadProp<long>(ds, "DamageTaken"),
+                    HitsTaken = ReadProp<int>(ds, "HitsTaken"),
+                    PhysicalTaken = ReadProp<long>(phys, "Taken"),
+                    PhysicalDotTaken = ReadProp<long>(ReadObj(phys, "DamageOverTime"), "Taken"),
+                    FireTaken = ReadProp<long>(fire, "Taken"),
+                    FireDotTaken = ReadProp<long>(ReadObj(fire, "DamageOverTime"), "Taken"),
+                    ColdTaken = ReadProp<long>(cold, "Taken"),
+                    ColdDotTaken = ReadProp<long>(ReadObj(cold, "DamageOverTime"), "Taken"),
+                    LightningTaken = ReadProp<long>(light, "Taken"),
+                    LightningDotTaken = ReadProp<long>(ReadObj(light, "DamageOverTime"), "Taken"),
+                    ChaosTaken = ReadProp<long>(chaos, "Taken"),
+                    ChaosDotTaken = ReadProp<long>(ReadObj(chaos, "DamageOverTime"), "Taken")
+                };
+
+                if (ReadObj(ds, "Attackers") is System.Collections.IEnumerable attackers)
+                {
+                    foreach (var a in attackers)
+                    {
+                        if (a == null) continue;
+                        string name = ReadProp<string>(a, "Name", string.Empty);
+                        string meta = ReadProp<string>(a, "Metadata", string.Empty);
+                        uint eid = ReadProp<uint>(a, "EntityId");
+                        string label = !string.IsNullOrWhiteSpace(name) ? name : (!string.IsNullOrWhiteSpace(meta) ? meta : $"Entity#{eid}");
+                        if (!string.IsNullOrWhiteSpace(meta) && !string.Equals(label, meta, StringComparison.OrdinalIgnoreCase))
+                            label = $"{label} ({meta})";
+                        snap.Attackers.Add(label);
+                        if (snap.Attackers.Count >= 6) break;
+                    }
+                }
+
+                if (ReadObj(ds, "Debuffs") is System.Collections.IEnumerable debuffs)
+                {
+                    foreach (var d in debuffs)
+                    {
+                        string dName = ReadProp<string>(d, "Name", string.Empty);
+                        if (!string.IsNullOrWhiteSpace(dName))
+                        {
+                            snap.Debuffs.Add(dName);
+                            if (snap.Debuffs.Count >= 8) break;
+                        }
+                    }
+                }
+
+                if (ReadObj(ds, "Buffs") is System.Collections.IEnumerable buffs)
+                {
+                    foreach (var b in buffs)
+                    {
+                        string bName = ReadProp<string>(b, "Name", string.Empty);
+                        if (!string.IsNullOrWhiteSpace(bName))
+                        {
+                            snap.Buffs.Add(bName);
+                            if (snap.Buffs.Count >= 8) break;
+                        }
+                    }
+                }
+
+                if (ReadObj(ds, "Hits") is System.Collections.IEnumerable hits)
+                {
+                    foreach (var h in hits)
+                    {
+                        if (h == null) continue;
+                        var attacker = ReadObj(h, "Attacker");
+                        var msObj = ReadObj(h, "MillisecondsBeforeLastHit");
+                        int? ms = msObj is int iVal ? iVal : (int?)null;
+                        snap.TopHits.Add(new DeathSummaryHitSnapshot
+                        {
+                            AttackerName = ReadProp<string>(attacker, "Name", string.Empty),
+                            AttackerMetadata = ReadProp<string>(attacker, "Metadata", string.Empty),
+                            MsBeforeLastHit = ms,
+                            Taken = ReadProp<long>(h, "Taken"),
+                            Physical = ReadProp<uint>(h, "Physical"),
+                            Fire = ReadProp<uint>(h, "Fire"),
+                            Cold = ReadProp<uint>(h, "Cold"),
+                            Lightning = ReadProp<uint>(h, "Lightning"),
+                            Chaos = ReadProp<uint>(h, "Chaos")
+                        });
+                        if (snap.TopHits.Count >= 5) break;
+                    }
+                }
+
+                LastDeathSummary = snap;
+
+                string topHitsText = string.Join("; ", snap.TopHits.Select(h =>
+                {
+                    string who = !string.IsNullOrWhiteSpace(h.AttackerName) ? h.AttackerName : (h.AttackerMetadata ?? "Unknown");
+                    string ms = h.MsBeforeLastHit.HasValue ? $"-{h.MsBeforeLastHit.Value}ms" : "0ms";
+                    return $"{who}={h.Taken}@{ms}(P:{h.Physical}/F:{h.Fire}/C:{h.Cold}/L:{h.Lightning}/Ch:{h.Chaos})";
+                }));
+
+                Log.WarnFormat(
+                    "[DeathSummary] ({0}) Window={1:F1}s | Taken={2} ({3} hits) | Phys={4}(DoT={5}) Fire={6}(DoT={7}) Cold={8}(DoT={9}) Light={10}(DoT={11}) Chaos={12}(DoT={13}) | Attackers=[{14}] | Debuffs=[{15}] | RecentHits=[{16}]",
+                    contextLabel,
+                    snap.DurationSeconds,
+                    snap.DamageTaken,
+                    snap.HitsTaken,
+                    snap.PhysicalTaken, snap.PhysicalDotTaken,
+                    snap.FireTaken, snap.FireDotTaken,
+                    snap.ColdTaken, snap.ColdDotTaken,
+                    snap.LightningTaken, snap.LightningDotTaken,
+                    snap.ChaosTaken, snap.ChaosDotTaken,
+                    string.Join(", ", snap.Attackers),
+                    string.Join(", ", snap.Debuffs),
+                    topHitsText);
+
+                return snap;
+            }
+            catch (Exception ex)
+            {
+                Log.DebugFormat("[DeathSummary] Capture skipped: {0}", ex.Message);
+                return null;
+            }
+        }
 
         public static void NotifyNewMapOpened()
         {
@@ -258,6 +412,8 @@ namespace ForbiddenRitesSuite.Bot
                         _deathsInCurrentMap, area?.Name ?? "Unknown", blacklisted);
                 }
 
+                var deathSummary = CaptureAndLogDeathSummary(area?.Name ?? "Map");
+
                 BotLearnerService.RecordDeathEvent(new DeathEventRecord
                 {
                     TimestampUtc = DateTime.UtcNow,
@@ -273,7 +429,8 @@ namespace ForbiddenRitesSuite.Bot
                     NearbyEffects = effects,
                     PlayerAuras = playerDebuffs,
                     MapModStats = mapModStrings,
-                    BlacklistedStatsAdded = blacklistedStatsAdded
+                    BlacklistedStatsAdded = blacklistedStatsAdded,
+                    DeathSummary = deathSummary
                 });
             }
             catch (Exception ex)
@@ -309,6 +466,7 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 else
                 {
+                    CaptureAndLogDeathSummary(LokiPoe.CurrentWorldArea?.Name ?? "Campaign");
                     FarmFallbackCoordinator.RecordPlayerDeath(LokiPoe.CurrentWorldArea?.Id, LokiPoe.Me.Level);
                 }
             }
@@ -358,12 +516,20 @@ namespace ForbiddenRitesSuite.Bot
                     if (rezBtn != null)
                     {
                         var pos = rezBtn.CenterClickLocation();
-                        Log.WarnFormat("[ResurrectionTask] Found visible Resurrect button element at {0}. Clicking...", pos);
-                        MouseManager.SetMousePosition(pos);
-                        await Coroutine.Sleep(60);
-                        MouseManager.ClickLMB(pos.X, pos.Y);
-                        await Coroutine.Sleep(1500);
-                        return true;
+                        var cr = LokiPoe.ClientWindowInfo.Client;
+                        bool inClientBounds = pos.X > cr.Left + 20 && pos.X < cr.Right - 20 &&
+                                              pos.Y > cr.Top + 20 && pos.Y < cr.Bottom - 20;
+                        if (inClientBounds)
+                        {
+                            Log.WarnFormat("[ResurrectionTask] Found visible Resurrect button element at {0}. Clicking...", pos);
+                            MouseManager.SetMousePosition(pos);
+                            await Coroutine.Sleep(60);
+                            MouseManager.ClickLMB(pos.X, pos.Y);
+                            await Coroutine.Sleep(1500);
+                            return true;
+                        }
+                        Log.WarnFormat("[ResurrectionTask] Ignoring off-screen Resurrect element at {0} (client={1},{2}..{3},{4}); falling back to Tier 2/3.",
+                            pos, cr.Left, cr.Top, cr.Right, cr.Bottom);
                     }
                 }
             }

@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using DreamPoeBot.Loki;
 using DreamPoeBot.Loki.Common;
+using Newtonsoft.Json.Linq;
 
 namespace ForbiddenRitesSuite.Bot
 {
@@ -319,6 +322,7 @@ namespace ForbiddenRitesSuite.Bot
         private bool _autoVendorOverlimitWaystonesAndTablets = true;
         private bool _drainTier1WaystonesFirst = false;
         private bool _runHighestStashWaystonesAfterDrain = false;
+        private bool _enableLethalWaystoneModGuard = true;
         private bool _sustainTotemsInRituals = true;
         private bool _totemsIgnoreMomCiManaFloor = true;
 
@@ -460,6 +464,13 @@ namespace ForbiddenRitesSuite.Bot
         {
             get => _runHighestStashWaystonesAfterDrain;
             set { if (_runHighestStashWaystonesAfterDrain != value) { _runHighestStashWaystonesAfterDrain = value; NotifyPropertyChanged(() => RunHighestStashWaystonesAfterDrain); } }
+        }
+
+        [DefaultValue(true)]
+        public bool EnableLethalWaystoneModGuard
+        {
+            get => _enableLethalWaystoneModGuard;
+            set { if (_enableLethalWaystoneModGuard != value) { _enableLethalWaystoneModGuard = value; NotifyPropertyChanged(() => EnableLethalWaystoneModGuard); } }
         }
 
         [DefaultValue(true)]
@@ -804,6 +815,265 @@ namespace ForbiddenRitesSuite.Bot
                     NotifyPropertyChanged(() => TradeSellerNaturalReplies);
                 }
             }
+        }
+
+        private static bool IsValidAtlasStrategyProfile(string profile)
+        {
+            return string.Equals(profile, "AutoFromFlags", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(profile, "DeliriumSimulacrum", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(profile, "WaystoneSustainAndDensity", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(profile, "AbyssAndCurrency", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public bool Validate(out IReadOnlyList<string> errors)
+        {
+            var err = new List<string>();
+
+            if (string.IsNullOrWhiteSpace(ActiveTrade2League))
+                err.Add("ActiveTrade2League must be non-empty.");
+            if (string.IsNullOrWhiteSpace(ActiveBuildProfileName))
+                err.Add("ActiveBuildProfileName must be non-empty.");
+            if (EnableDedicatedFarm && string.IsNullOrWhiteSpace(DedicatedFarmAreaId))
+                err.Add("DedicatedFarmAreaId must be non-empty when EnableDedicatedFarm is true.");
+            if (!IsValidAtlasStrategyProfile(AtlasStrategyProfile))
+                err.Add($"AtlasStrategyProfile '{AtlasStrategyProfile}' is not a valid profile.");
+            if (!Enum.IsDefined(typeof(TradeSellerMode), TradeSellerMode))
+                err.Add($"TradeSellerMode '{TradeSellerMode}' is invalid.");
+
+            void CheckIntRange(string name, int value, int min, int max)
+            {
+                if (value < min || value > max)
+                    err.Add($"{name} ({value}) must be between {min} and {max}.");
+            }
+
+            CheckIntRange(nameof(LifeFlaskPercent), LifeFlaskPercent, 15, 95);
+            CheckIntRange(nameof(ManaFlaskPercent), ManaFlaskPercent, 10, 90);
+            CheckIntRange(nameof(EnergyShieldSkillPercent), EnergyShieldSkillPercent, 15, 90);
+            CheckIntRange(nameof(CombatRange), CombatRange, 20, 95);
+            CheckIntRange(nameof(LootRange), LootRange, 15, 85);
+            CheckIntRange(nameof(MinUniqueExaltValue), MinUniqueExaltValue, 0, 100000);
+            CheckIntRange(nameof(MinKeepRareScore), MinKeepRareScore, 20, 2000);
+            CheckIntRange(nameof(DedicatedFarmTargetLevel), DedicatedFarmTargetLevel, 1, 100);
+            CheckIntRange(nameof(FarmClearPercent), FarmClearPercent, 50, 95);
+            CheckIntRange(nameof(MerchantTabIndex), MerchantTabIndex, 0, 20);
+            CheckIntRange(nameof(UniqueUndercutPercent), UniqueUndercutPercent, 0, 50);
+            CheckIntRange(nameof(MinGoldReserveFloor), MinGoldReserveFloor, 0, 5000000);
+            CheckIntRange(nameof(MaxSingleItemExaltPercent), MaxSingleItemExaltPercent, 5, 100);
+            CheckIntRange(nameof(MaxSingleItemExaltHardCap), MaxSingleItemExaltHardCap, 1, 1000);
+            CheckIntRange(nameof(RepriceIntervalMinutes), RepriceIntervalMinutes, 5, 1440);
+            CheckIntRange(nameof(RepriceMarkdownPercent), RepriceMarkdownPercent, 1, 90);
+            CheckIntRange(nameof(MaxWaystoneStockPerTier), MaxWaystoneStockPerTier, 1, 100);
+            CheckIntRange(nameof(MaxTabletStockPerType), MaxTabletStockPerType, 1, 500);
+            CheckIntRange(nameof(ChaosMaxTrials), ChaosMaxTrials, 1, 10);
+            CheckIntRange(nameof(SekhemasMaxFloors), SekhemasMaxFloors, 1, 4);
+            CheckIntRange(nameof(SekhemasRestoreHonourThresholdPct), SekhemasRestoreHonourThresholdPct, 10, 95);
+            CheckIntRange(nameof(CraftingBatchMapInterval), CraftingBatchMapInterval, 1, 50);
+            CheckIntRange(nameof(CraftingBatchMinCandidates), CraftingBatchMinCandidates, 1, 60);
+            CheckIntRange(nameof(MinExaltReserveForTier2Crafting), MinExaltReserveForTier2Crafting, 5, 10000);
+            CheckIntRange(nameof(MaxCraftBankrollFractionPercent), MaxCraftBankrollFractionPercent, 1, 100);
+            CheckIntRange(nameof(ProfitStopMinExaltValue), ProfitStopMinExaltValue, 5, 10000);
+            CheckIntRange(nameof(TradeSellerMinValueEx), TradeSellerMinValueEx, 1, 100000);
+            CheckIntRange(nameof(TradeSellerBuyerTimeoutSeconds), TradeSellerBuyerTimeoutSeconds, 10, 300);
+
+            if (ListInChaosThreshold < 1)
+                err.Add($"ListInChaosThreshold ({ListInChaosThreshold}) must be >= 1.");
+            if (ListInDivineThreshold < 1)
+                err.Add($"ListInDivineThreshold ({ListInDivineThreshold}) must be >= 1.");
+            if (!double.IsFinite(ChaosCashOutMinExaltValue) || ChaosCashOutMinExaltValue < 0.0)
+                err.Add($"ChaosCashOutMinExaltValue ({ChaosCashOutMinExaltValue}) must be finite and >= 0.");
+
+            errors = err;
+            return err.Count == 0;
+        }
+
+        public static bool ValidateJson(string json, out IReadOnlyList<string> errors)
+        {
+            var err = new List<string>();
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                err.Add("Settings JSON payload must not be empty.");
+                errors = err;
+                return false;
+            }
+
+            JObject root;
+            try
+            {
+                root = JObject.Parse(json);
+            }
+            catch (Exception ex)
+            {
+                err.Add($"Settings JSON is malformed: {ex.Message}");
+                errors = err;
+                return false;
+            }
+
+            bool TryGetToken(string key, out JToken token)
+            {
+                foreach (var prop in root.Properties())
+                {
+                    if (string.Equals(prop.Name, key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        token = prop.Value;
+                        return true;
+                    }
+                }
+                token = null;
+                return false;
+            }
+
+            void CheckJsonInt(string key, int min, int max)
+            {
+                if (!TryGetToken(key, out var tok) || tok.Type == JTokenType.Null)
+                    return;
+                if (tok.Type != JTokenType.Integer)
+                {
+                    err.Add($"{key} must be an integer.");
+                    return;
+                }
+                if (!long.TryParse(tok.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long raw))
+                {
+                    err.Add($"{key} ({tok}) is out of Int64 range (must be between {min} and {max}).");
+                    return;
+                }
+                if (raw < min || raw > max)
+                    err.Add($"{key} ({raw}) must be between {min} and {max}.");
+            }
+
+            void CheckJsonBool(string key, out bool? parsedValue)
+            {
+                parsedValue = null;
+                if (!TryGetToken(key, out var tok) || tok.Type == JTokenType.Null)
+                    return;
+                if (tok.Type != JTokenType.Boolean)
+                {
+                    err.Add($"{key} must be a boolean.");
+                    return;
+                }
+                parsedValue = tok.Value<bool>();
+            }
+
+            void CheckJsonNonEmptyString(string key, bool requiredIfPresent = true)
+            {
+                if (!TryGetToken(key, out var tok))
+                    return;
+                if (tok.Type != JTokenType.String)
+                {
+                    err.Add($"{key} must be a string.");
+                    return;
+                }
+                if (requiredIfPresent && string.IsNullOrWhiteSpace(tok.Value<string>()))
+                    err.Add($"{key} must not be empty or whitespace.");
+            }
+
+            CheckJsonInt(nameof(LifeFlaskPercent), 15, 95);
+            CheckJsonInt(nameof(ManaFlaskPercent), 10, 90);
+            CheckJsonInt(nameof(EnergyShieldSkillPercent), 15, 90);
+            CheckJsonInt(nameof(CombatRange), 20, 95);
+            CheckJsonInt(nameof(LootRange), 15, 85);
+            CheckJsonInt(nameof(MinUniqueExaltValue), 0, 100000);
+            CheckJsonInt(nameof(MinKeepRareScore), 20, 2000);
+            CheckJsonInt(nameof(DedicatedFarmTargetLevel), 1, 100);
+            CheckJsonInt(nameof(FarmClearPercent), 50, 95);
+            CheckJsonInt(nameof(MerchantTabIndex), 0, 20);
+            CheckJsonInt(nameof(UniqueUndercutPercent), 0, 50);
+            CheckJsonInt(nameof(MinGoldReserveFloor), 0, 5000000);
+            CheckJsonInt(nameof(MaxSingleItemExaltPercent), 5, 100);
+            CheckJsonInt(nameof(MaxSingleItemExaltHardCap), 1, 1000);
+            CheckJsonInt(nameof(RepriceIntervalMinutes), 5, 1440);
+            CheckJsonInt(nameof(RepriceMarkdownPercent), 1, 90);
+            CheckJsonInt(nameof(ListInChaosThreshold), 1, int.MaxValue);
+            CheckJsonInt(nameof(ListInDivineThreshold), 1, int.MaxValue);
+            CheckJsonInt(nameof(MaxWaystoneStockPerTier), 1, 100);
+            CheckJsonInt(nameof(MaxTabletStockPerType), 1, 500);
+            CheckJsonInt(nameof(ChaosMaxTrials), 1, 10);
+            CheckJsonInt(nameof(SekhemasMaxFloors), 1, 4);
+            CheckJsonInt(nameof(SekhemasRestoreHonourThresholdPct), 10, 95);
+            CheckJsonInt(nameof(CraftingBatchMapInterval), 1, 50);
+            CheckJsonInt(nameof(CraftingBatchMinCandidates), 1, 60);
+            CheckJsonInt(nameof(MinExaltReserveForTier2Crafting), 5, 10000);
+            CheckJsonInt(nameof(MaxCraftBankrollFractionPercent), 1, 100);
+            CheckJsonInt(nameof(ProfitStopMinExaltValue), 5, 10000);
+            CheckJsonInt(nameof(TradeSellerMinValueEx), 1, 100000);
+            CheckJsonInt(nameof(TradeSellerBuyerTimeoutSeconds), 10, 300);
+
+            if (TryGetToken(nameof(ChaosCashOutMinExaltValue), out var cashTok) && cashTok.Type != JTokenType.Null)
+            {
+                if (cashTok.Type != JTokenType.Integer && cashTok.Type != JTokenType.Float)
+                {
+                    err.Add($"{nameof(ChaosCashOutMinExaltValue)} must be numeric.");
+                }
+                else
+                {
+                    try
+                    {
+                        double v = cashTok.Value<double>();
+                        if (!double.IsFinite(v) || v < 0.0)
+                            err.Add($"{nameof(ChaosCashOutMinExaltValue)} ({v}) must be finite and >= 0.");
+                    }
+                    catch
+                    {
+                        err.Add($"{nameof(ChaosCashOutMinExaltValue)} ({cashTok}) must be finite and >= 0.");
+                    }
+                }
+            }
+
+            CheckJsonBool(nameof(EnableDedicatedFarm), out bool? dedicatedFarmEnabled);
+            CheckJsonBool(nameof(EnableLethalWaystoneModGuard), out _);
+            CheckJsonBool(nameof(EnableCombat), out _);
+            CheckJsonBool(nameof(EnableLooting), out _);
+            CheckJsonBool(nameof(EnableAutonomousTrade2HttpBuyer), out _);
+
+            CheckJsonNonEmptyString(nameof(ActiveTrade2League));
+            CheckJsonNonEmptyString(nameof(ActiveBuildProfileName));
+
+            if (dedicatedFarmEnabled == true)
+            {
+                if (!TryGetToken(nameof(DedicatedFarmAreaId), out var dfTok) ||
+                    dfTok.Type != JTokenType.String ||
+                    string.IsNullOrWhiteSpace(dfTok.Value<string>()))
+                {
+                    err.Add("DedicatedFarmAreaId must be non-empty when EnableDedicatedFarm is true.");
+                }
+            }
+            else if (TryGetToken(nameof(DedicatedFarmAreaId), out var dfTokOpt) &&
+                     dfTokOpt.Type != JTokenType.Null &&
+                     dfTokOpt.Type != JTokenType.String)
+            {
+                err.Add("DedicatedFarmAreaId must be a string.");
+            }
+
+            if (TryGetToken(nameof(AtlasStrategyProfile), out var atlasTok) && atlasTok.Type != JTokenType.Null)
+            {
+                if (atlasTok.Type != JTokenType.String || !IsValidAtlasStrategyProfile(atlasTok.Value<string>()))
+                    err.Add($"AtlasStrategyProfile '{atlasTok}' is not a valid profile.");
+            }
+
+            if (TryGetToken(nameof(TradeSellerMode), out var modeTok) && modeTok.Type != JTokenType.Null)
+            {
+                if (modeTok.Type == JTokenType.Integer)
+                {
+                    int mv = modeTok.Value<int>();
+                    if (!Enum.IsDefined(typeof(TradeSellerMode), mv))
+                        err.Add($"TradeSellerMode ({mv}) is out of range.");
+                }
+                else if (modeTok.Type == JTokenType.String)
+                {
+                    string ms = modeTok.Value<string>();
+                    if (!Enum.TryParse<TradeSellerMode>(ms, ignoreCase: true, out var parsedMode) ||
+                        !Enum.IsDefined(typeof(TradeSellerMode), parsedMode))
+                    {
+                        err.Add($"TradeSellerMode '{ms}' is invalid.");
+                    }
+                }
+                else
+                {
+                    err.Add("TradeSellerMode must be an integer or string.");
+                }
+            }
+
+            errors = err;
+            return err.Count == 0;
         }
     }
 }

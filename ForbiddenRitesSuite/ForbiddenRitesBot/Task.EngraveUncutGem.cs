@@ -558,8 +558,10 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     if (i == null || !i.IsValid || IsUncutGemUnusable(i.LocalId)) return false;
                     string cls = SafeItemClass(i);
+                    string meta = i.Metadata ?? string.Empty;
                     return cls == "UncutSkillGemStackable" ||
                            cls == "UncutSkillGem" ||
+                           meta.Contains("SkillGemUncut", StringComparison.OrdinalIgnoreCase) ||
                            (i.FullName != null && i.FullName.Contains("Uncut Skill Gem", StringComparison.OrdinalIgnoreCase)) ||
                            (i.Name != null && i.Name.Contains("Uncut Skill Gem", StringComparison.OrdinalIgnoreCase));
                 })
@@ -576,8 +578,10 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     if (i == null || !i.IsValid || IsUncutGemUnusable(i.LocalId)) return false;
                     string cls = SafeItemClass(i);
+                    string meta = i.Metadata ?? string.Empty;
                     return cls == "UncutSpiritGemStackable" ||
                            cls == "UncutSpiritGem" ||
+                           meta.Contains("ReservationGemUncut", StringComparison.OrdinalIgnoreCase) ||
                            (i.FullName != null && i.FullName.Contains("Uncut Spirit Gem", StringComparison.OrdinalIgnoreCase)) ||
                            (i.Name != null && i.Name.Contains("Uncut Spirit Gem", StringComparison.OrdinalIgnoreCase));
                 })
@@ -726,10 +730,20 @@ namespace ForbiddenRitesSuite.Bot
             }
             if (area != null && !area.IsTown && !area.IsHideoutArea)
             {
-                bool hostileNearby = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
-                    .Any(m => m != null && m.IsValid && m.IsHostile && !m.IsDead && m.IsTargetable && m.Distance <= 45f && !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m));
-                if (hostileNearby)
-                    return false;
+                if (LokiPoe.InGameState.Gemcutting.SkillGemcuttingUi.IsOpened ||
+                    LokiPoe.InGameState.Gemcutting.SupportGemcuttingUi.IsOpened ||
+                    LokiPoe.InGameState.Gemcutting.SpiritGemcuttingUi.IsOpened ||
+                    LokiPoe.InGameState.SkillGemPanelUi.IsOpened)
+                {
+                    await UiEscapeGuard.SafeCloseUiAsync(
+                        () => LokiPoe.InGameState.Gemcutting.SkillGemcuttingUi.IsOpened ||
+                              LokiPoe.InGameState.Gemcutting.SupportGemcuttingUi.IsOpened ||
+                              LokiPoe.InGameState.Gemcutting.SpiritGemcuttingUi.IsOpened ||
+                              LokiPoe.InGameState.SkillGemPanelUi.IsOpened,
+                        250, 2, "EngraveUncutGemTask.DeferInField");
+                    return true;
+                }
+                return false;
             }
 
             var uncutSkill = GetUncutSkillGem();
@@ -990,7 +1004,7 @@ namespace ForbiddenRitesSuite.Bot
                     DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade chosenSpirit = null;
                     bool hasOpenActiveGemSlot = _cachedHostGems.Count > 0 &&
                         _cachedHostGems.Count < Math.Min(_observedPanelFullAtCount, Math.Max(9, _cachedPanelMaxSlots));
-                    int freeSpirit = LokiPoe.Me != null ? (int)LokiPoe.Me.Spirit.Available : 0;
+                    int freeSpirit = SafeTryGetSpirit(out _, out _, out int spAvail) ? spAvail : 0;
 
                     DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade PickMissingPreferredSpirit(
                         List<DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade> offers,
@@ -1231,9 +1245,10 @@ namespace ForbiddenRitesSuite.Bot
                             if (!HasCompatibleOpenHostSocketForSupport(pref))
                                 continue;
                             chosenSupport = hostOffers.FirstOrDefault(s =>
-                                IsDecaySupport(pref)
+                                !string.IsNullOrWhiteSpace(s.Name) &&
+                                (IsDecaySupport(pref)
                                     ? IsDecaySupport(s.Name)
-                                    : s.Name.Equals(pref, StringComparison.OrdinalIgnoreCase));
+                                    : string.Equals(s.Name, pref, StringComparison.OrdinalIgnoreCase)));
                             if (chosenSupport != null) break;
                         }
                         if (chosenSupport != null) break;
@@ -1245,7 +1260,7 @@ namespace ForbiddenRitesSuite.Bot
                             h.Name.Contains(c.Name, StringComparison.OrdinalIgnoreCase)) != true);
                     if (chosenSupport == null && anyOpenHostMissingCat)
                     {
-                        var allCat = supportCategories?.FirstOrDefault(c => c.Name.Contains("All", StringComparison.OrdinalIgnoreCase)) ?? supportCategories?.FirstOrDefault();
+                        var allCat = supportCategories?.FirstOrDefault(c => c != null && !string.IsNullOrWhiteSpace(c.Name) && c.Name.Contains("All", StringComparison.OrdinalIgnoreCase)) ?? supportCategories?.FirstOrDefault();
                         if (allCat != null)
                         {
                             allCat.Select();
@@ -1260,9 +1275,10 @@ namespace ForbiddenRitesSuite.Bot
                             if (!HasCompatibleOpenHostSocketForSupport(pref))
                                 continue;
                             chosenSupport = offers.FirstOrDefault(s =>
-                                IsDecaySupport(pref)
+                                !string.IsNullOrWhiteSpace(s.Name) &&
+                                (IsDecaySupport(pref)
                                     ? IsDecaySupport(s.Name)
-                                    : s.Name.Equals(pref, StringComparison.OrdinalIgnoreCase));
+                                    : string.Equals(s.Name, pref, StringComparison.OrdinalIgnoreCase)));
                             if (chosenSupport != null) break;
                         }
                     }
@@ -1805,6 +1821,26 @@ namespace ForbiddenRitesSuite.Bot
             return list.FirstOrDefault(c => c.Contains("All", StringComparison.OrdinalIgnoreCase)) ?? list.FirstOrDefault();
         }
 
+        private static bool SafeTryGetSpirit(out int total, out int reserved, out int available)
+        {
+            total = 0;
+            reserved = 0;
+            available = 0;
+            try
+            {
+                if (LokiPoe.Me == null) return false;
+                var sp = LokiPoe.Me.Spirit;
+                total = sp.Total;
+                reserved = sp.Reserved;
+                available = sp.Available;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static bool HasCompatibleOpenHostSocketForSupport(string supportName)
         {
             if (FindBestHostGemForSupport(supportName, out _) != null)
@@ -1849,9 +1885,9 @@ namespace ForbiddenRitesSuite.Bot
 
             // Guard: Do not cut or socket Spirit-multiplying aura supports when unreserved Spirit is tight (<= 10).
             if (isPersistentAuraOnlySupport &&
-                LokiPoe.Me != null &&
-                LokiPoe.Me.Spirit.Total > 0 &&
-                LokiPoe.Me.Spirit.Available <= 10)
+                SafeTryGetSpirit(out int spTot1, out _, out int spAvail1) &&
+                spTot1 > 0 &&
+                spAvail1 <= 10)
                 return false;
 
             foreach (var g in _cachedHostGems)
@@ -2041,9 +2077,9 @@ namespace ForbiddenRitesSuite.Bot
 
             // Never cut or socket Spirit-multiplying aura supports when unreserved Spirit is tight (<= 10).
             if (isPersistentAuraSupport &&
-                LokiPoe.Me != null &&
-                LokiPoe.Me.Spirit.Total > 0 &&
-                LokiPoe.Me.Spirit.Available <= 10)
+                SafeTryGetSpirit(out int spTot2, out _, out int spAvail2) &&
+                spTot2 > 0 &&
+                spAvail2 <= 10)
                 return false;
 
             bool isCurseOnlySupport =

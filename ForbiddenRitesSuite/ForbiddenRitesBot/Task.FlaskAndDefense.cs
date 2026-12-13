@@ -268,20 +268,24 @@ namespace ForbiddenRitesSuite.Bot
                     : (nearUniqueBoss ? Math.Max(s.LifeFlaskPercent, 58) : s.LifeFlaskPercent));
             if (noEnergyShield)
             {
-                int noEsMinThreshold = (closeHostiles > 0 || nearUniqueBoss || hasDegen) ? 95 : 88;
+                int noEsMinThreshold = hasDegen ? 80 : (closeHostiles > 0 || nearUniqueBoss ? 75 : 70);
                 effectiveLifeThreshold = Math.Max(effectiveLifeThreshold, noEsMinThreshold);
             }
 
             long lifeCooldownGate = noEnergyShield
-                ? (LokiPoe.Me.HealthPercent <= 35 ? 200 : (LokiPoe.Me.HealthPercent <= 60 ? 400 : 750))
+                ? (LokiPoe.Me.HealthPercent <= 35 ? 250 : (LokiPoe.Me.HealthPercent <= 60 ? 600 : 1200))
                 : (LokiPoe.Me.HealthPercent <= 35 ? 300 : (LokiPoe.Me.HealthPercent <= 55 ? 1200 : 2500));
 
             bool hasEternalLife = LokiPoe.Me.GetStat(StatTypeGGG.YourLifeCannotChangeWhileYouHaveEnergyShield) > 0;
             bool lifeLockedByEternalLife = hasEternalLife && LokiPoe.Me.EnergyShield > 0;
+            bool lifeFlaskActive = LokiPoe.Me.Auras?.Any(a =>
+                a != null && !string.IsNullOrEmpty(a.InternalName) &&
+                a.InternalName.Contains("flask_effect_life", StringComparison.OrdinalIgnoreCase)) ?? false;
 
             float jitteredLifeThreshold = Math.Clamp(Humanizer.JitterFloat(effectiveLifeThreshold, 4f), 1f, 99f);
-            bool needLifeFlaskOnEsZero = esJustHitZero && (LokiPoe.Me.HealthPercent < 98f || degenName != null);
+            bool needLifeFlaskOnEsZero = esJustHitZero && (LokiPoe.Me.HealthPercent <= 82f || degenName != null);
             if (!lifeLockedByEternalLife &&
+                (!lifeFlaskActive || LokiPoe.Me.HealthPercent <= 45f) &&
                 (needLifeFlaskOnEsZero || (LokiPoe.Me.HealthPercent <= jitteredLifeThreshold && nowMs - _lastLifeFlaskMs >= lifeCooldownGate)))
             {
                 var flasks = LokiPoe.InGameState.QuickFlaskHud.InventoryControl?.Inventory?.Items;
@@ -291,13 +295,12 @@ namespace ForbiddenRitesSuite.Bot
                 int slotToUse = lifeFlask != null ? lifeFlask.LocationTopLeft.X + 1 : 1;
                 if (!LokiPoe.InGameState.QuickFlaskHud.IsFlaskInCooldown(slotToUse))
                 {
-                    await Humanizer.SleepRangeAsync(90, 190);
                     if (LokiPoe.InGameState.QuickFlaskHud.UseFlaskInSlot(slotToUse))
                     {
                         _lastLifeFlaskMs = nowMs;
                         Log.InfoFormat("[FlaskAndDefenseTask] Used Life Flask (HP={0:F0}%, Degen={1}).",
                             LokiPoe.Me.HealthPercent, degenName ?? "None");
-                        await Humanizer.SleepRangeAsync(45, 85);
+                        await Humanizer.SleepRangeAsync(25, 55);
                     }
                 }
             }
@@ -413,10 +416,10 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
-            // 3b. Critical-HP emergency Dodge Roll away from any boss/hostile/VolatileCore threat within 65f when ES is broken (HP <= 55%, ES == 0)
+            // 3b. Critical-HP emergency Dodge Roll away from any close boss/hostile/VolatileCore threat within 28f when ES is broken (HP <= 30%, ES == 0)
             if (noEnergyShield &&
-                LokiPoe.Me.HealthPercent <= 55f &&
-                nowMs - _lastHazardEscapeMs >= 2200)
+                LokiPoe.Me.HealthPercent <= 30f &&
+                nowMs - _lastHazardEscapeMs >= 3500)
             {
                 NetworkObject nearestThreat = null;
                 float nearestThreatDist = float.MaxValue;
@@ -425,7 +428,7 @@ namespace ForbiddenRitesSuite.Bot
                     if (obj == null || !obj.IsValid || obj == LokiPoe.Me)
                         continue;
                     float dist = obj.Distance;
-                    if (dist > 65f || dist >= nearestThreatDist)
+                    if (dist > 28f || dist >= nearestThreatDist)
                         continue;
 
                     string oName = obj.Name ?? string.Empty;

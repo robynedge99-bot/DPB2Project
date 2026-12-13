@@ -8,7 +8,6 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <DefineConstants>$(DefineConstants);DPB2</DefineConstants>
     <DpbDirectory Condition="'$(DpbDirectory)' == '' and Exists('$(MSBuildThisFileDirectory)..\DPB2_Live\DreamPoeBot.dll')">$(MSBuildThisFileDirectory)..\DPB2_Live</DpbDirectory>
-    <DpbDirectory Condition="'$(DpbDirectory)' == '' and Exists('$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.94\DreamPoeBot.dll')">$(MSBuildThisFileDirectory)..\extracted\DPB2_0.4.5.94</DpbDirectory>
     <DpbDirectory Condition="'$(DpbDirectory)' == ''">$(MSBuildThisFileDirectory)..\DPB2_Live</DpbDirectory>
     <DpbAssembly Condition="'$(DpbAssembly)' == ''">$(DpbDirectory)\DreamPoeBot.dll</DpbAssembly>
     <OutputPath>$(MSBuildThisFileDirectory)artifacts\Plugins\$(MSBuildProjectName)\</OutputPath>

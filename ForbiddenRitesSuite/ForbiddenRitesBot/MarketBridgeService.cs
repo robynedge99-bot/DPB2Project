@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using DreamPoeBot.Loki.Common;
 using DreamPoeBot.Loki.Coroutine;
@@ -206,6 +207,11 @@ namespace ForbiddenRitesSuite.Bot
 
         private static HttpListener _listener;
         private static volatile bool _isRunning;
+        private static int _activePort = BridgePort;
+        private static readonly object LifecycleLock = new object();
+        private static readonly object InFlightLock = new object();
+        private static readonly ManualResetEventSlim IdleEvent = new ManualResetEventSlim(true);
+        private static int _inFlightRequests;
         private static LiveCharacterSnapshot _latestSnapshot = new LiveCharacterSnapshot();
         private static string _activeOrderId = string.Empty;
         private static bool _ordersLoaded;
@@ -217,47 +223,69 @@ namespace ForbiddenRitesSuite.Bot
         private static string ArbitrageQueuePath => Path.Combine(PluginDir, "PendingArbitrageQueue.json");
         private static string ProfitLedgerPath => Path.Combine(PluginDir, "ProfitLedger.json");
 
-        public static void Start()
+        public static bool IsRunning => _isRunning;
+        public static int ActivePort => _activePort;
+
+        public static void Start() => Start(BridgePort);
+
+        public static void Start(int port)
         {
             EnsureOrdersLoaded();
             BotLearnerService.Initialize(PluginDir);
-            if (_isRunning)
-                return;
+            lock (LifecycleLock)
+            {
+                if (_isRunning)
+                    return;
 
-            try
-            {
-                _listener = new HttpListener();
-                _listener.Prefixes.Add($"http://127.0.0.1:{BridgePort}/");
-                _listener.Start();
-                _isRunning = true;
-                _listener.BeginGetContext(OnHttpContext, null);
-                Log.InfoFormat("[MarketBridgeService] Listening on http://127.0.0.1:{0}/", BridgePort);
-            }
-            catch (Exception ex)
-            {
-                _isRunning = false;
-                Log.WarnFormat("[MarketBridgeService] Could not start HTTP listener on port {0} (file fallback still active): {1}", BridgePort, ex.Message);
+                _activePort = port > 0 ? port : BridgePort;
+                try
+                {
+                    var listener = new HttpListener();
+                    listener.Prefixes.Add($"http://127.0.0.1:{_activePort}/");
+                    listener.Start();
+                    _listener = listener;
+                    _isRunning = true;
+                    listener.BeginGetContext(OnHttpContext, listener);
+                    Log.InfoFormat("[MarketBridgeService] Listening on http://127.0.0.1:{0}/", _activePort);
+                }
+                catch (Exception ex)
+                {
+                    _isRunning = false;
+                    try { _listener?.Close(); } catch { }
+                    _listener = null;
+                    Log.WarnFormat("[MarketBridgeService] Could not start HTTP listener on port {0} (file fallback still active): {1}", _activePort, ex.Message);
+                }
             }
         }
 
+        public static void Shutdown() => Stop();
+
         public static void Stop()
         {
-            _isRunning = false;
-            BotLearnerService.FlushToDisk();
-            try { _listener?.Stop(); } catch { }
-            try { _listener?.Close(); } catch { }
-            _listener = null;
+            HttpListener listenerToStop;
+            lock (LifecycleLock)
+            {
+                _isRunning = false;
+                listenerToStop = _listener;
+                _listener = null;
+            }
+
+            try { BotLearnerService.FlushToDisk(); } catch { }
+            try { listenerToStop?.Stop(); } catch { }
+            try { listenerToStop?.Close(); } catch { }
+            try { IdleEvent.Wait(TimeSpan.FromSeconds(2)); } catch { }
         }
 
         private static void OnHttpContext(IAsyncResult ar)
         {
-            if (!_isRunning || _listener == null)
+            var listener = ar?.AsyncState as HttpListener ?? _listener;
+            if (!_isRunning || listener == null)
                 return;
 
             HttpListenerContext ctx = null;
             try
             {
-                ctx = _listener.EndGetContext(ar);
+                ctx = listener.EndGetContext(ar);
             }
             catch
             {
@@ -265,13 +293,19 @@ namespace ForbiddenRitesSuite.Bot
             }
             finally
             {
-                if (_isRunning && _listener != null && _listener.IsListening)
+                if (_isRunning && ReferenceEquals(listener, _listener) && listener.IsListening)
                 {
-                    try { _listener.BeginGetContext(OnHttpContext, null); } catch { }
+                    try { listener.BeginGetContext(OnHttpContext, listener); } catch { }
                 }
             }
 
             if (ctx == null) return;
+
+            lock (InFlightLock)
+            {
+                _inFlightRequests++;
+                IdleEvent.Reset();
+            }
 
             try
             {
@@ -283,7 +317,7 @@ namespace ForbiddenRitesSuite.Bot
 
                 if (ctx.Request.HttpMethod == "GET" && path == "/api/health")
                 {
-                    responseJson = JsonConvert.SerializeObject(new { ok = true, bridgePort = BridgePort, utc = DateTime.UtcNow });
+                    responseJson = JsonConvert.SerializeObject(new { ok = true, bridgePort = _activePort, utc = DateTime.UtcNow });
                 }
                 else if (ctx.Request.HttpMethod == "GET" && path == "/api/snapshot")
                 {
@@ -518,6 +552,14 @@ namespace ForbiddenRitesSuite.Bot
                     BotLearnerService.FlushToDisk();
                     responseJson = JsonConvert.SerializeObject(BotLearnerService.GetDiagnosticsSnapshot(), Formatting.Indented);
                 }
+                else if (ctx.Request.HttpMethod == "GET" && path == "/radar/static")
+                {
+                    responseJson = ZoneMapSnapshotService.GetStaticJson();
+                }
+                else if (ctx.Request.HttpMethod == "GET" && path == "/radar/live")
+                {
+                    responseJson = ZoneMapSnapshotService.GetLiveJson();
+                }
                 else
                 {
                     statusCode = 404;
@@ -541,6 +583,15 @@ namespace ForbiddenRitesSuite.Bot
                     ctx.Response.Close();
                 }
                 catch { }
+            }
+            finally
+            {
+                lock (InFlightLock)
+                {
+                    _inFlightRequests = Math.Max(0, _inFlightRequests - 1);
+                    if (_inFlightRequests == 0)
+                        IdleEvent.Set();
+                }
             }
         }
 
@@ -670,7 +721,7 @@ namespace ForbiddenRitesSuite.Bot
                     if (!ciAllocated)
                     {
                         var graph = LokiPoe.InstanceInfo.PassiveSkillGraph;
-                        var allocIds = LokiPoe.InstanceInfo.PassiveSkillIds;
+                        var allocIds = AutoAllocatePassivesTask.SafeGetPassiveSkillIds();
                         if (graph != null && allocIds != null)
                         {
                             foreach (int id in allocIds)

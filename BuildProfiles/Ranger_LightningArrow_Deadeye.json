@@ -1,0 +1,206 @@
+{
+  "ProfileName": "Ranger_LightningArrow_Deadeye",
+  "Class": "Ranger",
+  "Ascendancy": "Deadeye",
+  "CombatStyle": "Bow",
+  "Description": "PoE2 1.0.0 Ranger (Deadeye) Lightning Arrow + Lightning Rod + Barrage Bow build. High Evasion, Projectile/Lightning scaling, and tailwind mobility across Campaign Acts 1-6 and Endgame Atlas.",
+  "SkillPriority": [
+    {
+      "SkillName": "Wind Dancer",
+      "Aliases": [ "WindDancer" ],
+      "Role": "Buff",
+      "CooldownMs": 4000,
+      "RequiredBuffAbsent": "wind_dancer",
+      "Priority": 1
+    },
+    {
+      "SkillName": "Barrage",
+      "Aliases": [ "BowBarrage" ],
+      "Role": "Buff",
+      "CooldownMs": 6000,
+      "RareOrUniqueOnly": true,
+      "RequiredBuffAbsent": "barrage",
+      "Priority": 2
+    },
+    {
+      "SkillName": "Lightning Rod",
+      "Aliases": [ "LightningRod" ],
+      "Role": "SingleTarget",
+      "CooldownMs": 2500,
+      "RareOrUniqueOnly": true,
+      "MaxDistance": 54,
+      "Priority": 3
+    },
+    {
+      "SkillName": "Orb of Storms",
+      "Aliases": [ "OrbOfStorms" ],
+      "Role": "SingleTarget",
+      "CooldownMs": 4000,
+      "RareOrUniqueOnly": true,
+      "MaxDistance": 48,
+      "Priority": 4
+    },
+    {
+      "SkillName": "Lightning Arrow",
+      "Aliases": [ "LightningArrow" ],
+      "Role": "AoE",
+      "MaxDistance": 54,
+      "Priority": 5
+    },
+    {
+      "SkillName": "Bow Shot",
+      "Aliases": [ "Attack", "Default Attack" ],
+      "Role": "Primary",
+      "MaxDistance": 54,
+      "Priority": 10
+    }
+  ],
+  "PassiveTargetNotables": [
+    "Gathering Winds",
+    "Endless Munitions",
+    "Point Blank",
+    "Far Shot",
+    "Lightning Quick",
+    "Stormcharged",
+    "Flash Storm",
+    "Master Fletching",
+    "Heavy Ammunition",
+    "Falcon Technique",
+    "Enhanced Reflexes",
+    "Escape Strategy",
+    "Blurred Motion",
+    "Heartstopping",
+    "Deadly Force"
+  ],
+  "ExcludedPassives": [
+    "Chaos Inoculation"
+  ],
+  "ExcludedPassiveGraphIds": [],
+  "Stages": [
+    {
+      "StageName": "Campaign_Acts1_6_LightningArrow",
+      "MinLevel": 1,
+      "MaxLevel": 60,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Widowhail",
+        "Quill Rain",
+        "Wanderlust",
+        "Goldrim"
+      ],
+      "PreferredWeaponClasses": [ "Bow", "Quiver" ],
+      "PreferredArmourDefense": "Evasion",
+      "CombatStyle": "Bow",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 15 },
+        "Bow": { "PhysicalDamage": 15 }
+      },
+      "StatWeights": {
+        "ProjectileSkillGemLevel": 45.0,
+        "AllAttack": 42.0,
+        "PhysicalDamage": 3.0,
+        "LightningDamage": 2.8,
+        "ElementalDamage": 2.4,
+        "AttackSpeed": 3.2,
+        "CriticalStrikeChance": 2.0,
+        "CriticalStrikeMultiplier": 1.6,
+        "MovementVelocity": 4.2,
+        "MovementSpeed": 4.2,
+        "Evasion": 1.8,
+        "Life": 2.4,
+        "Spirit": 4.0,
+        "FireResist": 3.5,
+        "ColdResist": 3.5,
+        "LightningResist": 3.5,
+        "AllResist": 8.0,
+        "ChaosResist": 1.4,
+        "Dexterity": 1.2
+      }
+    },
+    {
+      "StageName": "Transition_EarlyMaps_Deadeye",
+      "MinLevel": 61,
+      "MaxLevel": 75,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Widowhail",
+        "Thief's Torment",
+        "Hyrri's Ire"
+      ],
+      "PreferredWeaponClasses": [ "Bow", "Quiver" ],
+      "PreferredArmourDefense": "Evasion",
+      "CombatStyle": "Bow",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 25 },
+        "Bow": { "AllAttack": 1 },
+        "BodyArmour": { "Evasion": 500 }
+      },
+      "StatWeights": {
+        "ProjectileSkillGemLevel": 55.0,
+        "AllAttack": 52.0,
+        "PhysicalDamage": 3.4,
+        "LightningDamage": 3.2,
+        "ElementalDamage": 2.6,
+        "AttackSpeed": 3.6,
+        "CriticalStrikeChance": 2.6,
+        "CriticalStrikeMultiplier": 2.2,
+        "MovementVelocity": 4.0,
+        "MovementSpeed": 4.0,
+        "Evasion": 2.4,
+        "Life": 2.6,
+        "Spirit": 4.5,
+        "FireResist": 3.4,
+        "ColdResist": 3.4,
+        "LightningResist": 3.4,
+        "AllResist": 8.5,
+        "ChaosResist": 2.0,
+        "Dexterity": 1.4
+      }
+    },
+    {
+      "StageName": "Endgame_Deadeye_Atlas",
+      "MinLevel": 76,
+      "MaxLevel": 100,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Widowhail",
+        "Hyrri's Ire",
+        "Headhunter",
+        "Ingenuity"
+      ],
+      "PreferredWeaponClasses": [ "Bow", "Quiver" ],
+      "PreferredArmourDefense": "Evasion",
+      "CombatStyle": "Bow",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 30, "Evasion": 220 },
+        "Bow": { "AllAttack": 3, "AttackSpeed": 12 },
+        "Quiver": { "AllAttack": 1 },
+        "BodyArmour": { "Evasion": 900 }
+      },
+      "StatWeights": {
+        "ProjectileSkillGemLevel": 68.0,
+        "AllAttack": 64.0,
+        "PhysicalDamage": 3.8,
+        "LightningDamage": 3.6,
+        "ElementalDamage": 3.0,
+        "AttackSpeed": 4.0,
+        "CriticalStrikeChance": 3.2,
+        "CriticalStrikeMultiplier": 2.8,
+        "MovementVelocity": 4.2,
+        "MovementSpeed": 4.2,
+        "Evasion": 2.8,
+        "Life": 2.8,
+        "Spirit": 5.0,
+        "FireResist": 3.2,
+        "ColdResist": 3.2,
+        "LightningResist": 3.2,
+        "AllResist": 8.5,
+        "ChaosResist": 2.4,
+        "Dexterity": 1.6
+      }
+    }
+  ]
+}

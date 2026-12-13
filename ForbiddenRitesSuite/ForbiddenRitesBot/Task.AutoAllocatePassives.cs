@@ -1015,8 +1015,7 @@ namespace ForbiddenRitesSuite.Bot
                     var wrapper = LookupAtlasPassiveWrapper(nodeId, kvp.Value, livePasByAddr, livePasById);
                     string pName = wrapper?.Name ?? $"AtlasNode_{nodeId}";
                     string pIdStr = wrapper?.Id ?? string.Empty;
-                    bool hasVariantsOrMastery = wrapper?.PassiveSkillMasteryGroup != null ||
-                                                (wrapper?.PassiveSkillVariants != null && wrapper.PassiveSkillVariants.Count > 0);
+                    bool hasVariantsOrMastery = wrapper?.PassiveSkillVariants != null && wrapper.PassiveSkillVariants.Count > 0;
                     var statLines = new List<string>();
                     if (wrapper?.Stats != null)
                     {
@@ -1370,20 +1369,39 @@ namespace ForbiddenRitesSuite.Bot
                 if (hasStat)
                     return true;
 
+                if (IsPassiveApiCircuitOpen())
+                    return false;
+
+                var sw = Stopwatch.StartNew();
                 try
                 {
-                    if (LokiPoe.InstanceInfo.HasPassive("Eternal Life") ||
-                        LokiPoe.InstanceInfo.HasPassive("EternalLife"))
-                    {
+                    if (LokiPoe.InstanceInfo.HasPassive("Eternal Life"))
                         return true;
+                    if (sw.ElapsedMilliseconds > 150)
+                    {
+                        TripPassiveApiCircuitBreaker($"HasPassive took {sw.ElapsedMilliseconds}ms");
+                        return false;
                     }
+                    if (LokiPoe.InstanceInfo.HasPassive("EternalLife"))
+                        return true;
+                    if (sw.ElapsedMilliseconds > 150)
+                        TripPassiveApiCircuitBreaker($"HasPassive took {sw.ElapsedMilliseconds}ms");
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    TripPassiveApiCircuitBreaker($"HasPassive {ex.GetType().Name.Replace("Exception", "Err")}");
+                }
+
+                if (IsPassiveApiCircuitOpen())
+                    return false;
 
                 var names = new List<string>();
                 try
                 {
+                    sw.Restart();
                     var passives = LokiPoe.InstanceInfo.PassiveSkills;
+                    if (sw.ElapsedMilliseconds > 150)
+                        TripPassiveApiCircuitBreaker($"PassiveSkills took {sw.ElapsedMilliseconds}ms");
                     if (passives != null)
                     {
                         foreach (var p in passives)
@@ -1394,7 +1412,10 @@ namespace ForbiddenRitesSuite.Bot
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    TripPassiveApiCircuitBreaker($"PassiveSkills {ex.GetType().Name.Replace("Exception", "Err")}");
+                }
 
                 return IsEternalLifeAllocated(false, names);
             }
@@ -1690,6 +1711,62 @@ namespace ForbiddenRitesSuite.Bot
             return 0;
         }
 
+        private static readonly Stopwatch _passiveApiBreakerSw = new Stopwatch();
+
+        internal static bool IsPassiveApiCircuitOpen()
+        {
+            return _passiveApiBreakerSw.IsRunning && _passiveApiBreakerSw.ElapsedMilliseconds < 60000;
+        }
+
+        internal static void TripPassiveApiCircuitBreaker(string reason)
+        {
+            bool firstTrip = !_passiveApiBreakerSw.IsRunning || _passiveApiBreakerSw.ElapsedMilliseconds >= 60000;
+            _passiveApiBreakerSw.Restart();
+            if (firstTrip)
+                Log.WarnFormat("[AutoAllocatePassivesTask] Tripping 60s circuit-breaker on ServerData passive API ({0}).", reason);
+        }
+
+        internal static IReadOnlyList<ushort> SafeGetPassiveSkillIds()
+        {
+            if (IsPassiveApiCircuitOpen())
+                return Array.Empty<ushort>();
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                var ids = LokiPoe.InstanceInfo.PassiveSkillIds;
+                if (sw.ElapsedMilliseconds > 150)
+                    TripPassiveApiCircuitBreaker($"PassiveSkillIds took {sw.ElapsedMilliseconds}ms");
+                return ids ?? (IReadOnlyList<ushort>)Array.Empty<ushort>();
+            }
+            catch (Exception ex)
+            {
+                TripPassiveApiCircuitBreaker($"PassiveSkillIds {ex.GetType().Name.Replace("Exception", "Err")}");
+                return Array.Empty<ushort>();
+            }
+        }
+
+        private static int SafeGetPassiveSkillPointsAvailable()
+        {
+            if (IsPassiveApiCircuitOpen())
+                return 0;
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                int pts = LokiPoe.InstanceInfo.PassiveSkillPointsAvailable;
+                if (sw.ElapsedMilliseconds > 150 || pts < 0 || pts > 200)
+                {
+                    TripPassiveApiCircuitBreaker($"PassiveSkillPointsAvailable={pts} in {sw.ElapsedMilliseconds}ms");
+                    return 0;
+                }
+                return pts;
+            }
+            catch (Exception ex)
+            {
+                TripPassiveApiCircuitBreaker($"PassiveSkillPointsAvailable {ex.GetType().Name.Replace("Exception", "Err")}");
+                return 0;
+            }
+        }
+
         private static System.Collections.Generic.HashSet<ushort> ComputeOffPathAllocatedNodes(
             System.Collections.Generic.IReadOnlyList<string> targetNotables,
             int minEsForCi)
@@ -1702,7 +1779,7 @@ namespace ForbiddenRitesSuite.Bot
             var allocatedIds = new System.Collections.Generic.HashSet<ushort>();
             try
             {
-                var rawAlloc = LokiPoe.InstanceInfo.PassiveSkillIds;
+                var rawAlloc = SafeGetPassiveSkillIds();
                 if (rawAlloc != null)
                 {
                     foreach (var rawId in rawAlloc)
@@ -1747,7 +1824,7 @@ namespace ForbiddenRitesSuite.Bot
 
             bool allowCi = LokiPoe.Me != null &&
                            CanAllocateChaosInoculation(IsEternalLifeAllocated(), LokiPoe.Me.EnergyShieldMax, minEsForCi);
-            int totalPointBudget = allocatedIds.Count + Math.Max(0, LokiPoe.InstanceInfo.PassiveSkillPointsAvailable);
+            int totalPointBudget = allocatedIds.Count + Math.Max(0, SafeGetPassiveSkillPointsAvailable());
 
             // Build the minimal on-path spine from root through targetNotables up to our total point budget
             foreach (var targetName in targetNotables)
@@ -1936,7 +2013,7 @@ namespace ForbiddenRitesSuite.Bot
             int level = Math.Max(1, LokiPoe.Me.Level);
             string charName = LokiPoe.Me?.Name ?? string.Empty;
             int persistedLevel = GetPersistedRespecLevel(charName);
-            if (LokiPoe.InstanceInfo.PassiveSkillPointsAvailable <= 0 && persistedLevel >= level)
+            if (SafeGetPassiveSkillPointsAvailable() <= 0 && persistedLevel >= level)
             {
                 return false;
             }
@@ -2118,7 +2195,7 @@ namespace ForbiddenRitesSuite.Bot
             if (LokiPoe.InGameState.SkillsUi.IsOpened && LokiPoe.InGameState.SkillsUi.IsRefundPassivesEnabled)
                 return false;
 
-            int availablePoints = LokiPoe.InstanceInfo.PassiveSkillPointsAvailable;
+            int availablePoints = SafeGetPassiveSkillPointsAvailable();
             if (availablePoints <= 0)
             {
                 if (LokiPoe.InGameState.SkillsUi.IsOpened)
@@ -2162,7 +2239,7 @@ namespace ForbiddenRitesSuite.Bot
             // 2. Allocate all reachable nodes along active BuildProfile's ordered target notables in one pass
             int allocatedThisPass = 0;
             ushort lastTargetNode = 0;
-            while (LokiPoe.InstanceInfo.PassiveSkillPointsAvailable > 0 && allocatedThisPass < 25)
+            while (SafeGetPassiveSkillPointsAvailable() > 0 && allocatedThisPass < 25)
             {
                 if (!LokiPoe.InGameState.SkillsUi.IsOpened || LokiPoe.InGameState.SkillsUi.IsRefundPassivesEnabled)
                     break;

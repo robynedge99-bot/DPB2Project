@@ -24,7 +24,8 @@ Community release of our **Path of Exile 2 (PoE2)** extension suite, autonomous 
 | I want to... | Go to |
 | :--- | :--- |
 | **Run the PoE2 bot & supervisor** | [What You Need to Update](#what-you-need-to-update--supply) → [Quick Start](#quick-start-build--deploy) |
-| **See what works, needs testing, or has known issues** | [`STATUS.md`](STATUS.md) & [GitHub Issues](https://github.com/robynedge99-bot/DPB2Project/issues) |
+| **See what works, needs testing, or has known issues** | [`STATUS.md`](STATUS.md), [`docs/FEATURE_PARITY_MATRIX.md`](docs/FEATURE_PARITY_MATRIX.md) & [GitHub Issues](https://github.com/robynedge99-bot/DPB2Project/issues) |
+| **Verify the full build, boundary & smoke suite** | [Verification & Smoke Check](#verification--smoke-check) |
 | **Understand the Bot, Routine & Mover** | [`ForbiddenRitesSuite/README.md`](ForbiddenRitesSuite/README.md) |
 | **Set up or customize with my own AI** | [`AI_ONBOARDING.md`](AI_ONBOARDING.md) & [`llms.txt`](llms.txt) |
 | **Learn DPB2 C# extension development** | [`dpb2-academy-starter/README.md`](dpb2-academy-starter/README.md) & [`knowledgebase/README.md`](knowledgebase/README.md) |
@@ -50,7 +51,7 @@ flowchart LR
 | **`ForbiddenRitesSuite/`** | Core DPB2 C# extensions: **`ForbiddenRitesBot`** (`IBot` + task pipeline for campaign, endgame mapping, loot triage, auto-crafting, gem engraving, passives, Sekhemas/Chaos/Expedition, Ange `MerchantUI` & whisper trade), **`ForbiddenRitesRoutine`** (`IRoutine`), and **`ForbiddenRitesMover`** (`IPlayerMover`). | [`ForbiddenRitesSuite/README.md`](ForbiddenRitesSuite/README.md) |
 | **`Dpb2Supervisor/`** | `.NET 10` WPF + Tray supervisor (`App`, `Core`, `Tests`). Launches PoE2 & DPB2, tails logs, detects stalls/deaths/crashes, and exposes a local HTTP control API (`:5150`). | [`Dpb2Supervisor/README.md`](Dpb2Supervisor/README.md) |
 | **`ForbiddenRitesMarketApp/`** | WPF companion app for PoE2 Trade2 Instant Buyout searching, flip scanning, Faustus currency exchange syncing, and PoB Redux upgrade evaluation. | [`ForbiddenRitesMarketApp/README.md`](ForbiddenRitesMarketApp/README.md) |
-| **`BuildProfiles/`** | Stage-aware PoE2 build JSONs (`Sorceress_Spark_CoC_Stormweaver`, `Witch_ED_Contagion_Lich`, `Witch_Minion_Varashta`) driving stat weights, passive notables, and upgrade gates. | [`BuildProfiles/`](BuildProfiles/) |
+| **`BuildProfiles/`** | 8 stage-aware PoE2 build JSONs (`Sorceress_Spark_CoC_Stormweaver`, `Witch_ED_Contagion_Lich`, `Witch_ED_Contagion_Lich_1_0`, `Witch_Minion_Varashta`, `Ranger_LightningArrow_Deadeye`, `Monk_TempestFlurry_Invoker`, `Warrior_Sunder_Titan`, `Mercenary_Crossbow_Witchhunter`) driving stat weights, passive notables, skill priorities, and upgrade gates. | [`BuildProfiles/`](BuildProfiles/) |
 | **`dpb2-academy-starter/`** | 8 minimal starter C# projects (`AcademyBot`, `AcademyRoutine`, `AcademyMover`, `AcademyObserver`, `AcademyNearbyAlert`, `AcademySettings`, `AcademyTasksBot`, `AcademyWorkshop`). | [`dpb2-academy-starter/README.md`](dpb2-academy-starter/README.md) |
 | **`scripts/`** | PowerShell & Python utilities for building/reloading extensions, exporting PoB2 profiles, tailing logs, and zero-token monitoring ([`Watch-Dpb2Session.ps1`](scripts/Watch-Dpb2Session.ps1)). | [`scripts/`](scripts/) |
 | **`.agents/` & `knowledgebase/`** | 15 modular AI skills, engineering rules ([`AGENTS.md`](AGENTS.md)), and deep-dive PoE2/DPB2 SDK documentation. | [`knowledgebase/README.md`](knowledgebase/README.md) |
@@ -142,6 +143,26 @@ dotnet build ForbiddenRitesSuite\ForbiddenRitesSuite.sln -c Release -p:DpbDirect
 ```powershell
 dotnet build ForbiddenRitesMarketApp\ForbiddenRitesMarketApp.csproj -c Release
 ```
+
+---
+
+## Verification & Smoke Check
+
+Run the canonical end-to-end verification suite (R1 SDK/boundary scan, Release builds + dual-SDK compile check, `Dpb2Supervisor.Tests`, `ForbiddenRitesSuite.Tests`, `EmpiricalTests`, `Test-WatchDpb2Session.ps1`, and deployment/reflection/HTTP smoke checks):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\Verify-Dpb2Stack.ps1"
+```
+
+- Pass `-NoDeploy` if `DreamPoeBot.exe` is currently running and holding locks on `DPB2_Live\Plugins\`:
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\Verify-Dpb2Stack.ps1" -NoDeploy
+  ```
+- Pass `-DpbDirectory "<path>"` to target an alternate official DPB2 `0.4.5.104+` folder.
+- Standalone checks:
+  - **R1 SDK & boundary scan**: `powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\Test-R1Boundary.ps1"`
+  - **Deployment, `.NET 10` reflection, JSON/filter & ephemeral Supervisor smoke check**: `powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\Test-DeploymentSmoke.ps1"`
+- Full capability, knowledgebase, evidence, and test traceability: [`docs/FEATURE_PARITY_MATRIX.md`](docs/FEATURE_PARITY_MATRIX.md).
 
 ---
 

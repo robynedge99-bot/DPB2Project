@@ -65,7 +65,7 @@ if (-not [string]::IsNullOrWhiteSpace($ProjectPath)) {
 } elseif (-not [string]::IsNullOrWhiteSpace($SolutionRoot)) {
     $projects += Get-ChildItem -Path $SolutionRoot -Filter "*.csproj" -Recurse | Select-Object -ExpandProperty FullName
 } else {
-    $defaultStarter = "<WORKSPACE_ROOT>\dpb2-academy-starter"
+    $defaultStarter = Join-Path $ScriptRepoRoot "dpb2-academy-starter"
     $projects += Get-ChildItem -Path $defaultStarter -Filter "*.csproj" -Recurse | Select-Object -ExpandProperty FullName
 }
 

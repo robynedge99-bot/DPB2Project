@@ -1,18 +1,162 @@
 using System;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using DreamPoeBot.BotFramework;
 using DreamPoeBot.Common;
 using DreamPoeBot.Loki.Coroutine;
+using DreamPoeBot.Loki.Game;
 using Cursor = System.Windows.Forms.Cursor;
 
 namespace ForbiddenRitesBot
 {
+    public readonly struct ViewportBounds
+    {
+        public int WindowWidth { get; }
+        public int WindowHeight { get; }
+        public int ViewportLeft { get; }
+        public int ViewportTop { get; }
+        public int ViewportWidth { get; }
+        public int ViewportHeight { get; }
+        public bool IsUltrawideLetterboxed { get; }
+
+        public int HorizontalMarginPx => ViewportLeft;
+        public int ViewportRight => ViewportWidth > 0 ? ViewportLeft + ViewportWidth - 1 : ViewportLeft;
+        public int ViewportBottom => ViewportHeight > 0 ? ViewportTop + ViewportHeight - 1 : ViewportTop;
+
+        public ViewportBounds(
+            int windowWidth,
+            int windowHeight,
+            int viewportLeft,
+            int viewportTop,
+            int viewportWidth,
+            int viewportHeight,
+            bool isUltrawideLetterboxed)
+        {
+            WindowWidth = windowWidth;
+            WindowHeight = windowHeight;
+            ViewportLeft = viewportLeft;
+            ViewportTop = viewportTop;
+            ViewportWidth = viewportWidth;
+            ViewportHeight = viewportHeight;
+            IsUltrawideLetterboxed = isUltrawideLetterboxed;
+        }
+    }
+
+    public static class ViewportClickNormalizer
+    {
+        public const double StandardAspectRatio = 16.0 / 9.0;
+
+        public static ViewportBounds ComputeCenteredViewport(int windowWidth, int windowHeight)
+        {
+            if (windowWidth <= 0 || windowHeight <= 0)
+                return new ViewportBounds(windowWidth, windowHeight, 0, 0, Math.Max(0, windowWidth), Math.Max(0, windowHeight), false);
+
+            double aspect = (double)windowWidth / windowHeight;
+            if (aspect <= StandardAspectRatio + 0.01)
+                return new ViewportBounds(windowWidth, windowHeight, 0, 0, windowWidth, windowHeight, false);
+
+            int viewportWidth = Math.Clamp((int)Math.Round(windowHeight * StandardAspectRatio), 1, windowWidth);
+            int leftMargin = Math.Max(0, (windowWidth - viewportWidth) / 2);
+            return new ViewportBounds(windowWidth, windowHeight, leftMargin, 0, viewportWidth, windowHeight, leftMargin > 0);
+        }
+
+        public static (int X, int Y) NormalizeViewportCoordinate(
+            int rawX,
+            int rawY,
+            int windowWidth,
+            int windowHeight,
+            bool coordinateIsViewportRelative = false)
+        {
+            var bounds = ComputeCenteredViewport(windowWidth, windowHeight);
+            if (!bounds.IsUltrawideLetterboxed)
+                return (rawX, rawY);
+
+            int translatedX = coordinateIsViewportRelative ? rawX + bounds.ViewportLeft : rawX;
+            int clampedX = Math.Clamp(translatedX, bounds.ViewportLeft, bounds.ViewportRight);
+            int clampedY = Math.Clamp(rawY, bounds.ViewportTop, bounds.ViewportBottom);
+            return (clampedX, clampedY);
+        }
+
+        public static (int X, int Y) ClampToActiveViewport(int x, int y, int windowWidth, int windowHeight)
+            => NormalizeViewportCoordinate(x, y, windowWidth, windowHeight, coordinateIsViewportRelative: false);
+
+        public static (int X, int Y) TranslateViewportToWindow(int viewportX, int viewportY, int windowWidth, int windowHeight)
+            => NormalizeViewportCoordinate(viewportX, viewportY, windowWidth, windowHeight, coordinateIsViewportRelative: true);
+
+        public static (int ScreenX, int ScreenY) NormalizeClientScreenCoordinate(
+            int screenX,
+            int screenY,
+            int clientOriginScreenX,
+            int clientOriginScreenY,
+            int clientWidth,
+            int clientHeight,
+            bool coordinateIsViewportRelative = false)
+        {
+            if (clientWidth <= 0 || clientHeight <= 0)
+                return (screenX, screenY);
+
+            int localX = screenX - clientOriginScreenX;
+            int localY = screenY - clientOriginScreenY;
+            var (nx, ny) = NormalizeViewportCoordinate(localX, localY, clientWidth, clientHeight, coordinateIsViewportRelative);
+            return (clientOriginScreenX + nx, clientOriginScreenY + ny);
+        }
+    }
+
     /// <summary>
     /// Provides humanized timing, value jittering, curved mouse movement, and hideout micro-break tracking.
     /// </summary>
     public static class Humanizer
     {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WinRect
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WinPoint
+        {
+            public int X;
+            public int Y;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetClientRect(IntPtr hWnd, out WinRect lpRect);
+
+        [DllImport("user32.dll")]
+        private static extern bool ClientToScreen(IntPtr hWnd, ref WinPoint lpPoint);
+
+        private static bool TryGetPoeClientBounds(out int originX, out int originY, out int width, out int height)
+        {
+            originX = 0;
+            originY = 0;
+            width = 0;
+            height = 0;
+            try
+            {
+                if (!LokiPoe.IsInGame)
+                    return false;
+                IntPtr hwnd = LokiPoe.ClientWindowHandle;
+                if (hwnd == IntPtr.Zero || !GetClientRect(hwnd, out WinRect rect))
+                    return false;
+                var pt = new WinPoint { X = 0, Y = 0 };
+                if (!ClientToScreen(hwnd, ref pt))
+                    return false;
+                originX = pt.X;
+                originY = pt.Y;
+                width = rect.Right - rect.Left;
+                height = rect.Bottom - rect.Top;
+                return width > 0 && height > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
         /// <summary>
         /// Sleeps for a Gaussian-distributed duration clamped to [minMs, maxMs] using Coroutine.Sleep.
         /// </summary>
@@ -78,6 +222,11 @@ namespace ForbiddenRitesBot
         {
             int jx = jitterPx > 0 ? JitterInt(x, jitterPx) : x;
             int jy = jitterPx > 0 ? JitterInt(y, jitterPx) : y;
+
+            if (TryGetPoeClientBounds(out _, out _, out int cw, out int ch))
+            {
+                (jx, jy) = ViewportClickNormalizer.ClampToActiveViewport(jx, jy, cw, ch);
+            }
 
             var start = Cursor.Position;
             int sx = start.X;

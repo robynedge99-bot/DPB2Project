@@ -1,3 +1,4 @@
+#nullable enable
 using System.IO;
 using System.Net;
 using System.Text;
@@ -16,8 +17,12 @@ namespace ForbiddenRitesMarketApp.Services
         private readonly Trade2Client _trade2;
         private readonly EconomyRateService? _rates;
         private readonly HttpListener _listener = new();
+        private readonly object _lifecycleLock = new();
         private CancellationTokenSource? _cts;
         private Task? _loopTask;
+        private bool _disposed;
+
+        public bool IsRunning => _listener.IsListening;
 
         public LocalTradeProxyServer(Trade2Client trade2, int port = 17890, EconomyRateService? rates = null)
         {
@@ -28,10 +33,25 @@ namespace ForbiddenRitesMarketApp.Services
 
         public void Start()
         {
-            if (_listener.IsListening) return;
-            _cts = new CancellationTokenSource();
-            _listener.Start();
-            _loopTask = Task.Run(() => AcceptLoopAsync(_cts.Token));
+            lock (_lifecycleLock)
+            {
+                if (_disposed || _listener.IsListening) return;
+                _cts?.Dispose();
+                _cts = new CancellationTokenSource();
+                try
+                {
+                    _listener.Start();
+                    var token = _cts.Token;
+                    _loopTask = Task.Run(() => AcceptLoopAsync(token), token);
+                }
+                catch
+                {
+                    try { _cts.Dispose(); } catch { }
+                    _cts = null;
+                    _loopTask = null;
+                    throw;
+                }
+            }
         }
 
         private async Task AcceptLoopAsync(CancellationToken ct)
@@ -141,12 +161,38 @@ namespace ForbiddenRitesMarketApp.Services
             catch { }
         }
 
+        public void Stop()
+        {
+            Task? loop;
+            CancellationTokenSource? cts;
+            lock (_lifecycleLock)
+            {
+                cts = _cts;
+                _cts = null;
+                loop = _loopTask;
+                _loopTask = null;
+
+                try { cts?.Cancel(); } catch { }
+                try { if (_listener.IsListening) _listener.Stop(); } catch (ObjectDisposedException) { } catch { }
+            }
+
+            if (loop != null)
+            {
+                try { loop.Wait(TimeSpan.FromSeconds(2)); } catch { }
+            }
+
+            try { cts?.Dispose(); } catch { }
+        }
+
         public void Dispose()
         {
-            try { _cts?.Cancel(); } catch { }
-            try { if (_listener.IsListening) _listener.Stop(); } catch { }
-            try { _listener.Close(); } catch { }
-            _cts?.Dispose();
+            Stop();
+            lock (_lifecycleLock)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                try { _listener.Close(); } catch { }
+            }
         }
     }
 }

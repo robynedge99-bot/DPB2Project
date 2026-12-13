@@ -882,7 +882,8 @@ namespace ForbiddenRitesSuite.Bot
             if (o == null || !o.IsValid) return false;
             if (o.IsAflictionInitiator) return true;
             string m = o.Metadata ?? string.Empty;
-            return m.Contains("DeliriumInitiator", StringComparison.OrdinalIgnoreCase);
+            return m.Contains("DeliriumInitiator", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("DeliriumGigaMirror", StringComparison.OrdinalIgnoreCase);
         }
 
         public static bool IsBrequelInitiator(NetworkObject o)
@@ -947,7 +948,7 @@ namespace ForbiddenRitesSuite.Bot
                     (LokiPoe.CurrentWorldArea.IsMap || AtlasProgressionService.IsEndgameLeagueSubArea(LokiPoe.CurrentWorldArea));
                 bool isSpecialMapChest = inEndgameArea
                     ? (ch.IsStrongBox || ch.IsVaalVessel ||
-                       ch.IsAbyssFinalNodeChest || ch.IsAbyssNodeLarge || ch.IsAbyssNodeSmall ||
+                       ch.IsAbyssNodeLarge ||
                        ch.Rarity >= Rarity.Rare || IsLeagueOrQuestChestMeta(ch))
                     : IsHighValueOrQuestChest(ch);
                 if (isSpecialMapChest)
@@ -4024,7 +4025,8 @@ namespace ForbiddenRitesSuite.Bot
             string name = ch.Name ?? string.Empty;
 
             if (ch.IsStrongBox || ch.IsVaalVessel ||
-                ch.IsAbyssFinalNodeChest || ch.IsAbyssNodeLarge || ch.IsAbyssNodeSmall)
+                ch.IsAbyssNodeLarge ||
+                name.Contains("Abyss", StringComparison.OrdinalIgnoreCase))
                 return true;
 
             if (IsLeagueOrQuestChestMeta(ch))
@@ -4116,6 +4118,7 @@ namespace ForbiddenRitesSuite.Bot
                    m.Contains("DoorLever", StringComparison.OrdinalIgnoreCase) ||
                    m.Contains("CryptSecretDoorSwitch", StringComparison.OrdinalIgnoreCase) ||
                    m.Contains("BossPlatformLever", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("PrecursorBeaconEast", StringComparison.OrdinalIgnoreCase) ||
                    m.Contains("SanctumGenericLever", StringComparison.OrdinalIgnoreCase) ||
                    m.Contains("Lever", StringComparison.OrdinalIgnoreCase) ||
                    n.Contains("Waterways Lever", StringComparison.OrdinalIgnoreCase);

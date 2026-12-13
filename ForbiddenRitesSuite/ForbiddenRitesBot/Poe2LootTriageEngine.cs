@@ -684,7 +684,9 @@ namespace ForbiddenRitesSuite.Bot
                 c.Contains("MapFragment", StringComparison.OrdinalIgnoreCase) ||
                 c.Contains("Breachstone", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("PinnacleKey", StringComparison.OrdinalIgnoreCase) ||
-                m.Contains("VaultKey", StringComparison.OrdinalIgnoreCase))
+                m.Contains("VaultKey", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("VaalAtlasKey", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("FruitCurrency", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -935,10 +937,49 @@ namespace ForbiddenRitesSuite.Bot
             return ilvl >= 78 || (ilvl >= 65 && (item.Quality >= 15 || item.SocketCount >= 2));
         }
 
-        public static bool IsOffClassMartialWeapon(Item item)
+        public static bool HasActiveNonWitchProfile(out BuildProfileDocument profile, out BuildProfileStage stage)
         {
-            if (item == null) return false;
-            string cls = item.Class ?? string.Empty;
+            profile = null;
+            stage = null;
+            try
+            {
+                profile = Poe2BuildProfileEngine.GetActiveProfile(ForbiddenRitesSettings.Instance);
+                stage = Poe2BuildProfileEngine.GetActiveStage(ForbiddenRitesSettings.Instance);
+            }
+            catch { }
+
+            if (profile == null)
+                return false;
+
+            if (!string.IsNullOrWhiteSpace(profile.Class) &&
+                !profile.Class.Contains("Witch", StringComparison.OrdinalIgnoreCase) &&
+                !profile.Class.Contains("Sorceress", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            string style = !string.IsNullOrWhiteSpace(stage?.CombatStyle) ? stage.CombatStyle : profile.CombatStyle;
+            if (!string.IsNullOrWhiteSpace(style) &&
+                (style.Equals("Melee", StringComparison.OrdinalIgnoreCase) ||
+                 style.Equals("Bow", StringComparison.OrdinalIgnoreCase) ||
+                 style.Equals("Crossbow", StringComparison.OrdinalIgnoreCase) ||
+                 style.Equals("Quarterstaff", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            if (stage?.PreferredWeaponClasses != null &&
+                stage.PreferredWeaponClasses.Any(IsMartialWeaponClassName))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsMartialWeaponClassName(string cls)
+        {
+            if (string.IsNullOrWhiteSpace(cls)) return false;
             return cls.Contains("Bow", StringComparison.OrdinalIgnoreCase) ||
                    cls.Contains("Crossbow", StringComparison.OrdinalIgnoreCase) ||
                    cls.Contains("Mace", StringComparison.OrdinalIgnoreCase) ||
@@ -950,6 +991,133 @@ namespace ForbiddenRitesSuite.Bot
                    cls.Contains("Quiver", StringComparison.OrdinalIgnoreCase);
         }
 
+        public static bool MatchesPreferredWeaponClass(string itemClass, BuildProfileStage stage)
+        {
+            if (string.IsNullOrWhiteSpace(itemClass) || stage?.PreferredWeaponClasses == null || stage.PreferredWeaponClasses.Count == 0)
+                return false;
+
+            string trimmedItem = itemClass.Trim();
+            string compactItem = trimmedItem.Replace(" ", string.Empty);
+            bool itemIsCrossbow = compactItem.Contains("Crossbow", StringComparison.OrdinalIgnoreCase);
+            bool itemIsQuarterstaff = compactItem.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase);
+            bool itemIsTwoHand = compactItem.Contains("TwoHand", StringComparison.OrdinalIgnoreCase);
+            bool itemIsOneHand = compactItem.Contains("OneHand", StringComparison.OrdinalIgnoreCase);
+
+            foreach (string wc in stage.PreferredWeaponClasses)
+            {
+                if (string.IsNullOrWhiteSpace(wc))
+                    continue;
+
+                string trimmedWc = wc.Trim();
+                string compactWc = trimmedWc.Replace(" ", string.Empty);
+                bool wcIsCrossbow = compactWc.Contains("Crossbow", StringComparison.OrdinalIgnoreCase);
+                bool wcIsQuarterstaff = compactWc.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase);
+                bool wcIsTwoHand = compactWc.Contains("TwoHand", StringComparison.OrdinalIgnoreCase);
+                bool wcIsOneHand = compactWc.Contains("OneHand", StringComparison.OrdinalIgnoreCase);
+
+                if (itemIsCrossbow != wcIsCrossbow)
+                    continue;
+                if (itemIsQuarterstaff != wcIsQuarterstaff)
+                    continue;
+                if ((itemIsTwoHand && wcIsOneHand) || (itemIsOneHand && wcIsTwoHand))
+                    continue;
+                if ((wcIsTwoHand && !itemIsTwoHand) || (wcIsOneHand && !itemIsOneHand))
+                    continue;
+
+                if (trimmedItem.Contains(trimmedWc, StringComparison.OrdinalIgnoreCase) ||
+                    trimmedWc.Contains(trimmedItem, StringComparison.OrdinalIgnoreCase) ||
+                    compactItem.Contains(compactWc, StringComparison.OrdinalIgnoreCase) ||
+                    compactWc.Contains(compactItem, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static bool IsArmourDefenseCompatibleWithProfile(Item item, BuildProfileStage activeStage, int playerLevel)
+        {
+            if (item == null) return false;
+            if (playerLevel <= 6) return true;
+
+            string cls = item.Class ?? string.Empty;
+            if (cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) &&
+                activeStage?.PreferredWeaponClasses != null &&
+                activeStage.PreferredWeaponClasses.Any(wc => wc.Contains("Shield", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            string pref = (activeStage?.PreferredArmourDefense ?? "EnergyShield").Trim();
+            if (pref.Equals("Evasion", StringComparison.OrdinalIgnoreCase))
+                return item.BaseEvasion > 0;
+            if (pref.Equals("Armour", StringComparison.OrdinalIgnoreCase))
+                return item.ArmorValue > 0;
+            if (pref.Equals("Evasion/EnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("EvasionAndEnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("EV/ES", StringComparison.OrdinalIgnoreCase))
+                return item.BaseEvasion > 0 || item.BaseEnergyShield > 0;
+            if (pref.Equals("Armour/Evasion", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("ArmourAndEvasion", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("AR/EV", StringComparison.OrdinalIgnoreCase))
+                return item.ArmorValue > 0 || item.BaseEvasion > 0;
+            if (pref.Equals("Armour/EnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("ArmourAndEnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("AR/ES", StringComparison.OrdinalIgnoreCase))
+                return item.ArmorValue > 0 || item.BaseEnergyShield > 0;
+
+            return item.BaseEnergyShield > 0;
+        }
+
+        public static bool IsUnidentifiedArmourAttributeCompatible(Item item)
+        {
+            if (item == null) return false;
+            if (!HasActiveNonWitchProfile(out _, out var stage))
+            {
+                return !((item.RequiredStr > 0 && item.RequiredInt == 0) ||
+                         (item.RequiredDex > 0 && item.RequiredInt == 0));
+            }
+
+            if (item.RequiredStr == 0 && item.RequiredDex == 0 && item.RequiredInt == 0)
+                return true;
+
+            string pref = (stage?.PreferredArmourDefense ?? "EnergyShield").Trim();
+            if (pref.Equals("Evasion", StringComparison.OrdinalIgnoreCase))
+                return item.RequiredDex > 0;
+            if (pref.Equals("Armour", StringComparison.OrdinalIgnoreCase))
+                return item.RequiredStr > 0;
+            if (pref.Equals("Evasion/EnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("EvasionAndEnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("EV/ES", StringComparison.OrdinalIgnoreCase))
+                return item.RequiredDex > 0 || item.RequiredInt > 0;
+            if (pref.Equals("Armour/Evasion", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("ArmourAndEvasion", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("AR/EV", StringComparison.OrdinalIgnoreCase))
+                return item.RequiredStr > 0 || item.RequiredDex > 0;
+            if (pref.Equals("Armour/EnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("ArmourAndEnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("AR/ES", StringComparison.OrdinalIgnoreCase))
+                return item.RequiredStr > 0 || item.RequiredInt > 0;
+
+            return item.RequiredInt > 0;
+        }
+
+        public static bool IsOffClassMartialWeapon(Item item)
+        {
+            if (item == null) return false;
+            string cls = item.Class ?? string.Empty;
+            if (!IsMartialWeaponClassName(cls))
+                return false;
+
+            if (HasActiveNonWitchProfile(out _, out var activeStage) &&
+                MatchesPreferredWeaponClass(cls, activeStage))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
         public static bool IsWitchEquipCandidate(Item item)
         {
             if (item == null || IsOffClassMartialWeapon(item))
@@ -958,13 +1126,37 @@ namespace ForbiddenRitesSuite.Bot
             string cls = item.Class ?? string.Empty;
             string name = item.Name ?? string.Empty;
 
+            if (cls.Contains("Belt", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Amulet", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Ring", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            bool isNonWitchProfile = HasActiveNonWitchProfile(out _, out var activeStage);
+            if (isNonWitchProfile)
+            {
+                if (MatchesPreferredWeaponClass(cls, activeStage))
+                    return true;
+
+                if (cls.Contains("Body Armour", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Contains("Shield", StringComparison.OrdinalIgnoreCase))
+                {
+                    int lvl = 0;
+                    try { lvl = LokiPoe.Me?.Level ?? 0; } catch { }
+                    return IsArmourDefenseCompatibleWithProfile(item, activeStage, lvl);
+                }
+
+                return false;
+            }
+
             if (cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Belt", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Amulet", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Ring", StringComparison.OrdinalIgnoreCase))
+                name.Contains("Focus", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -1222,17 +1414,46 @@ namespace ForbiddenRitesSuite.Bot
             return spirit;
         }
 
+        private static readonly Stopwatch _giantsBloodCacheSw = new Stopwatch();
+        private static bool _cachedGiantsBlood;
+
         /// <summary>
         /// Checks whether the character has allocated the 'Giant's Blood' keystone, which triples attribute requirements on martial weapons.
+        /// Guarded by a 60s cache + ServerData passive API circuit-breaker to avoid 5-16s stalls in DPB2 0.4.6.1.
         /// </summary>
         public static bool IsGiantsBloodAllocated()
         {
+            if (_giantsBloodCacheSw.IsRunning && _giantsBloodCacheSw.ElapsedMilliseconds < 60000)
+                return _cachedGiantsBlood;
+
+            if (AutoAllocatePassivesTask.IsPassiveApiCircuitOpen())
+                return _cachedGiantsBlood;
+
+            bool result = false;
             try
             {
-                if (LokiPoe.InstanceInfo.HasPassive("Giant's Blood") || LokiPoe.InstanceInfo.HasPassive("GiantsBlood"))
-                    return true;
+                var sw = Stopwatch.StartNew();
+                bool has = LokiPoe.InstanceInfo.HasPassive("Giant's Blood");
+                if (sw.ElapsedMilliseconds > 500)
+                {
+                    AutoAllocatePassivesTask.TripPassiveApiCircuitBreaker($"HasPassive took {sw.ElapsedMilliseconds}ms");
+                    _cachedGiantsBlood = has;
+                    _giantsBloodCacheSw.Restart();
+                    return has;
+                }
 
+                if (has || LokiPoe.InstanceInfo.HasPassive("GiantsBlood"))
+                {
+                    _cachedGiantsBlood = true;
+                    _giantsBloodCacheSw.Restart();
+                    return true;
+                }
+
+                sw.Restart();
                 var passives = LokiPoe.InstanceInfo.PassiveSkills;
+                if (sw.ElapsedMilliseconds > 500)
+                    AutoAllocatePassivesTask.TripPassiveApiCircuitBreaker($"PassiveSkills took {sw.ElapsedMilliseconds}ms");
+
                 if (passives != null)
                 {
                     foreach (var p in passives)
@@ -1246,14 +1467,21 @@ namespace ForbiddenRitesSuite.Bot
                                 pId.IndexOf("Giant's Blood", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                 pId.IndexOf("GiantsBlood", StringComparison.OrdinalIgnoreCase) >= 0)
                             {
-                                return true;
+                                result = true;
+                                break;
                             }
                         }
                     }
                 }
             }
-            catch { }
-            return false;
+            catch (Exception ex)
+            {
+                AutoAllocatePassivesTask.TripPassiveApiCircuitBreaker($"IsGiantsBloodAllocated {ex.GetType().Name.Replace("Exception", "Err")}");
+            }
+
+            _cachedGiantsBlood = result;
+            _giantsBloodCacheSw.Restart();
+            return result;
         }
 
         /// <summary>
@@ -1610,11 +1838,23 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
-            // PrimaryMainHand must ALWAYS be a Wand for Witch.
-            // If an accidental non-wand (e.g. Sceptre) is in MainHand, any valid Wand immediately replaces it!
+            // PrimaryMainHand must match the active profile's primary weapon archetype
+            // (Wand for Witch/Sorceress, or PreferredWeaponClasses for non-Witch profiles).
             if (slotName == "PrimaryMainHand")
             {
-                if (candidate.Class != null && candidate.Class.Contains("Wand", StringComparison.OrdinalIgnoreCase))
+                if (HasActiveNonWitchProfile(out _, out var activeWeaponStage) &&
+                    activeWeaponStage?.PreferredWeaponClasses != null &&
+                    activeWeaponStage.PreferredWeaponClasses.Count > 0)
+                {
+                    if (MatchesPreferredWeaponClass(candidate.Class, activeWeaponStage) &&
+                        !MatchesPreferredWeaponClass(equipped.Class, activeWeaponStage))
+                    {
+                        res.IsValidUpgrade = true;
+                        res.Summary = $"Equipping profile weapon '{candidate.Name}' into PrimaryMainHand (replacing '{equipped.Name}').";
+                        return res;
+                    }
+                }
+                else if (candidate.Class != null && candidate.Class.Contains("Wand", StringComparison.OrdinalIgnoreCase))
                 {
                     if (equipped.Class != null && !equipped.Class.Contains("Wand", StringComparison.OrdinalIgnoreCase))
                     {
@@ -1940,9 +2180,8 @@ namespace ForbiddenRitesSuite.Bot
                     int pDex = pComp?.Dexterity ?? 0;
                     int pInt = pComp?.Intelligence ?? 0;
 
-                    // If it requires off-attributes the Witch lacks, it is trash to sell for 6x gold!
-                    if ((item.RequiredStr > 0 && item.RequiredInt == 0) ||
-                        (item.RequiredDex > 0 && item.RequiredInt == 0) ||
+                    // If it requires off-attributes the active profile lacks, it is trash to sell for 6x gold!
+                    if (!IsUnidentifiedArmourAttributeCompatible(item) ||
                         item.RequiredStr > pStr || item.RequiredDex > pDex || item.RequiredInt > pInt)
                     {
                         return ItemTriageDisposition.DisenchantOrVendorTrash;

@@ -12,6 +12,66 @@ using log4net;
 
 namespace ForbiddenRitesSuite.Bot
 {
+    public readonly struct LoopWatchdogZoneVisit
+    {
+        public string AreaId { get; }
+        public string AreaName { get; }
+        public uint AreaHash { get; }
+        public double TimeSec { get; }
+
+        public LoopWatchdogZoneVisit(string areaId, string areaName, uint areaHash, double timeSec)
+        {
+            AreaId = areaId ?? string.Empty;
+            AreaName = areaName ?? string.Empty;
+            AreaHash = areaHash;
+            TimeSec = timeSec;
+        }
+    }
+
+    public readonly struct LoopWatchdogActionSample
+    {
+        public string Key { get; }
+        public string Detail { get; }
+        public uint AreaHash { get; }
+        public double TimeSec { get; }
+
+        public LoopWatchdogActionSample(string key, string detail, uint areaHash, double timeSec)
+        {
+            Key = key ?? string.Empty;
+            Detail = detail ?? string.Empty;
+            AreaHash = areaHash;
+            TimeSec = timeSec;
+        }
+    }
+
+    public readonly struct LoopWatchdogEvalResult
+    {
+        public bool ShouldTrip { get; }
+        public string TripType { get; }
+        public string Detail { get; }
+
+        public LoopWatchdogEvalResult(bool shouldTrip, string tripType, string detail)
+        {
+            ShouldTrip = shouldTrip;
+            TripType = tripType ?? string.Empty;
+            Detail = detail ?? string.Empty;
+        }
+    }
+
+    public sealed class LoopWatchdogStateSnapshot
+    {
+        public bool IsTripped { get; set; }
+        public string LastTripType { get; set; }
+        public string LastTripReason { get; set; }
+        public int AreaHistoryCount { get; set; }
+        public int ActionHistoryCount { get; set; }
+        public int ConsecutiveExploreTimeouts { get; set; }
+        public Vector2i FirstTimeoutPos { get; set; }
+        public Vector2i AnchorPos { get; set; }
+        public uint AnchorAreaHash { get; set; }
+        public int CheckpointRespawnAttemptsInZone { get; set; }
+    }
+
     /// <summary>
     /// Real-time anti-ban loop circuit breaker for ForbiddenRitesBot.
     /// Detects zone ping-pong, repeated UI/waypoint/NPC action spam, exploration stuck loops,
@@ -23,24 +83,8 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
         private static readonly Stopwatch UptimeSw = Stopwatch.StartNew();
 
-        private struct AreaVisit
-        {
-            public string AreaId;
-            public string AreaName;
-            public uint AreaHash;
-            public double TimeSec;
-        }
-
-        private struct ActionEvent
-        {
-            public string Key;
-            public string Detail;
-            public uint AreaHash;
-            public double TimeSec;
-        }
-
-        private static readonly List<AreaVisit> AreaHistory = new List<AreaVisit>();
-        private static readonly List<ActionEvent> ActionHistory = new List<ActionEvent>();
+        private static readonly List<LoopWatchdogZoneVisit> AreaHistory = new List<LoopWatchdogZoneVisit>();
+        private static readonly List<LoopWatchdogActionSample> ActionHistory = new List<LoopWatchdogActionSample>();
 
         private static Vector2i _anchorPos = Vector2i.Zero;
         private static uint _anchorAreaHash;
@@ -53,7 +97,26 @@ namespace ForbiddenRitesSuite.Bot
         private static bool _tripped;
 
         public static bool IsTripped => _tripped;
+        public static string LastTripType { get; private set; }
         public static string LastTripReason { get; private set; }
+        public static bool SuppressBotManagerStopForTesting { get; set; }
+
+        public static LoopWatchdogStateSnapshot GetStateSnapshot()
+        {
+            return new LoopWatchdogStateSnapshot
+            {
+                IsTripped = _tripped,
+                LastTripType = LastTripType,
+                LastTripReason = LastTripReason,
+                AreaHistoryCount = AreaHistory.Count,
+                ActionHistoryCount = ActionHistory.Count,
+                ConsecutiveExploreTimeouts = _consecutiveExploreTimeouts,
+                FirstTimeoutPos = _firstTimeoutPos,
+                AnchorPos = _anchorPos,
+                AnchorAreaHash = _anchorAreaHash,
+                CheckpointRespawnAttemptsInZone = _checkpointRespawnAttemptsInZone
+            };
+        }
 
         /// <summary>
         /// Resets all loop-detection counters at bot start.
@@ -70,11 +133,139 @@ namespace ForbiddenRitesSuite.Bot
             ActionHistory.Clear();
             _anchorPos = Vector2i.Zero;
             _anchorAreaHash = 0;
+            _checkpointRespawnAreaHash = 0;
+            _checkpointRespawnAttemptsInZone = 0;
+            _lastCheckpointRespawnSw.Reset();
             StationarySw.Reset();
             _consecutiveExploreTimeouts = 0;
             _firstTimeoutPos = Vector2i.Zero;
             _tripped = false;
+            LastTripType = null;
             LastTripReason = null;
+        }
+
+        public static LoopWatchdogEvalResult EvaluateZoneHistory(
+            IReadOnlyList<LoopWatchdogZoneVisit> visits,
+            double nowSec,
+            double windowSeconds = 45.0,
+            int minTransitions = 4,
+            int maxDistinctHashes = 2)
+        {
+            if (visits == null || visits.Count == 0)
+                return new LoopWatchdogEvalResult(false, string.Empty, string.Empty);
+
+            var recent = visits
+                .Where(v => v.AreaHash != 0 && nowSec - v.TimeSec <= windowSeconds)
+                .ToList();
+
+            if (recent.Count >= minTransitions)
+            {
+                int distinctHashes = recent.Select(v => v.AreaHash).Distinct().Count();
+                if (distinctHashes <= maxDistinctHashes)
+                {
+                    string chain = string.Join(" -> ", recent.Select(v => $"{v.AreaName}({v.AreaId}:0x{v.AreaHash:X})"));
+                    return new LoopWatchdogEvalResult(
+                        true,
+                        "ZONE_PINGPONG",
+                        $"{recent.Count} transitions in {windowSeconds:F0}s across {distinctHashes} area hash(es): {chain}");
+                }
+            }
+
+            return new LoopWatchdogEvalResult(false, string.Empty, string.Empty);
+        }
+
+        public static LoopWatchdogEvalResult EvaluateActionHistory(
+            IReadOnlyList<LoopWatchdogActionSample> actions,
+            string actionKey,
+            string detail,
+            uint areaHash,
+            double nowSec,
+            int maxRepeats = 5,
+            double windowSeconds = 18.0)
+        {
+            if (actions == null || actions.Count == 0 || string.IsNullOrEmpty(actionKey))
+                return new LoopWatchdogEvalResult(false, string.Empty, string.Empty);
+
+            int count = actions.Count(a =>
+                string.Equals(a.Key, actionKey, StringComparison.OrdinalIgnoreCase) &&
+                a.AreaHash == areaHash &&
+                nowSec - a.TimeSec <= windowSeconds);
+
+            if (count >= maxRepeats)
+            {
+                return new LoopWatchdogEvalResult(
+                    true,
+                    "ACTION_SPAM",
+                    $"Action '{actionKey}' repeated {count}x in {windowSeconds:F0}s (last='{detail ?? string.Empty}').");
+            }
+
+            return new LoopWatchdogEvalResult(false, string.Empty, string.Empty);
+        }
+
+        public static LoopWatchdogEvalResult EvaluateExploreTimeout(
+            Vector2i currentAnchorPos,
+            int currentConsecutiveTimeouts,
+            Vector2i newPos,
+            out Vector2i nextAnchorPos,
+            out int nextConsecutiveTimeouts,
+            float clusterRadius = 135f,
+            int tripThreshold = 6)
+        {
+            if (currentConsecutiveTimeouts == 0 || currentAnchorPos == Vector2i.Zero || newPos.Distance(currentAnchorPos) > clusterRadius)
+            {
+                nextAnchorPos = newPos;
+                nextConsecutiveTimeouts = 1;
+                return new LoopWatchdogEvalResult(false, string.Empty, string.Empty);
+            }
+
+            nextAnchorPos = currentAnchorPos;
+            nextConsecutiveTimeouts = currentConsecutiveTimeouts + 1;
+            if (nextConsecutiveTimeouts >= tripThreshold)
+            {
+                return new LoopWatchdogEvalResult(
+                    true,
+                    "EXPLORE_STUCK",
+                    $"{nextConsecutiveTimeouts} consecutive waypoint timeouts within {clusterRadius:F0}f of {currentAnchorPos}.");
+            }
+
+            return new LoopWatchdogEvalResult(false, string.Empty, string.Empty);
+        }
+
+        public static LoopWatchdogEvalResult EvaluateStationaryStall(
+            double stationarySeconds,
+            Vector2i anchorPos,
+            bool hasReachableHostile,
+            bool pinnedAtBarrier,
+            double stallThresholdSeconds = 42.0)
+        {
+            if ((!hasReachableHostile || pinnedAtBarrier) && stationarySeconds >= stallThresholdSeconds)
+            {
+                return new LoopWatchdogEvalResult(
+                    true,
+                    "STATIONARY_STALL",
+                    $"Stationary within 12f of {anchorPos} for {stationarySeconds:F1}s with no reachable hostiles.");
+            }
+
+            return new LoopWatchdogEvalResult(false, string.Empty, string.Empty);
+        }
+
+        public static bool EvaluateStationaryStallForTesting(
+            double stationarySeconds,
+            Vector2i anchorPos,
+            bool hasReachableHostile = false,
+            bool pinnedAtBarrier = false)
+        {
+            if (_tripped)
+                return true;
+
+            _anchorPos = anchorPos;
+            var eval = EvaluateStationaryStall(stationarySeconds, anchorPos, hasReachableHostile, pinnedAtBarrier);
+            if (eval.ShouldTrip)
+            {
+                Trip(eval.TripType, eval.Detail);
+                return true;
+            }
+            return false;
         }
 
         /// <summary>
@@ -86,13 +277,7 @@ namespace ForbiddenRitesSuite.Bot
                 return;
 
             double now = UptimeSw.Elapsed.TotalSeconds;
-            AreaHistory.Add(new AreaVisit
-            {
-                AreaId = areaId ?? string.Empty,
-                AreaName = areaName ?? string.Empty,
-                AreaHash = areaHash,
-                TimeSec = now
-            });
+            AreaHistory.Add(new LoopWatchdogZoneVisit(areaId, areaName, areaHash, now));
 
             // Reset stationary & timeout tracking on valid area transition
             _anchorPos = Vector2i.Zero;
@@ -103,14 +288,10 @@ namespace ForbiddenRitesSuite.Bot
 
             AreaHistory.RemoveAll(v => now - v.TimeSec > 45.0);
 
-            if (AreaHistory.Count >= 4)
+            var eval = EvaluateZoneHistory(AreaHistory, now);
+            if (eval.ShouldTrip)
             {
-                int distinctHashes = AreaHistory.Select(v => v.AreaHash).Distinct().Count();
-                if (distinctHashes <= 2)
-                {
-                    string chain = string.Join(" -> ", AreaHistory.Select(v => $"{v.AreaName}({v.AreaId}:0x{v.AreaHash:X})"));
-                    Trip("ZONE_PINGPONG", $"{AreaHistory.Count} transitions in 45s across {distinctHashes} area hash(es): {chain}");
-                }
+                Trip(eval.TripType, eval.Detail);
             }
         }
 
@@ -124,27 +305,16 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
 
             double now = UptimeSw.Elapsed.TotalSeconds;
-            uint curHash = LokiPoe.IsInGame ? LokiPoe.LocalData.AreaHash : 0;
+            uint curHash = 0;
+            try { curHash = LokiPoe.IsInGame ? LokiPoe.LocalData.AreaHash : 0; } catch { curHash = 0; }
 
-            ActionHistory.Add(new ActionEvent
-            {
-                Key = actionKey,
-                Detail = detail ?? string.Empty,
-                AreaHash = curHash,
-                TimeSec = now
-            });
-
+            ActionHistory.Add(new LoopWatchdogActionSample(actionKey, detail, curHash, now));
             ActionHistory.RemoveAll(a => now - a.TimeSec > 30.0);
 
-            var recentSame = ActionHistory
-                .Where(a => string.Equals(a.Key, actionKey, StringComparison.OrdinalIgnoreCase) &&
-                            a.AreaHash == curHash &&
-                            now - a.TimeSec <= windowSeconds)
-                .ToList();
-
-            if (recentSame.Count >= maxRepeats)
+            var eval = EvaluateActionHistory(ActionHistory, actionKey, detail, curHash, now, maxRepeats, windowSeconds);
+            if (eval.ShouldTrip)
             {
-                Trip("ACTION_SPAM", $"Action '{actionKey}' repeated {recentSame.Count}x in {windowSeconds:F0}s (last='{detail}').");
+                Trip(eval.TripType, eval.Detail);
                 return true;
             }
 
@@ -159,18 +329,16 @@ namespace ForbiddenRitesSuite.Bot
             if (_tripped)
                 return;
 
-            if (_consecutiveExploreTimeouts == 0 || _firstTimeoutPos == Vector2i.Zero || pos.Distance(_firstTimeoutPos) > 135f)
-            {
-                _firstTimeoutPos = pos;
-                _consecutiveExploreTimeouts = 1;
-                return;
-            }
+            var eval = EvaluateExploreTimeout(
+                _firstTimeoutPos,
+                _consecutiveExploreTimeouts,
+                pos,
+                out _firstTimeoutPos,
+                out _consecutiveExploreTimeouts);
 
-            _consecutiveExploreTimeouts++;
-
-            if (_consecutiveExploreTimeouts >= 6 && pos.Distance(_firstTimeoutPos) <= 135f)
+            if (eval.ShouldTrip)
             {
-                Trip("EXPLORE_STUCK", $"{_consecutiveExploreTimeouts} consecutive waypoint timeouts within 135f of {_firstTimeoutPos}.");
+                Trip(eval.TripType, eval.Detail);
             }
         }
 
@@ -306,9 +474,10 @@ namespace ForbiddenRitesSuite.Bot
                 }
 
                 // Decision 6: Allow internal 30s explorer/mover recovery and 40s SupervisorEvaluator PositionStuck before LoopWatchdog kills BotManager.
-                if (StationarySw.Elapsed.TotalSeconds >= 42.0)
+                var stallEval = EvaluateStationaryStall(StationarySw.Elapsed.TotalSeconds, _anchorPos, hostileReachable, pinnedAtBarrier, 42.0);
+                if (stallEval.ShouldTrip)
                 {
-                    Trip("STATIONARY_STALL", $"Stationary within 12f of {_anchorPos} for {StationarySw.Elapsed.TotalSeconds:F1}s with no reachable hostiles.");
+                    Trip(stallEval.TripType, stallEval.Detail);
                 }
             }
         }
@@ -319,6 +488,7 @@ namespace ForbiddenRitesSuite.Bot
                 return;
 
             _tripped = true;
+            LastTripType = type;
             LastTripReason = $"{type}: {detail}";
 
             string areaName = "Unknown";
@@ -345,13 +515,16 @@ namespace ForbiddenRitesSuite.Bot
             Log.ErrorFormat("[LOOP_BREAKER] TRIPPED | Type={0} | Area={1}({2}) | Pos={3} | Target={4} | Detail={5}",
                 type, areaName, areaId, pos, target, detail);
 
-            try
+            if (!SuppressBotManagerStopForTesting)
             {
-                BotManager.Stop();
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("[LOOP_BREAKER] BotManager.Stop() exception: " + ex.Message);
+                try
+                {
+                    BotManager.Stop();
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("[LOOP_BREAKER] BotManager.Stop() exception: " + ex.Message);
+                }
             }
         }
     }

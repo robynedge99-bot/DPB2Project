@@ -340,8 +340,8 @@ namespace ForbiddenRitesSuite.Bot
             CheckOther("SplitStackUi", () => LokiPoe.InGameState.SplitStackUi.IsOpened);
             // Note: Do NOT check ShopUi.IsOpened here — in PoE2 it reports true when NPCBuyWindowUi opens, causing CloseBlockingTownUisAsync to close the vendor shop.
             // Note: Do NOT check HideoutEditorUi.IsOpened here — in Hideouts / The Ziggurat Refuge it reports true even when no modal is open, causing Escape -> Pause Menu loops.
+            // Note: Do NOT check HideoutUnlockedUi.IsOpened here — in PoE2 0.4.6.1 it can report true transiently with no modal open, causing Escape -> Pause Menu -> CloseBlockingWindows loops.
             CheckOther("HideoutSelectionUi", () => LokiPoe.InGameState.HideoutSelectionUi.IsOpened);
-            CheckOther("HideoutUnlockedUi", () => LokiPoe.InGameState.HideoutUnlockedUi.IsOpened);
             CheckOther("DisplayNoteUi", () => LokiPoe.InGameState.DisplayNoteUi.IsOpened);
             CheckOther("TutorialUi", () => LokiPoe.InGameState.TutorialUi.IsOpened);
             CheckOther("SkillSelector", () => LokiPoe.InGameState.SkillBarHud.IsSkillSelectorOpen);

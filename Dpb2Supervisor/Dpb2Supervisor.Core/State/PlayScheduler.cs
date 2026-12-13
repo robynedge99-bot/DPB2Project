@@ -222,6 +222,11 @@ public sealed class PlayScheduler
 
     private static TimeZoneInfo ResolveTimeZone(string configuredId)
     {
+        if (string.Equals(configuredId?.Trim(), "Local", StringComparison.OrdinalIgnoreCase))
+            return TimeZoneInfo.Local;
+        if (string.Equals(configuredId?.Trim(), "UTC", StringComparison.OrdinalIgnoreCase))
+            return TimeZoneInfo.Utc;
+
         foreach (var id in new[] { configuredId, "GMT Standard Time", "Europe/London" })
         {
             if (string.IsNullOrWhiteSpace(id)) continue;

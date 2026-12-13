@@ -1,0 +1,199 @@
+{
+  "ProfileName": "Mercenary_Crossbow_Witchhunter",
+  "Class": "Mercenary",
+  "Ascendancy": "Witchhunter",
+  "CombatStyle": "Crossbow",
+  "Description": "PoE2 1.0.0 Mercenary (Witchhunter) Galvanic Shards + Shockburst Rounds + Explosive Grenade Crossbow build. Hybrid Armour/Evasion defenses with Sorcery Ward and 300ms ammo-swap discipline.",
+  "SkillPriority": [
+    {
+      "SkillName": "Sorcery Ward",
+      "Aliases": [ "SorceryWard", "Scavenged Plating" ],
+      "Role": "Guard",
+      "CooldownMs": 5000,
+      "RequiredBuffAbsent": "sorcery_ward",
+      "Priority": 1
+    },
+    {
+      "SkillName": "Explosive Grenade",
+      "Aliases": [ "ExplosiveGrenade", "Flash Grenade" ],
+      "Role": "AoE",
+      "CooldownMs": 2200,
+      "DensePackOnly": true,
+      "MinHostiles": 3,
+      "MaxDistance": 50,
+      "Priority": 2
+    },
+    {
+      "SkillName": "Shockburst Rounds",
+      "Aliases": [ "ShockburstRounds", "High Velocity Rounds" ],
+      "Role": "SingleTarget",
+      "RareOrUniqueOnly": true,
+      "IsCrossbowAmmo": true,
+      "MaxDistance": 50,
+      "Priority": 3
+    },
+    {
+      "SkillName": "Galvanic Shards",
+      "Aliases": [ "GalvanicShards", "Permafrost Bolts" ],
+      "Role": "AoE",
+      "IsCrossbowAmmo": true,
+      "MaxDistance": 50,
+      "Priority": 4
+    },
+    {
+      "SkillName": "Crossbow Shot",
+      "Aliases": [ "Attack", "Default Attack" ],
+      "Role": "Primary",
+      "MaxDistance": 50,
+      "Priority": 10
+    }
+  ],
+  "PassiveTargetNotables": [
+    "Pitiless Killer",
+    "Judge, Jury, and Executioner",
+    "Obsessive Rituals",
+    "Ceremonial Ablution",
+    "Repeating Explosives",
+    "Volatile Grenades",
+    "Reload Speed",
+    "Full Salvo",
+    "Master Fletching",
+    "Heavy Ammunition",
+    "Armour and Evasion",
+    "Hard to Kill",
+    "Stormcharged",
+    "Flash Storm",
+    "Deadly Force"
+  ],
+  "ExcludedPassives": [
+    "Chaos Inoculation"
+  ],
+  "ExcludedPassiveGraphIds": [],
+  "Stages": [
+    {
+      "StageName": "Campaign_Acts1_6_Crossbow",
+      "MinLevel": 1,
+      "MaxLevel": 60,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Rampart Raptor",
+        "Wanderlust",
+        "Goldrim"
+      ],
+      "PreferredWeaponClasses": [ "Crossbow" ],
+      "PreferredArmourDefense": "Armour/Evasion",
+      "CombatStyle": "Crossbow",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 15 },
+        "Crossbow": { "PhysicalDamage": 18 }
+      },
+      "StatWeights": {
+        "ProjectileSkillGemLevel": 44.0,
+        "AllAttack": 42.0,
+        "PhysicalDamage": 3.2,
+        "LightningDamage": 2.8,
+        "FireDamage": 2.2,
+        "ElementalDamage": 2.4,
+        "AttackSpeed": 3.0,
+        "ReloadSpeed": 2.6,
+        "MovementVelocity": 4.0,
+        "MovementSpeed": 4.0,
+        "Armour": 1.6,
+        "Evasion": 1.6,
+        "Life": 2.6,
+        "Spirit": 4.0,
+        "FireResist": 3.5,
+        "ColdResist": 3.5,
+        "LightningResist": 3.5,
+        "AllResist": 8.0,
+        "ChaosResist": 1.6,
+        "Strength": 1.0,
+        "Dexterity": 1.0
+      }
+    },
+    {
+      "StageName": "Transition_EarlyMaps_Witchhunter",
+      "MinLevel": 61,
+      "MaxLevel": 75,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "The Last Lament",
+        "Belly of the Beast"
+      ],
+      "PreferredWeaponClasses": [ "Crossbow" ],
+      "PreferredArmourDefense": "Armour/Evasion",
+      "CombatStyle": "Crossbow",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 25 },
+        "Crossbow": { "AllAttack": 2 },
+        "BodyArmour": { "Armour": 350, "Evasion": 350 }
+      },
+      "StatWeights": {
+        "ProjectileSkillGemLevel": 54.0,
+        "AllAttack": 52.0,
+        "PhysicalDamage": 3.6,
+        "LightningDamage": 3.2,
+        "ElementalDamage": 2.8,
+        "AttackSpeed": 3.4,
+        "ReloadSpeed": 3.0,
+        "MovementVelocity": 3.8,
+        "MovementSpeed": 3.8,
+        "Armour": 2.0,
+        "Evasion": 2.0,
+        "Life": 2.8,
+        "Spirit": 4.5,
+        "FireResist": 3.4,
+        "ColdResist": 3.4,
+        "LightningResist": 3.4,
+        "AllResist": 8.5,
+        "ChaosResist": 2.2,
+        "Strength": 1.2,
+        "Dexterity": 1.2
+      }
+    },
+    {
+      "StageName": "Endgame_Witchhunter_Atlas",
+      "MinLevel": 76,
+      "MaxLevel": 100,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "The Last Lament",
+        "Ingenuity",
+        "Headhunter"
+      ],
+      "PreferredWeaponClasses": [ "Crossbow" ],
+      "PreferredArmourDefense": "Armour/Evasion",
+      "CombatStyle": "Crossbow",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 30, "Armour": 150, "Evasion": 150 },
+        "Crossbow": { "AllAttack": 4, "AttackSpeed": 12 },
+        "BodyArmour": { "Armour": 650, "Evasion": 650 }
+      },
+      "StatWeights": {
+        "ProjectileSkillGemLevel": 66.0,
+        "AllAttack": 62.0,
+        "PhysicalDamage": 4.0,
+        "LightningDamage": 3.6,
+        "ElementalDamage": 3.2,
+        "AttackSpeed": 3.8,
+        "ReloadSpeed": 3.2,
+        "MovementVelocity": 4.0,
+        "MovementSpeed": 4.0,
+        "Armour": 2.4,
+        "Evasion": 2.4,
+        "Life": 3.0,
+        "Spirit": 5.0,
+        "FireResist": 3.2,
+        "ColdResist": 3.2,
+        "LightningResist": 3.2,
+        "AllResist": 8.5,
+        "ChaosResist": 2.4,
+        "Strength": 1.4,
+        "Dexterity": 1.4
+      }
+    }
+  ]
+}

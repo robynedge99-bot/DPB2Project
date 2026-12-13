@@ -216,6 +216,24 @@ namespace ForbiddenRitesSuite.Bot
                 inst._waypoints.Add(deathPos);
             Log.InfoFormat("[ZoneExplorerTask] Respawned at checkpoint; cleared visited quest landmarks/arena breadcrumbs and queued direct return to {0}.", deathPos);
         }
+
+        /// <summary>
+        /// Returns a thread-safe copy of visited positions, frontier waypoints, and the active waypoint for radar rendering.
+        /// Must be called from the bot tick thread.
+        /// </summary>
+        public static (List<Vector2i> Visited, List<Vector2i> Frontier, Vector2i? ActiveWaypoint) GetRadarExplorerSnapshot()
+        {
+            var inst = _activeInstance;
+            if (inst == null)
+                return (new List<Vector2i>(), new List<Vector2i>(), null);
+
+            var visited = new List<Vector2i>(inst._visitedPositions);
+            var frontier = new List<Vector2i>(inst._waypoints);
+            Vector2i? active = (inst._currentWaypointIndex >= 0 && inst._currentWaypointIndex < inst._waypoints.Count)
+                ? inst._waypoints[inst._currentWaypointIndex]
+                : (Vector2i?)null;
+            return (visited, frontier, active);
+        }
         private static bool _checkPointNativeUnavailableLoggedOnce;
         private Vector2i _lastObservedExplorerPos = Vector2i.Zero;
         private Vector2i _activeSweepDir = Vector2i.Zero;
@@ -2022,9 +2040,16 @@ namespace ForbiddenRitesSuite.Bot
                 !Poe2CampaignSpeedrunRouter.GetActiveQuestTrackerTexts().Any(q =>
                     q.Contains("Return to Kingsmarch", StringComparison.OrdinalIgnoreCase) ||
                     q.Contains("offered you a reward", StringComparison.OrdinalIgnoreCase));
+            bool isParentEntryZoneForTarget = wpSpeedTarget != null &&
+                ((!string.IsNullOrEmpty(wpSpeedTarget.ParentWaypointAreaId) &&
+                  string.Equals(wpSpeedTarget.ParentWaypointAreaId, fieldAreaId, StringComparison.OrdinalIgnoreCase)) ||
+                 (string.Equals(fieldAreaId, "G2_6", StringComparison.OrdinalIgnoreCase) &&
+                  string.Equals(wpSpeedTarget.AreaId, "G2_7", StringComparison.OrdinalIgnoreCase)));
+
             if (!inEndgameMapZone &&
                 !FarmFallbackCoordinator.IsFarmModeActive &&
                 !isFallbackG4TownOnIsland &&
+                !isParentEntryZoneForTarget &&
                 !IsEntryZoneBeforeTownUnlock(fieldAreaId, wpSpeedTarget) &&
                 !string.IsNullOrEmpty(fieldAreaId) &&
                 wpSpeedTarget != null &&
@@ -3234,7 +3259,7 @@ namespace ForbiddenRitesSuite.Bot
                         }
                         else if (_forwardLandmarkSw.IsRunning && _forwardLandmarkSw.ElapsedMilliseconds > 30000)
                         {
-                            long cooldownMs = lmDist <= 45f ? 600000L : 20000L;
+                            long cooldownMs = lmDist <= 45f ? 600000L : 180000L;
                             Log.WarnFormat("[ZoneExplorerTask] Cooling down {0} ForwardExit landmark '{1}' @ {2} for {3}s after 30s without progress (dist={4:F1}).",
                                 lmDist <= 45f ? "reached" : "stuck", forwardLandmark.Label, forwardLandmark.WalkablePosition, cooldownMs / 1000, lmDist);
                             _blacklistedForwardLandmarks[forwardLandmark.WalkablePosition] = _exploreEpochSw.ElapsedMilliseconds + cooldownMs;
@@ -3254,9 +3279,9 @@ namespace ForbiddenRitesSuite.Bot
                             }
                             if (_landmarkOscTracker.CheckAndRecord(moveDest, myPos))
                             {
-                                Log.WarnFormat("[ZoneExplorerTask] ForwardLandmark oscillation detected between {0} and {1} near {2}; blacklisting {1} for 60s.",
+                                Log.WarnFormat("[ZoneExplorerTask] ForwardLandmark oscillation detected between {0} and {1} near {2}; blacklisting {1} for 300s.",
                                     _landmarkOscTracker.DestA, moveDest, myPos);
-                                _blacklistedForwardLandmarks[moveDest] = _exploreEpochSw.ElapsedMilliseconds + 60000;
+                                _blacklistedForwardLandmarks[moveDest] = _exploreEpochSw.ElapsedMilliseconds + 300000;
                                 _activeForwardLandmarkPos = Vector2i.Zero;
                                 _forwardLandmarkSw.Reset();
                                 _forwardLandmarkMoveFailTicks.Remove(moveDest);

@@ -5,6 +5,7 @@ import { CoPilotPage } from "@/pages/CoPilotPage";
 import { ConfigPage } from "@/pages/ConfigPage";
 import { IncidentsPage } from "@/pages/IncidentsPage";
 import { LearningPage } from "@/pages/LearningPage";
+import { LiveRadarPage } from "@/pages/LiveRadarPage";
 import { LogsPage } from "@/pages/LogsPage";
 import { MarketBuildPage } from "@/pages/MarketBuildPage";
 import { OverviewPage } from "@/pages/OverviewPage";
@@ -15,6 +16,7 @@ import type { PageId } from "@/types/supervisor";
 
 const VALID_PAGES: PageId[] = [
   "overview",
+  "radar",
   "schedule",
   "performance",
   "incidents",
@@ -70,6 +72,7 @@ export function App() {
           onNavigate={navigate}
         />
       )}
+      {page === "radar" && <LiveRadarPage active={page === "radar"} />}
       {page === "schedule" && (
         <SchedulePage
           schedule={data.schedule}

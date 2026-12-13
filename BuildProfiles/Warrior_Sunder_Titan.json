@@ -1,0 +1,198 @@
+{
+  "ProfileName": "Warrior_Sunder_Titan",
+  "Class": "Warrior",
+  "Ascendancy": "Titan",
+  "CombatStyle": "Melee",
+  "Description": "PoE2 1.0.0 Warrior (Titan) Sunder + Hammer of the Gods + Seismic Cry Two-Handed Mace melee slam build. High Armour/Life mitigation, stun buildup, and Giant's Blood 3x Strength readiness.",
+  "SkillPriority": [
+    {
+      "SkillName": "Seismic Cry",
+      "Aliases": [ "SeismicCry", "Infernal Cry" ],
+      "Role": "Buff",
+      "CooldownMs": 5000,
+      "RareOrUniqueOnly": false,
+      "RequiredBuffAbsent": "seismic_cry",
+      "Priority": 1
+    },
+    {
+      "SkillName": "Leap Slam",
+      "Aliases": [ "LeapSlam", "Shield Charge" ],
+      "Role": "Mobility",
+      "CooldownMs": 1500,
+      "MinDistance": 14,
+      "MaxDistance": 38,
+      "Priority": 2
+    },
+    {
+      "SkillName": "Hammer of the Gods",
+      "Aliases": [ "HammerOfTheGods" ],
+      "Role": "SingleTarget",
+      "CooldownMs": 6000,
+      "RareOrUniqueOnly": true,
+      "MaxDistance": 20,
+      "Priority": 3
+    },
+    {
+      "SkillName": "Sunder",
+      "Aliases": [ "Stampede", "Earthquake" ],
+      "Role": "AoE",
+      "MaxDistance": 22,
+      "Priority": 4
+    },
+    {
+      "SkillName": "Rolling Slam",
+      "Aliases": [ "RollingSlam", "Boneshatter" ],
+      "Role": "Primary",
+      "MaxDistance": 16,
+      "Priority": 5
+    },
+    {
+      "SkillName": "Mace Strike",
+      "Aliases": [ "Attack", "Default Attack" ],
+      "Role": "Primary",
+      "MaxDistance": 16,
+      "Priority": 10
+    }
+  ],
+  "PassiveTargetNotables": [
+    "Earthbreaker",
+    "Crushing Impacts",
+    "Colossal Capacity",
+    "Hulking Form",
+    "Giant's Blood",
+    "Resolute Technique",
+    "Unwavering Stance",
+    "Titan's Grip",
+    "Aftershocks",
+    "Brutal",
+    "Beef",
+    "Armor Mastery",
+    "Toughness",
+    "Blood Rush",
+    "Reverberating Impact"
+  ],
+  "ExcludedPassives": [
+    "Chaos Inoculation"
+  ],
+  "ExcludedPassiveGraphIds": [],
+  "Stages": [
+    {
+      "StageName": "Campaign_Acts1_6_Sunder",
+      "MinLevel": 1,
+      "MaxLevel": 60,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Wylund's Stake",
+        "Wanderlust",
+        "Goldrim"
+      ],
+      "PreferredWeaponClasses": [ "Two Hand Mace", "Mace", "Shield" ],
+      "PreferredArmourDefense": "Armour",
+      "CombatStyle": "Melee",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 15 },
+        "Mace": { "PhysicalDamage": 20 }
+      },
+      "StatWeights": {
+        "MeleeSkillGemLevel": 45.0,
+        "AllAttack": 42.0,
+        "PhysicalDamage": 3.6,
+        "AreaDamage": 2.4,
+        "StunBuildup": 2.0,
+        "AttackSpeed": 2.2,
+        "MovementVelocity": 3.8,
+        "MovementSpeed": 3.8,
+        "Armour": 1.6,
+        "Life": 3.2,
+        "LifeRegeneration": 2.5,
+        "Spirit": 3.5,
+        "FireResist": 3.5,
+        "ColdResist": 3.5,
+        "LightningResist": 3.5,
+        "AllResist": 8.0,
+        "ChaosResist": 1.6,
+        "Strength": 1.6
+      }
+    },
+    {
+      "StageName": "Transition_EarlyMaps_Titan",
+      "MinLevel": 61,
+      "MaxLevel": 75,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Kaom's Heart",
+        "Oaksworn"
+      ],
+      "PreferredWeaponClasses": [ "Two Hand Mace", "Mace", "Shield" ],
+      "PreferredArmourDefense": "Armour",
+      "CombatStyle": "Melee",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 25 },
+        "Mace": { "AllAttack": 2 },
+        "BodyArmour": { "Armour": 650 }
+      },
+      "StatWeights": {
+        "MeleeSkillGemLevel": 56.0,
+        "AllAttack": 52.0,
+        "PhysicalDamage": 4.0,
+        "AreaDamage": 2.8,
+        "StunBuildup": 2.2,
+        "AttackSpeed": 2.6,
+        "MovementVelocity": 3.8,
+        "MovementSpeed": 3.8,
+        "Armour": 2.2,
+        "Life": 3.6,
+        "LifeRegeneration": 2.8,
+        "Spirit": 4.0,
+        "FireResist": 3.4,
+        "ColdResist": 3.4,
+        "LightningResist": 3.4,
+        "AllResist": 8.5,
+        "ChaosResist": 2.2,
+        "Strength": 2.0
+      }
+    },
+    {
+      "StageName": "Endgame_Titan_Atlas",
+      "MinLevel": 76,
+      "MaxLevel": 100,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "TargetUniques": [
+        "Kaom's Heart",
+        "The Anvil",
+        "Svalinn"
+      ],
+      "PreferredWeaponClasses": [ "Two Hand Mace", "Mace", "Shield" ],
+      "PreferredArmourDefense": "Armour",
+      "CombatStyle": "Melee",
+      "SlotMinGates": {
+        "Boots": { "MovementSpeed": 30, "Armour": 250 },
+        "Mace": { "AllAttack": 4 },
+        "BodyArmour": { "Armour": 1200 }
+      },
+      "StatWeights": {
+        "MeleeSkillGemLevel": 68.0,
+        "AllAttack": 64.0,
+        "PhysicalDamage": 4.5,
+        "AreaDamage": 3.2,
+        "StunBuildup": 2.4,
+        "AttackSpeed": 3.0,
+        "MovementVelocity": 4.0,
+        "MovementSpeed": 4.0,
+        "Armour": 2.8,
+        "Life": 4.0,
+        "LifeRegeneration": 3.0,
+        "Spirit": 4.5,
+        "FireResist": 3.2,
+        "ColdResist": 3.2,
+        "LightningResist": 3.2,
+        "AllResist": 8.5,
+        "ChaosResist": 2.6,
+        "Strength": 2.4
+      }
+    }
+  ]
+}

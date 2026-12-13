@@ -844,7 +844,9 @@ namespace ForbiddenRitesSuite.Bot
                             {
                                 LokiPoe.Input.SimulateKeyEvent(LokiPoe.Input.Binding.open_inventory_panel, true, false, false);
                                 await Humanizer.SleepRangeAsync(156, 250);
-                                return true;
+                                mainControl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
+                                if (mainControl == null || !LokiPoe.InGameState.InventoryUi.IsOpened)
+                                    return false;
                             }
 
                             _craftedBeltItemKeys.Add(attemptKey);
@@ -1517,25 +1519,29 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
-            // Witch weapons: Wand, Sceptre, Focus
-            if (cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
-                (item.Name != null && item.Name.Contains("Focus", StringComparison.OrdinalIgnoreCase)))
+            // Profile-aware weapons: match PreferredWeaponClasses for non-Witch profiles, or Wand/Sceptre/Focus for Witch
+            if (Poe2LootTriageEngine.HasActiveNonWitchProfile(out _, out var activeWeaponStage))
+            {
+                if (Poe2LootTriageEngine.MatchesPreferredWeaponClass(cls, activeWeaponStage))
+                    return true;
+            }
+            else if (cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
+                     cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
+                     cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
+                     (item.Name != null && item.Name.Contains("Focus", StringComparison.OrdinalIgnoreCase)))
             {
                 return true;
             }
 
-            // Armour: must be Intelligence archetype or hybrid Int.
-            // Leave pure Strength, pure Dexterity, and hybrid Str/Dex armour unidentified for 6x gold!
+            // Armour: must match active profile attribute/defense archetype;
+            // leave off-archetype armour unidentified for 6x gold!
             if (cls.Contains("Body Armour", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Shield", StringComparison.OrdinalIgnoreCase))
             {
-                if ((item.RequiredStr > 0 && item.RequiredInt == 0) ||
-                    (item.RequiredDex > 0 && item.RequiredInt == 0))
+                if (!Poe2LootTriageEngine.IsUnidentifiedArmourAttributeCompatible(item))
                 {
                     return false;
                 }
@@ -1564,11 +1570,7 @@ namespace ForbiddenRitesSuite.Bot
             string cls = item.Class ?? string.Empty;
             string name = item.Name ?? string.Empty;
 
-            if (cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Body Armour", StringComparison.OrdinalIgnoreCase) ||
+            if (cls.Contains("Body Armour", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
@@ -1576,6 +1578,19 @@ namespace ForbiddenRitesSuite.Bot
                 cls.Contains("Belt", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Amulet", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Ring", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (Poe2LootTriageEngine.HasActiveNonWitchProfile(out _, out var activeStage))
+            {
+                return Poe2LootTriageEngine.MatchesPreferredWeaponClass(cls, activeStage);
+            }
+
+            if (cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Focus", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -1656,7 +1671,15 @@ namespace ForbiddenRitesSuite.Bot
                     return rightCtrl;
                 }
             }
-            if (cls.Contains("Wand", StringComparison.OrdinalIgnoreCase))
+            if (cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Bow", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Mace", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Sword", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Axe", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Spear", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Flail", StringComparison.OrdinalIgnoreCase))
             {
                 slotName = "PrimaryMainHand";
                 return LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryMainHand;
@@ -1668,7 +1691,9 @@ namespace ForbiddenRitesSuite.Bot
                 slotName = "PrimaryOffHand";
                 return LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryOffHand;
             }
-            if (cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) || cls.Contains("Shield", StringComparison.OrdinalIgnoreCase))
+            if (cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Quiver", StringComparison.OrdinalIgnoreCase))
             {
                 slotName = "PrimaryOffHand";
                 return LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryOffHand;

@@ -1,5 +1,6 @@
 export type PageId =
   | "overview"
+  | "radar"
   | "schedule"
   | "performance"
   | "incidents"
@@ -185,4 +186,127 @@ export interface MarketBridgeStatus {
     price: number;
     expectedProfitEx: number;
   }>;
+}
+
+export interface RadarPoint {
+  x: number;
+  y: number;
+}
+
+export interface RadarLandmark {
+  name?: string;
+  label?: string;
+  kind?: string;
+  category?: string;
+  tilePath?: string;
+  tile?: string;
+  pos?: RadarPoint;
+  x?: number;
+  y?: number;
+  rawX?: number;
+  rawY?: number;
+  tileCount?: number;
+}
+
+export interface RadarStaticSnapshot {
+  available?: boolean;
+  inGame?: boolean;
+  areaHash?: number;
+  areaId?: string;
+  areaName?: string;
+  areaLevel?: number;
+  cols?: number;
+  rows?: number;
+  bytesPerRow?: number;
+  layer0Encoding?: string;
+  walkabilityEncoding?: string;
+  encoding?: string;
+  layer0?: string;
+  walkability?: string;
+  grid?: string;
+  landmarks?: RadarLandmark[];
+}
+
+export interface RadarMonster {
+  id?: number;
+  name?: string;
+  rarity?: string;
+  hpPct?: number;
+  isAlive?: boolean;
+  pos?: RadarPoint;
+  x?: number;
+  y?: number;
+}
+
+export interface RadarWorldItem {
+  id?: number;
+  name?: string;
+  itemClass?: string;
+  metadata?: string;
+  rarity?: string;
+  isQuest?: boolean;
+  isQuestItem?: boolean;
+  isCurrency?: boolean;
+  isUnique?: boolean;
+  pos?: RadarPoint;
+  x?: number;
+  y?: number;
+}
+
+export interface RadarPoi {
+  id?: number;
+  name?: string;
+  label?: string;
+  metadata?: string;
+  destinationArea?: string;
+  tilePath?: string;
+  kind?: string;
+  category?: string;
+  isOpened?: boolean;
+  isStrongbox?: boolean;
+  pos?: RadarPoint;
+  lastSeenPosition?: RadarPoint;
+  x?: number;
+  y?: number;
+}
+
+export interface RadarPlayer {
+  name?: string;
+  x: number;
+  y: number;
+  hpPct?: number;
+  level?: number;
+}
+
+export interface RadarQuestObjective {
+  title?: string;
+  content?: string;
+}
+
+export interface RadarLiveSnapshot {
+  available?: boolean;
+  inGame?: boolean;
+  utcMs?: number;
+  areaHash?: number;
+  areaName?: string;
+  player?: RadarPlayer;
+  playerName?: string;
+  playerPos?: RadarPoint;
+  activePath?: RadarPoint[];
+  explorer?: {
+    visited?: RadarPoint[];
+    frontier?: RadarPoint[];
+    activeWaypoint?: RadarPoint | null;
+  };
+  visitedWaypoints?: RadarPoint[];
+  frontierWaypoints?: RadarPoint[];
+  areaTransitions?: RadarPoi[];
+  exits?: RadarPoi[];
+  sleepingPois?: RadarPoi[];
+  pois?: RadarPoi[];
+  monsters?: RadarMonster[];
+  worldItems?: RadarWorldItem[];
+  chests?: RadarPoi[];
+  minimapIcons?: RadarPoi[];
+  questObjectives?: Array<RadarQuestObjective | string>;
 }

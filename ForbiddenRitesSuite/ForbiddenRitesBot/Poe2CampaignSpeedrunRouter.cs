@@ -2251,14 +2251,16 @@ namespace ForbiddenRitesSuite.Bot
             {
                 string combinedText = string.Join(" ", fieldQuestTexts);
 
-                // If the quest explicitly instructs using the Desert Map on the Ardura Caravan (e.g. Horn of the Vastiri / Sandstorm),
-                // stay in G2_town so TownQuestTask drives the Caravan rather than warping to an old field waypoint.
-                // Never trigger this once Deshar (G2_8+) is already reached/unlocked or past Act 2.
+                // If the quest explicitly instructs using the Desert Map to approach the Sandstorm / Halani Gates with the Horn,
+                // stay in G2_town so TownQuestTask drives the Caravan. Do NOT match OpenTheDesertGates' intro text ("dispel Jamanra, the Risen King's sandstorm")
+                // or "Use the Desert Map to travel to <FieldZone>" which must route to the target field zone (e.g. G2_6 Valley of the Titans).
                 if (curAct <= 2 &&
                     !availableWps.Contains("G2_8") &&
                     !string.Equals(curAreaId, "G2_8", StringComparison.OrdinalIgnoreCase) &&
-                    (combinedText.Contains("Use the Desert Map", StringComparison.OrdinalIgnoreCase) ||
-                     combinedText.Contains("Sandstorm", StringComparison.OrdinalIgnoreCase)))
+                    (combinedText.Contains("Sound the Horn", StringComparison.OrdinalIgnoreCase) ||
+                     combinedText.Contains("Approach the Sandstorm", StringComparison.OrdinalIgnoreCase) ||
+                     combinedText.Contains("Travel to the Halani Gates", StringComparison.OrdinalIgnoreCase) ||
+                     combinedText.Contains("Use the Desert Map to travel to the Halani Gates", StringComparison.OrdinalIgnoreCase)))
                 {
                     var caravanNode = AllActsRoute.FirstOrDefault(n => n.IsTown && n.AreaId == "G2_town");
                     if (caravanNode != null)

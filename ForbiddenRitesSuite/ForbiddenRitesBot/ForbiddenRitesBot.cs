@@ -115,29 +115,57 @@ namespace ForbiddenRitesSuite.Bot
             _gui = null;
         }
 
+        private sealed class PerfTaskWrapper : ITask
+        {
+            private readonly ITask _inner;
+            public PerfTaskWrapper(ITask inner) { _inner = inner; }
+            public string Name => _inner.Name;
+            public string Description => _inner.Description;
+            public string Author => _inner.Author;
+            public string Version => _inner.Version;
+            public void Start() => _inner.Start();
+            public void Tick() => _inner.Tick();
+            public void Stop() => _inner.Stop();
+            public MessageResult Message(Message message) => _inner.Message(message);
+            public async Task<LogicResult> Logic(Logic logic) => await _inner.Logic(logic);
+            public async Task<bool> Run()
+            {
+                var sw = Stopwatch.StartNew();
+                bool handled = await _inner.Run();
+                sw.Stop();
+                if (sw.ElapsedMilliseconds >= 1000)
+                {
+                    Log.WarnFormat("[PerfWatch] Task '{0}' took {1}ms (handled={2}).",
+                        _inner.Name, sw.ElapsedMilliseconds, handled);
+                }
+                return handled;
+            }
+        }
+
         public void Start()
         {
             _taskManager.Reset();
-            _taskManager.Add(new ResurrectionTask());
-            _taskManager.Add(new FlaskAndDefenseTask());
-            _taskManager.Add(new TradeSellerTask());
-            _taskManager.Add(new AutoAllocatePassivesTask());
-            _taskManager.Add(new AutoBindSkillBarTask());
-            _taskManager.Add(new EngraveUncutGemTask());
-            _taskManager.Add(new NpcDialogTask());
-            _taskManager.Add(new AutoIdentifyAndEquipTask());
-            _taskManager.Add(new TownVendorAndStashTask());
-            _taskManager.Add(new TownQuestTask());
-            _taskManager.Add(new EndgameHubUnlockTask());
-            _taskManager.Add(new CombatTask());
-            _taskManager.Add(new MapDeviceTask());
-            _taskManager.Add(new EndgameMapTask());
-            _taskManager.Add(new TrialOfChaosTask());
-            _taskManager.Add(new SekhemasTrialTask());
-            _taskManager.Add(new ExpeditionRuneshapeTask());
-            _taskManager.Add(new VaalTempleTask());
-            _taskManager.Add(new LootAndInteractTask());
-            _taskManager.Add(new ZoneExplorerTask());
+            void AddTimed(ITask task) => _taskManager.Add(new PerfTaskWrapper(task));
+            AddTimed(new ResurrectionTask());
+            AddTimed(new FlaskAndDefenseTask());
+            AddTimed(new TradeSellerTask());
+            AddTimed(new AutoAllocatePassivesTask());
+            AddTimed(new AutoBindSkillBarTask());
+            AddTimed(new EngraveUncutGemTask());
+            AddTimed(new NpcDialogTask());
+            AddTimed(new AutoIdentifyAndEquipTask());
+            AddTimed(new TownVendorAndStashTask());
+            AddTimed(new TownQuestTask());
+            AddTimed(new EndgameHubUnlockTask());
+            AddTimed(new CombatTask());
+            AddTimed(new MapDeviceTask());
+            AddTimed(new EndgameMapTask());
+            AddTimed(new TrialOfChaosTask());
+            AddTimed(new SekhemasTrialTask());
+            AddTimed(new ExpeditionRuneshapeTask());
+            AddTimed(new VaalTempleTask());
+            AddTimed(new LootAndInteractTask());
+            AddTimed(new ZoneExplorerTask());
             _taskManager.Freeze();
 
             BotManager.MsBetweenTicks = 30;
@@ -174,12 +202,14 @@ namespace ForbiddenRitesSuite.Bot
             }
             else
             {
+                _lastAreaHash = 0;
                 BlockedDoorTracker.Clear();
             }
 
             _taskManager.Start();
             LoopWatchdog.Reset();
             Poe2CampaignSpeedrunRouter.Reset();
+            try { Poe2BuildProfileEngine.GetActiveProfile(ForbiddenRitesSettings.Instance); } catch { }
             MarketBridgeService.Start();
             foreach (IPlugin plugin in PluginManager.EnabledPlugins)
                 (plugin as IStartStopEvents)?.Start();
@@ -231,6 +261,7 @@ namespace ForbiddenRitesSuite.Bot
             _taskManager.Tick();
             Poe2LootTriageEngine.InspectGroundUniquesTick(ForbiddenRitesSettings.Instance);
             MarketBridgeService.RefreshSnapshotTick(ForbiddenRitesSettings.Instance);
+            ZoneMapSnapshotService.Tick();
             foreach (IPlugin plugin in PluginManager.EnabledPlugins)
                 (plugin as ITickEvents)?.Tick();
             RoutineManager.Current?.Tick();
@@ -256,48 +287,115 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        public sealed class BotShutdownHooks
+        {
+            public Action StopMarketBridge { get; set; }
+            public Action FlushMapSessionState { get; set; }
+            public Action StopTaskManager { get; set; }
+            public Action StopPlugins { get; set; }
+            public Action StopRoutine { get; set; }
+            public Action StopMover { get; set; }
+            public Action ClearAllKeyStates { get; set; }
+            public Action ReleaseAllKeys { get; set; }
+            public Func<bool> IsProcessHookEnabled { get; set; }
+            public Action DisableProcessHook { get; set; }
+            public Action DisposeCoroutine { get; set; }
+            public Action BroadcastStoppedEvent { get; set; }
+        }
+
+        private readonly List<string> _lastShutdownSteps = new List<string>();
+        public IReadOnlyList<string> LastShutdownSteps => _lastShutdownSteps.AsReadOnly();
+
+        public IReadOnlyList<string> ExecuteShutdownSequence(BotShutdownHooks hooks = null)
+        {
+            var steps = new List<string>();
+            Action<string, Action> runStep = (stepName, action) =>
+            {
+                steps.Add(stepName);
+                try { action?.Invoke(); } catch { }
+            };
+
+            if (hooks != null)
+            {
+                runStep("MarketBridgeService.Stop", hooks.StopMarketBridge);
+                runStep("MapSessionStateStore.Flush", hooks.FlushMapSessionState);
+                runStep("TaskManager.Stop", hooks.StopTaskManager);
+                runStep("Plugins.Stop", hooks.StopPlugins);
+                runStep("Routine.Stop", hooks.StopRoutine);
+                runStep("Mover.Stop", hooks.StopMover);
+                runStep("ProcessHookManager.ClearAllKeyStates", hooks.ClearAllKeyStates);
+                runStep("Input.ReleaseAllKeys", hooks.ReleaseAllKeys);
+                bool hookEnabled = true;
+                try { hookEnabled = hooks.IsProcessHookEnabled?.Invoke() ?? true; } catch { hookEnabled = true; }
+                if (hookEnabled)
+                    runStep("ProcessHookManager.Disable", hooks.DisableProcessHook);
+                runStep("Coroutine.Dispose", hooks.DisposeCoroutine);
+                runStep("BroadcastStoppedEvent", hooks.BroadcastStoppedEvent);
+            }
+            else
+            {
+                steps.Add("MarketBridgeService.Stop");
+                try { MarketBridgeService.Stop(); } catch { }
+
+                steps.Add("MapSessionStateStore.Flush");
+                try { MapSessionStateStore.Flush(); } catch { }
+
+                steps.Add("TaskManager.Stop");
+                try { _taskManager.Stop(); } catch (Exception ex) { Log.DebugFormat("[ForbiddenRitesBot] Error stopping TaskManager: {0}", ex.Message); }
+
+                steps.Add("Plugins.Stop");
+                try
+                {
+                    foreach (IPlugin plugin in PluginManager.EnabledPlugins)
+                        (plugin as IStartStopEvents)?.Stop();
+                }
+                catch (Exception ex) { Log.DebugFormat("[ForbiddenRitesBot] Error stopping plugins: {0}", ex.Message); }
+
+                steps.Add("Routine.Stop");
+                try { RoutineManager.Current?.Stop(); } catch { }
+
+                steps.Add("Mover.Stop");
+                try { PlayerMoverManager.Current?.Stop(); } catch { }
+
+                steps.Add("ProcessHookManager.ClearAllKeyStates");
+                try { LokiPoe.ProcessHookManager.ClearAllKeyStates(); } catch { }
+
+                steps.Add("Input.ReleaseAllKeys");
+                try
+                {
+                    // Feature 8: LokiPoe.Input.ReleaseAllKeys() / ResetKeysState
+                    LokiPoe.Input.ResetKeysState();
+                    typeof(LokiPoe.Input).GetMethod("ReleaseAllKeys")?.Invoke(null, null);
+                }
+                catch { }
+
+                bool shouldDisableHook = true;
+                try { shouldDisableHook = LokiPoe.ProcessHookManager.IsEnabled; } catch { shouldDisableHook = true; }
+                if (shouldDisableHook)
+                {
+                    steps.Add("ProcessHookManager.Disable");
+                    try { LokiPoe.ProcessHookManager.Disable(); } catch { }
+                }
+
+                steps.Add("Coroutine.Dispose");
+                if (_coroutine != null)
+                {
+                    try { _coroutine.Dispose(); } catch { }
+                    _coroutine = null;
+                }
+
+                steps.Add("BroadcastStoppedEvent");
+                try { Utility.BroadcastMessage(this, "bot_stopped_event"); } catch { }
+            }
+
+            _lastShutdownSteps.Clear();
+            _lastShutdownSteps.AddRange(steps);
+            return LastShutdownSteps;
+        }
+
         public void Stop()
         {
-            MarketBridgeService.Stop();
-            try { MapSessionStateStore.Flush(); } catch { }
-            try { _taskManager.Stop(); } catch (Exception ex) { Log.DebugFormat("[ForbiddenRitesBot] Error stopping TaskManager: {0}", ex.Message); }
-            try
-            {
-                foreach (IPlugin plugin in PluginManager.EnabledPlugins)
-                    (plugin as IStartStopEvents)?.Stop();
-            }
-            catch (Exception ex) { Log.DebugFormat("[ForbiddenRitesBot] Error stopping plugins: {0}", ex.Message); }
-            try { RoutineManager.Current?.Stop(); } catch { }
-            try { PlayerMoverManager.Current?.Stop(); } catch { }
-
-            try
-            {
-                LokiPoe.ProcessHookManager.ClearAllKeyStates();
-            }
-            catch { }
-
-            try
-            {
-                // Feature 8: LokiPoe.Input.ReleaseAllKeys() / ResetKeysState
-                LokiPoe.Input.ResetKeysState();
-                typeof(LokiPoe.Input).GetMethod("ReleaseAllKeys")?.Invoke(null, null);
-            }
-            catch { }
-
-            try
-            {
-                if (LokiPoe.ProcessHookManager.IsEnabled)
-                    LokiPoe.ProcessHookManager.Disable();
-            }
-            catch { }
-
-            if (_coroutine != null)
-            {
-                try { _coroutine.Dispose(); } catch { }
-                _coroutine = null;
-            }
-
-            try { Utility.BroadcastMessage(this, "bot_stopped_event"); } catch { }
+            ExecuteShutdownSequence();
             Log.Info("[ForbiddenRitesBot] Stopped cleanly and released all input hooks.");
         }
 
@@ -359,7 +457,14 @@ namespace ForbiddenRitesSuite.Bot
                         diagLoops = 0;
                     }
 
+                    var tickSw = Stopwatch.StartNew();
                     var runRes = await _taskManager.Run(TaskGroup.Enabled, RunBehavior.UntilHandled);
+                    tickSw.Stop();
+                    if (tickSw.ElapsedMilliseconds >= 1500)
+                    {
+                        Log.WarnFormat("[PerfWatch] Slow MainCoroutine tick ({0}ms, runRes={1}, area={2}).",
+                            tickSw.ElapsedMilliseconds, runRes, LokiPoe.CurrentWorldArea?.Name ?? "?");
+                    }
                     diagLoops++;
                     if (diagSw.ElapsedMilliseconds >= 5000)
                     {

@@ -53,13 +53,20 @@ powershell -ExecutionPolicy Bypass -File "<WORKSPACE_ROOT>\.agents\skills\dpb2-p
 
 ## 5. Post-Patch PoE2 Game-Data Sync (`Sync-ExileData.ps1`)
 
-Whenever a new PoE2 game patch releases, run [`scripts/Sync-ExileData.ps1`]() to pull SHA-256-verified GGPK tables from `data.exiledata.dev` and refresh `poe2-stat-scales.json`, `poe2-unique-renderart-catalog.json`, `crafting-reference.json`, and `areas-and-maps-reference.json`:
+Whenever a new PoE2 game patch releases (or before a run to verify the stack is current):
 
-```powershell
-powershell -ExecutionPolicy Bypass -File "<WORKSPACE_ROOT>\scripts\Sync-ExileData.ps1"
-# Optional: also pull PoB passive tree archive (~92 MB)
-powershell -ExecutionPolicy Bypass -File "<WORKSPACE_ROOT>\scripts\Sync-ExileData.ps1" -IncludePobTree
-```
+1. **Check local vs. remote patch version**: Compare `evidence/exiledata/poe2/` folder names against `https://data.exiledata.dev/index.json` (`games.poe2.latest`).
+2. **Sync ExileData JSONs & reference catalogs**: Run [`scripts/Sync-ExileData.ps1`](../../../scripts/Sync-ExileData.ps1) to pull SHA-256-verified GGPK tables and refresh `evidence/poe2-stat-scales.json`, `evidence/poe2-unique-renderart-catalog.json`, `crafting-reference.json`, and `areas-and-maps-reference.json`:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File "<WORKSPACE_ROOT>\scripts\Sync-ExileData.ps1" -Patch latest
+   # Optional: also pull PoB passive tree archive (~92 MB)
+   powershell -ExecutionPolicy Bypass -File "<WORKSPACE_ROOT>\scripts\Sync-ExileData.ps1" -IncludePobTree
+   ```
+3. **Sync runtime catalogs into `DPB2_Live` (prevent shadowing)**: `Poe2LootTriageEngine` checks `Plugins\ForbiddenRitesBot\` before `evidence\`. Always copy updated `poe2-stat-scales.json` and `poe2-unique-renderart-catalog.json` into `DPB2_Live\Plugins\ForbiddenRitesBot\` (and `extracted\DPB2_0.4.5.104\Plugins\ForbiddenRitesBot\` if present):
+   ```powershell
+   Copy-Item "evidence\poe2-stat-scales.json", "evidence\poe2-unique-renderart-catalog.json" -Destination "DPB2_Live\Plugins\ForbiddenRitesBot\" -Force
+   ```
+4. **Client integrity vs. raw GGPK inspection**: To verify/repair installed PoE2 client files, use `PackCheck.exe` (standalone) or Steam's *Verify integrity of game files*. To inspect raw `Content.ggpk` / `.datc64` tables directly, use `exiledb`, `poe2-datconverter`, `poe-dat-viewer`, or `poe2-toolkit`.
 
 ## 6. Official GGG PoE2 Forum Update & Patch-Note Sources
 

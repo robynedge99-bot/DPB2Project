@@ -33,6 +33,40 @@ namespace ForbiddenRitesSuite.Bot
         public double BossAverageDps { get; set; }
     }
 
+    public sealed class DeathSummaryHitSnapshot
+    {
+        public string AttackerName { get; set; } = string.Empty;
+        public string AttackerMetadata { get; set; } = string.Empty;
+        public int? MsBeforeLastHit { get; set; }
+        public long Taken { get; set; }
+        public uint Physical { get; set; }
+        public uint Fire { get; set; }
+        public uint Cold { get; set; }
+        public uint Lightning { get; set; }
+        public uint Chaos { get; set; }
+    }
+
+    public sealed class DeathSummarySnapshot
+    {
+        public float DurationSeconds { get; set; }
+        public long DamageTaken { get; set; }
+        public int HitsTaken { get; set; }
+        public long PhysicalTaken { get; set; }
+        public long PhysicalDotTaken { get; set; }
+        public long FireTaken { get; set; }
+        public long FireDotTaken { get; set; }
+        public long ColdTaken { get; set; }
+        public long ColdDotTaken { get; set; }
+        public long LightningTaken { get; set; }
+        public long LightningDotTaken { get; set; }
+        public long ChaosTaken { get; set; }
+        public long ChaosDotTaken { get; set; }
+        public List<string> Attackers { get; set; } = new List<string>();
+        public List<string> Debuffs { get; set; } = new List<string>();
+        public List<string> Buffs { get; set; } = new List<string>();
+        public List<DeathSummaryHitSnapshot> TopHits { get; set; } = new List<DeathSummaryHitSnapshot>();
+    }
+
     public sealed class DeathEventRecord
     {
         public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
@@ -49,6 +83,7 @@ namespace ForbiddenRitesSuite.Bot
         public List<string> PlayerAuras { get; set; } = new List<string>();
         public List<string> MapModStats { get; set; } = new List<string>();
         public List<string> BlacklistedStatsAdded { get; set; } = new List<string>();
+        public DeathSummarySnapshot DeathSummary { get; set; }
     }
 
     public sealed class ModEwmaEntry

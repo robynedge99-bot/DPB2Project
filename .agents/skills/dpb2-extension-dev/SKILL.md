@@ -25,6 +25,7 @@ powershell -ExecutionPolicy Bypass -File "<WORKSPACE_ROOT>\.agents\skills\dpb2-e
 
 - Default build target is `DPB2_Live` (`0.4.5.107`, with fallback to `extracted/DPB2_0.4.5.106` / `extracted/DPB2_0.4.5.104`) so `0.4.5.107` SDK members (`UltimatumKeyComponent`, `RelicTab`, `ToggleExplosivePlacementElement`, `IsMyHideoutArea`, `IsGamePaused` / `IngameState.PausedGame`, `Element.DeltaX`/`DeltaY`, `InventoryControlWrapper.ApplyCursorTo`) resolve cleanly, and compiled `.dll`, `.cs`, and `.json` files are synced into `DPB2_Live/Plugins/<ExtensionName>/` (and `extracted/DPB2_0.4.5.106/Plugins/` + `extracted/DPB2_0.4.5.104/Plugins/` when present).
 - Use `-DpbDirectory` (not `-Dpb2Dir`) if overriding the DPB2 folder on `Compile-Dpb2Extension.ps1`.
+- Pass `-p:SkipDeploy=true` to MSBuild (or `-NoDeploy` to `scripts/Verify-Dpb2Stack.ps1`) when compiling/verifying while `DreamPoeBot.exe` is running and locks `DPB2_Live/Plugins/`.
 - **SDK & PowerShell 5.1 Gotchas**:
   - Use `LokiPoe.Me.EnergyShieldMax` (not `MaxEnergyShield`) and `using DreamPoeBot.Loki.Game.GameData;` for `Rarity`.
   - Use `LokiPoe.InstanceInfo.IsGamePaused` (public static wrapper around `IngameState.PausedGame`) and `LokiPoe.LocalData.WorldArea?.IsMyHideoutArea` (`0.4.5.107`) for pause/personal-hideout checks.
@@ -56,6 +57,7 @@ Always use PoE2-native UI wrappers under `LokiPoe.InGameState` (never legacy PoE
 - **`StashUi.RelicTab` & `GuildStashUi.RelicTab`**: Personal & guild Relic tabs (always reacquire `InventoryControl` after tab/category/page changes; treat `ItemCount == null` as unavailable).
 - **`TrialOfSeckhemasMapUi`, `RelicAltarUi`, `VaalTempleConsoleUi`, `ReforgingBenchUi`, `DisenchantUi`**: Endgame trial and crafting interfaces.
 - **`RuneshapeConbinationsUi.Recipes`**: Always score enabled recipes (`r.IsEnabled`) by `r.Reward` / `r.RewardInfo?.GenericItem` / `r.RewardInfo?.GemLevel` (`OrderByDescending(ScoreRuneshapeRecipe).FirstOrDefault()`) rather than picking `FirstOrDefault(r => r.IsEnabled)`.
+- **Multi-Archetype Combat & Ultrawide Support**: `ForbiddenRitesRoutine` supports `Melee`, `Bow`, `Crossbow`, `Quarterstaff`, `Caster`, and `Minion` via `GenericBuildRotationPlan` / `SelectGenericRotationAction` (with `BuildProfiles/Ranger_LightningArrow_Deadeye.json`, `Monk_TempestFlurry_Invoker.json`, `Warrior_Sunder_Titan.json`, and `Mercenary_Crossbow_Witchhunter.json`). `ForbiddenRitesMover` / `Humanizer` include `ViewportClickNormalizer` for `21:9`/`32:9` click-offset clamping, and `WaystoneManager` enforces `EnableLethalWaystoneModGuard = true` by default.
 
 ## 3.1 Spatial & Tactical Awareness (`POE2Radar` Integration Patterns)
 

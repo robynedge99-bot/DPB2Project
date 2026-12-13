@@ -8,26 +8,105 @@ using Dpb2Supervisor.App.Tray;
 using Dpb2Supervisor.Core.Lifecycle;
 using Dpb2Supervisor.Core.Models;
 
-using var singleInstanceMutex = new Mutex(true, @"Global\Dpb2Supervisor.App.SingleInstance", out bool createdNew);
-if (!createdNew)
+bool isSmokeCheck = false;
+string? customConfigPath = null;
+var filteredArgsList = new List<string>();
+
+for (int i = 0; i < args.Length; i++)
 {
-    try
+    string arg = args[i];
+    if (string.Equals(arg, "--smoke-check", StringComparison.OrdinalIgnoreCase))
     {
-        Process.Start(new ProcessStartInfo("http://localhost:5150") { UseShellExecute = true });
+        isSmokeCheck = true;
     }
-    catch
+    else if (string.Equals(arg, "--config", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
     {
+        customConfigPath = args[++i];
     }
-    return;
+    else if (arg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase))
+    {
+        customConfigPath = arg.Substring("--config=".Length);
+    }
+    else
+    {
+        filteredArgsList.Add(arg);
+    }
+}
+
+string[] filteredArgs = filteredArgsList.ToArray();
+
+Mutex? singleInstanceMutex = null;
+if (!isSmokeCheck)
+{
+    singleInstanceMutex = new Mutex(true, @"Global\Dpb2Supervisor.App.SingleInstance", out bool createdNew);
+    if (!createdNew)
+    {
+        singleInstanceMutex.Dispose();
+        try
+        {
+            Process.Start(new ProcessStartInfo("http://localhost:5150") { UseShellExecute = true });
+        }
+        catch
+        {
+        }
+        return;
+    }
 }
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
-    Args = args,
+    Args = filteredArgs,
     ContentRootPath = AppContext.BaseDirectory
 });
 
+if (!string.IsNullOrWhiteSpace(customConfigPath))
+{
+    string resolvedConfigPath = Path.GetFullPath(customConfigPath);
+    if (!File.Exists(resolvedConfigPath))
+    {
+        Console.Error.WriteLine($"[SupervisorConfig Error] Specified --config file not found: {resolvedConfigPath}");
+        singleInstanceMutex?.Dispose();
+        Environment.ExitCode = 1;
+        return;
+    }
+
+    builder.Configuration.Sources.Clear();
+    builder.Configuration.AddJsonFile(resolvedConfigPath, optional: false, reloadOnChange: false);
+    builder.Configuration.AddEnvironmentVariables();
+    if (filteredArgs.Length > 0)
+        builder.Configuration.AddCommandLine(filteredArgs);
+}
+
 var config = builder.Configuration.GetSection("Supervisor").Get<SupervisorConfig>() ?? new SupervisorConfig();
+string activeConfigJsonPath = !string.IsNullOrWhiteSpace(customConfigPath)
+    ? Path.GetFullPath(customConfigPath)
+    : Path.Combine(AppContext.BaseDirectory, "appsettings.json");
+if (File.Exists(activeConfigJsonPath) &&
+    !builder.Configuration.GetSection("Supervisor:BackoffSeconds").GetChildren().Any())
+{
+    try
+    {
+        if (JsonNode.Parse(File.ReadAllText(activeConfigJsonPath)) is JsonObject rootJson &&
+            rootJson["Supervisor"] is JsonObject supJson &&
+            supJson["BackoffSeconds"] is JsonArray backoffArr &&
+            backoffArr.Count == 0)
+        {
+            config.BackoffSeconds = Array.Empty<int>();
+        }
+    }
+    catch
+    {
+    }
+}
+if (!SupervisorConfigValidator.Validate(config, out var configErrors))
+{
+    foreach (var err in configErrors)
+        Console.Error.WriteLine($"[SupervisorConfig Error] {err}");
+    singleInstanceMutex?.Dispose();
+    Environment.ExitCode = 1;
+    return;
+}
+
 builder.WebHost.UseUrls($"http://localhost:{config.SupervisorPort}");
 
 builder.Services.ConfigureHttpJsonOptions(opts =>
@@ -40,7 +119,10 @@ builder.Services.AddSingleton<IProcessRunner, WindowsProcessRunner>();
 builder.Services.AddHttpClient<IMcpEvalClient, HttpMcpEvalClient>();
 builder.Services.AddSingleton<ProcessLifecycleManager>();
 builder.Services.AddSingleton<SupervisorHostedService>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<SupervisorHostedService>());
+if (!isSmokeCheck)
+{
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<SupervisorHostedService>());
+}
 builder.Services.AddSignalR()
     .AddJsonProtocol(opts =>
     {
@@ -90,6 +172,36 @@ app.MapGet("/api/learner", async (CancellationToken ct) =>
     catch
     {
         return Results.Ok(new { available = false });
+    }
+});
+
+var radarHttp = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1500) };
+app.MapGet("/api/radar/static", async (CancellationToken ct) =>
+{
+    try
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
+        var json = await radarHttp.GetStringAsync("http://127.0.0.1:17889/radar/static", timeoutCts.Token).ConfigureAwait(false);
+        return Results.Content(json, "application/json");
+    }
+    catch
+    {
+        return Results.Ok(new { available = false, inGame = false });
+    }
+});
+app.MapGet("/api/radar/live", async (CancellationToken ct) =>
+{
+    try
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
+        var json = await radarHttp.GetStringAsync("http://127.0.0.1:17889/radar/live", timeoutCts.Token).ConfigureAwait(false);
+        return Results.Content(json, "application/json");
+    }
+    catch
+    {
+        return Results.Ok(new { available = false, inGame = false });
     }
 });
 
@@ -297,18 +409,29 @@ static void EnsureProcessRunning(string processName, string exePath)
     }
 }
 
-EnsureProcessRunning("pob-redux", Path.Combine(
-    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-    "PoB Redux", "pob-redux.exe"));
-// Disabled auto-launch of ForbiddenRitesMarketApp to preserve GGG /api/trade2 3-hour search quota:
-// EnsureProcessRunning("ForbiddenRitesMarketApp", Path.GetFullPath(Path.Combine(
-//     config.Dpb2Dir, "..", "ForbiddenRitesMarketApp", "bin", "Release", "net10.0-windows", "ForbiddenRitesMarketApp.exe")));
+TrayIconHost? tray = null;
+try
+{
+    if (!isSmokeCheck)
+    {
+        EnsureProcessRunning("pob-redux", Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "PoB Redux", "pob-redux.exe"));
+        // Disabled auto-launch of ForbiddenRitesMarketApp to preserve GGG /api/trade2 3-hour search quota:
+        // EnsureProcessRunning("ForbiddenRitesMarketApp", Path.GetFullPath(Path.Combine(
+        //     config.Dpb2Dir, "..", "ForbiddenRitesMarketApp", "bin", "Release", "net10.0-windows", "ForbiddenRitesMarketApp.exe")));
 
-var tray = new TrayIconHost(app.Services.GetRequiredService<SupervisorHostedService>(), app.Lifetime, config.SupervisorPort);
-tray.Start();
+        tray = new TrayIconHost(app.Services.GetRequiredService<SupervisorHostedService>(), app.Lifetime, config.SupervisorPort);
+        tray.Start();
+    }
 
-app.Run();
-tray.Dispose();
+    app.Run();
+}
+finally
+{
+    tray?.Dispose();
+    singleInstanceMutex?.Dispose();
+}
 
 public sealed record ScheduleOverrideRequest(ScheduleOverrideMode Mode);
 

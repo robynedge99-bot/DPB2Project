@@ -1,8 +1,9 @@
 {
   "SoulExtractionAliases": [
-    "Soul Extraction"
+    "Soul Extraction",
+    "SkillGemSoulExtraction"
   ],
-  "SoulExtractionMinCharLevel": 22,
+  "SoulExtractionMinCharLevel": 41,
   "DecayAuraSubstrings": [
     "decay"
   ],

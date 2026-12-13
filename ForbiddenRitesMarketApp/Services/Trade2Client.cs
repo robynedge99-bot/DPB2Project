@@ -1,3 +1,4 @@
+#nullable enable
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -778,7 +779,7 @@ namespace ForbiddenRitesMarketApp.Services
             return results;
         }
 
-        private static Trade2ListingItem ParseListingEntry(JObject entry)
+        private static Trade2ListingItem? ParseListingEntry(JObject entry)
         {
             var listing = entry["listing"] as JObject;
             var item = entry["item"] as JObject;
@@ -832,7 +833,7 @@ namespace ForbiddenRitesMarketApp.Services
                 if (item[modField] is not JArray modArr) continue;
                 foreach (var m in modArr)
                 {
-                    string text = m is JObject mo ? mo["description"]?.ToString() : m.ToString();
+                    string? text = m is JObject mo ? mo["description"]?.ToString() : m.ToString();
                     text = CleanMarkup(text ?? string.Empty);
                     if (!string.IsNullOrWhiteSpace(text))
                         result.AllMods.Add(text);
@@ -842,10 +843,10 @@ namespace ForbiddenRitesMarketApp.Services
             return result;
         }
 
-        private static int ExtractFirstInt(JToken valuesToken)
+        private static int ExtractFirstInt(JToken? valuesToken)
         {
             if (valuesToken is not JArray arr || arr.Count == 0) return 0;
-            string raw = arr[0] is JArray inner ? inner[0]?.ToString() : arr[0]?.ToString();
+            string? raw = arr[0] is JArray inner ? inner[0]?.ToString() : arr[0]?.ToString();
             if (string.IsNullOrWhiteSpace(raw)) return 0;
             var m = FirstIntRegex.Match(raw);
             return m.Success && int.TryParse(m.Groups[1].Value, out int n) ? n : 0;

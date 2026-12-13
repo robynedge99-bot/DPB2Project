@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -28,6 +29,99 @@ using UserControl = System.Windows.Controls.UserControl;
 
 namespace ForbiddenRitesSuite.Mover
 {
+    public readonly struct ViewportBounds
+    {
+        public int WindowWidth { get; }
+        public int WindowHeight { get; }
+        public int ViewportLeft { get; }
+        public int ViewportTop { get; }
+        public int ViewportWidth { get; }
+        public int ViewportHeight { get; }
+        public bool IsUltrawideLetterboxed { get; }
+
+        public int HorizontalMarginPx => ViewportLeft;
+        public int ViewportRight => ViewportWidth > 0 ? ViewportLeft + ViewportWidth - 1 : ViewportLeft;
+        public int ViewportBottom => ViewportHeight > 0 ? ViewportTop + ViewportHeight - 1 : ViewportTop;
+
+        public ViewportBounds(
+            int windowWidth,
+            int windowHeight,
+            int viewportLeft,
+            int viewportTop,
+            int viewportWidth,
+            int viewportHeight,
+            bool isUltrawideLetterboxed)
+        {
+            WindowWidth = windowWidth;
+            WindowHeight = windowHeight;
+            ViewportLeft = viewportLeft;
+            ViewportTop = viewportTop;
+            ViewportWidth = viewportWidth;
+            ViewportHeight = viewportHeight;
+            IsUltrawideLetterboxed = isUltrawideLetterboxed;
+        }
+    }
+
+    public static class ViewportClickNormalizer
+    {
+        public const double StandardAspectRatio = 16.0 / 9.0;
+
+        public static ViewportBounds ComputeCenteredViewport(int windowWidth, int windowHeight)
+        {
+            if (windowWidth <= 0 || windowHeight <= 0)
+                return new ViewportBounds(windowWidth, windowHeight, 0, 0, Math.Max(0, windowWidth), Math.Max(0, windowHeight), false);
+
+            double aspect = (double)windowWidth / windowHeight;
+            if (aspect <= StandardAspectRatio + 0.01)
+                return new ViewportBounds(windowWidth, windowHeight, 0, 0, windowWidth, windowHeight, false);
+
+            int viewportWidth = Math.Clamp((int)Math.Round(windowHeight * StandardAspectRatio), 1, windowWidth);
+            int leftMargin = Math.Max(0, (windowWidth - viewportWidth) / 2);
+            return new ViewportBounds(windowWidth, windowHeight, leftMargin, 0, viewportWidth, windowHeight, leftMargin > 0);
+        }
+
+        public static (int X, int Y) NormalizeViewportCoordinate(
+            int rawX,
+            int rawY,
+            int windowWidth,
+            int windowHeight,
+            bool coordinateIsViewportRelative = false)
+        {
+            var bounds = ComputeCenteredViewport(windowWidth, windowHeight);
+            if (!bounds.IsUltrawideLetterboxed)
+                return (rawX, rawY);
+
+            int translatedX = coordinateIsViewportRelative ? rawX + bounds.ViewportLeft : rawX;
+            int clampedX = Math.Clamp(translatedX, bounds.ViewportLeft, bounds.ViewportRight);
+            int clampedY = Math.Clamp(rawY, bounds.ViewportTop, bounds.ViewportBottom);
+            return (clampedX, clampedY);
+        }
+
+        public static (int X, int Y) ClampToActiveViewport(int x, int y, int windowWidth, int windowHeight)
+            => NormalizeViewportCoordinate(x, y, windowWidth, windowHeight, coordinateIsViewportRelative: false);
+
+        public static (int X, int Y) TranslateViewportToWindow(int viewportX, int viewportY, int windowWidth, int windowHeight)
+            => NormalizeViewportCoordinate(viewportX, viewportY, windowWidth, windowHeight, coordinateIsViewportRelative: true);
+
+        public static (int ScreenX, int ScreenY) NormalizeClientScreenCoordinate(
+            int screenX,
+            int screenY,
+            int clientOriginScreenX,
+            int clientOriginScreenY,
+            int clientWidth,
+            int clientHeight,
+            bool coordinateIsViewportRelative = false)
+        {
+            if (clientWidth <= 0 || clientHeight <= 0)
+                return (screenX, screenY);
+
+            int localX = screenX - clientOriginScreenX;
+            int localY = screenY - clientOriginScreenY;
+            var (nx, ny) = NormalizeViewportCoordinate(localX, localY, clientWidth, clientHeight, coordinateIsViewportRelative);
+            return (clientOriginScreenX + nx, clientOriginScreenY + ny);
+        }
+    }
+
     public sealed class ForbiddenRitesMoverSettings : JsonSettings
     {
         private static ForbiddenRitesMoverSettings _instance;
@@ -1094,6 +1188,10 @@ namespace ForbiddenRitesSuite.Mover
                     LokiPoe.ClientFunctions.WorldToScreen(targetX, targetY, targetZ, out int sx, out int sy);
                     if (sx > 0 && sy > 0)
                     {
+                        if (TryGetClientSize(out int clientWidth, out int clientHeight))
+                        {
+                            (sx, sy) = ViewportClickNormalizer.ClampToActiveViewport(sx, sy, clientWidth, clientHeight);
+                        }
                         MouseManager.SetMousePosition(new Vector2i(sx, sy), false);
                         MouseManager.ClickLMB(sx, sy);
                     }
@@ -1121,6 +1219,36 @@ namespace ForbiddenRitesSuite.Mover
                 Log.DebugFormat("[ForbiddenRitesMover] Door interaction warning: {0}", ex.Message);
                 return false;
             }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WinRect
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetClientRect(IntPtr hWnd, out WinRect lpRect);
+
+        private static bool TryGetClientSize(out int width, out int height)
+        {
+            width = 0;
+            height = 0;
+            try
+            {
+                IntPtr hwnd = LokiPoe.ClientWindowHandle;
+                if (hwnd != IntPtr.Zero && GetClientRect(hwnd, out WinRect rect))
+                {
+                    width = rect.Right - rect.Left;
+                    height = rect.Bottom - rect.Top;
+                    return width > 0 && height > 0;
+                }
+            }
+            catch { }
+            return false;
         }
 
         private static bool IsMoveOnlySkill(DreamPoeBot.Loki.RemoteMemoryObjects.Skill sk)
@@ -1742,25 +1870,37 @@ namespace ForbiddenRitesSuite.Mover
             var moveSkill = GetMoveSkill(out int moveSlot);
             if (moveSkill == null || moveSlot == -1)
             {
-                // In town or hideout, or if no skill is slotted, fall back to left mouse click navigation
-                if (LokiPoe.CurrentWorldArea?.IsTown == true || LokiPoe.CurrentWorldArea?.IsHideoutArea == true)
+                // Fallback to left mouse click navigation when Move Only is not explicitly bound on SkillBarHud
+                ResetMoveAndSprintState();
+                try
                 {
-                    ResetMoveAndSprintState();
-                    try
+                    Vector2i safePoint = point;
+                    // Avoid accidentally clicking directly on a nearby Checkpoint and opening CheckPointUi
+                    foreach (var obj in LokiPoe.ObjectManager.Objects)
                     {
-                        MouseManager.SetMousePos("ForbiddenRitesMover.TownMove", point, false);
-                        MouseManager.ClickLMB(0, 0);
-                        return true;
+                        if (obj == null || !obj.IsValid || !obj.IsTargetable || obj.Distance > 60f)
+                            continue;
+                        string meta = obj.Metadata ?? string.Empty;
+                        if (meta.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase) && obj.Position.Distance(safePoint) <= 22f)
+                        {
+                            Vector2i away = safePoint - obj.Position;
+                            if (away == Vector2i.Zero) away = new Vector2i(1, 0);
+                            double len = Math.Sqrt(away.X * away.X + away.Y * away.Y);
+                            safePoint = new Vector2i(
+                                obj.Position.X + (int)Math.Round(away.X / len * 28.0),
+                                obj.Position.Y + (int)Math.Round(away.Y / len * 28.0));
+                            break;
+                        }
                     }
-                    catch (Exception ex)
-                    {
-                        Log.DebugFormat("[ForbiddenRitesMover] SetMousePos town navigation warning: {0}", ex.Message);
-                        return false;
-                    }
+                    MouseManager.SetMousePos("ForbiddenRitesMover.FallbackMove", safePoint, false);
+                    MouseManager.ClickLMB(0, 0);
+                    return true;
                 }
-
-                Log.Error("[ForbiddenRitesMover] No Move Only skill bound on SkillBarHud.");
-                return false;
+                catch (Exception ex)
+                {
+                    Log.DebugFormat("[ForbiddenRitesMover] SetMousePos fallback navigation warning: {0}", ex.Message);
+                    return false;
+                }
             }
 
             bool hasBoundKey = false;

@@ -38,6 +38,8 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
         private static readonly Dictionary<string, int> _yellowTopicClicks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, int> _subTopicClicks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> _loreSkippedTopicsInArea = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static string _lastClickedNonYellowTopicKey = string.Empty;
         private bool _wasDialogOpen;
         private uint _lastAreaHash;
 
@@ -98,8 +100,9 @@ namespace ForbiddenRitesSuite.Bot
                         // Active yellow/!/? topics MUST NOT be blocked by HasConversed; cap at 2 clicks per AreaHash
                         return _yellowTopicClicks.GetValueOrDefault(key, 0) < 2;
                     }
-                    // Non-yellow reward/buff/follow-up options: avoid already-grayed HasConversed options unless not yet clicked in this dialog
+                    // Non-yellow reward/buff/follow-up options: avoid already-grayed HasConversed options or topics that already triggered lore skip in this area
                     return !LokiPoe.InGameState.NpcDialogUi.HasConversed(x.Entry.Text) &&
+                           !_loreSkippedTopicsInArea.Contains(key) &&
                            _subTopicClicks.GetValueOrDefault(key, 0) < 2;
                 })
                 .OrderByDescending(x => x.Score)
@@ -115,6 +118,8 @@ namespace ForbiddenRitesSuite.Bot
         {
             _yellowTopicClicks.Clear();
             _subTopicClicks.Clear();
+            _loreSkippedTopicsInArea.Clear();
+            _lastClickedNonYellowTopicKey = string.Empty;
             _wasDialogOpen = false;
         }
 
@@ -127,6 +132,8 @@ namespace ForbiddenRitesSuite.Bot
                 _lastAreaHash = currentHash;
                 _yellowTopicClicks.Clear();
                 _subTopicClicks.Clear();
+                _loreSkippedTopicsInArea.Clear();
+                _lastClickedNonYellowTopicKey = string.Empty;
                 _wasDialogOpen = false;
             }
 
@@ -312,6 +319,11 @@ namespace ForbiddenRitesSuite.Bot
                 LokiPoe.InGameState.NpcDialogUi.ContinueWrapper != null ||
                 LokiPoe.InGameState.NpcDialogUi.GetContinue != null)
             {
+                if (!string.IsNullOrEmpty(_lastClickedNonYellowTopicKey))
+                {
+                    _loreSkippedTopicsInArea.Add(_lastClickedNonYellowTopicKey);
+                    _lastClickedNonYellowTopicKey = string.Empty;
+                }
                 Log.InfoFormat("[NpcDialogTask] Fast-skipping storytelling lore in dialog '{0}' (DialogDepth={1}).", npcTitle, LokiPoe.InGameState.NpcDialogUi.DialogDepth);
                 LokiPoe.Input.SimulateKeyEvent(Keys.Space, true, false, false);
                 await Coroutine.Sleep(120);
@@ -371,9 +383,15 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     string topicKey = $"{npcTitle}:{bestChoice.Entry.Text.Trim()}";
                     if (bestChoice.IsYellow)
+                    {
                         _yellowTopicClicks[topicKey] = _yellowTopicClicks.GetValueOrDefault(topicKey, 0) + 1;
+                        _lastClickedNonYellowTopicKey = string.Empty;
+                    }
                     else
+                    {
                         _subTopicClicks[topicKey] = _subTopicClicks.GetValueOrDefault(topicKey, 0) + 1;
+                        _lastClickedNonYellowTopicKey = topicKey;
+                    }
 
                     Log.InfoFormat("[NpcDialogTask] Selecting NPC topic '{0}' on '{1}' (Score={2}, Yellow={3}).",
                         bestChoice.Entry.Text, npcTitle, bestChoice.Score, bestChoice.IsYellow);
@@ -716,7 +734,8 @@ namespace ForbiddenRitesSuite.Bot
                 t.Contains("Take", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Choose", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Confirm", StringComparison.OrdinalIgnoreCase) ||
-                t.Contains("Next", StringComparison.OrdinalIgnoreCase) ||
+                t.Equals("Next", StringComparison.OrdinalIgnoreCase) ||
+                t.StartsWith("Next ", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Travel", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Sail", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Enter", StringComparison.OrdinalIgnoreCase))
@@ -768,7 +787,7 @@ namespace ForbiddenRitesSuite.Bot
                 "The Miller", "The Devourer", "Agnar", "Secrets in the Dark",
                 "Gather the Runes", "Gather more Runes", "The Count", "The Woods",
                 "The Mire", "The King", "The Beast", "The Traitor", "The River",
-                "The Caravan", "The Bell", "The Hunt", "The Tree"
+                "The Caravan", "The Bell", "The Hunt", "The Tree", "Our Next Move"
             };
 
             for (int i = 0; i < flavorLore.Length; i++)

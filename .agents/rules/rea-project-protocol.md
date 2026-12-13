@@ -23,6 +23,7 @@ Before running domain-specific analysis, consult the master playbooks in the cen
    - For packed or obfuscated binaries (`DreamPoeBot.exe`, `SoftMagic.dll`), always document **both** the raw on-disk file SHA-256 and the unpacked payload SHA-256 to prevent verification ambiguity.
    - Explicitly separate **Observations**, **Derivations/Inferences**, and **Unknowns** (`record_unknown`), and export session evidence to `evidence/` (`export_evidence_bundle`) before calling `close_binary`.
    - **REA MCP Windows Path Format**: `rea` tools validate `path` against `^\/` and resolve it relative to `C:\` on Windows. Always pass `/Users/<user>/...` (never `/mnt/c/...`, which resolves to `C:\mnt\c\...`).
+   - **Large Native C++ Binary Fast-Path (`>=5 MB`)**: Avoid `rea` Ghidra `binary_overview` / `search_strings` on large unpacked native C++ DLLs (e.g., `ExiledBot2Free.dll`, `SoftMagic.dll`), as initial Ghidra auto-analysis can exceed the `3m0s` MCP timeout. Instead, use a Python PE/RIP-relative xref scan (`48 8D` / `4C 8D`, `modrm & 0xC7 == 0x05`) + targeted `rizin -q -c "s <va>; pd <n>"` (without `aaa`). For smaller binaries where `rea:search_strings` is used, pass `{"pattern": "..."}` (never `query`/`limit`).
 2. **Use Local Knowledgebase & Evidence First**:
    - Before running expensive decompilation passes, consult:
      - [`knowledgebase/README.md`]() (Master index of SDK APIs, PoE2 memory offsets, and UI views)

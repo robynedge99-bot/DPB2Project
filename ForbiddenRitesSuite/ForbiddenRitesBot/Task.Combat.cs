@@ -655,7 +655,15 @@ namespace ForbiddenRitesSuite.Bot
                         shouldEngageSpeedrun = true;
 
                     if (!shouldEngageSpeedrun)
+                    {
+                        if (liveMonsters.Count == 0)
+                        {
+                            var postRes = await routine.Logic(new Logic("hook_combat", this));
+                            if (postRes == LogicResult.Provided)
+                                return true;
+                        }
                         return false;
+                    }
                 }
             }
 

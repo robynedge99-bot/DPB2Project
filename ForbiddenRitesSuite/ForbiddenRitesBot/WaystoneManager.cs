@@ -143,8 +143,12 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
 
             string sName = stat.ToString();
+            if (sName.Contains("MaximumPlayerResistances", StringComparison.OrdinalIgnoreCase))
+            {
+                return sName.Contains("Reduced", StringComparison.OrdinalIgnoreCase) || val < 0;
+            }
+
             if (sName.Contains("AdditionalMaximum", StringComparison.OrdinalIgnoreCase) ||
-                sName.Contains("MaximumPlayerResistances", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(sName, "MapPlayersResistAllPct", StringComparison.OrdinalIgnoreCase) ||
                 sName.Contains("RecoverySpeedPosPctFinal", StringComparison.OrdinalIgnoreCase) ||
                 (sName.Contains("RecoveryRate", StringComparison.OrdinalIgnoreCase) &&
@@ -169,10 +173,68 @@ namespace ForbiddenRitesSuite.Bot
             return true;
         }
 
-        public static int RecordFatalMapDeathMods(IDictionary<StatTypeGGG, int> mapMods)
+        private static bool IsLethalWaystoneModGuardEnabled()
         {
-            // Waystone blacklisting disabled: run all Waystones and reassess via BotLearner telemetry.
-            return 0;
+            try
+            {
+                return ForbiddenRitesSettings.Instance?.EnableLethalWaystoneModGuard ?? true;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        public static int RecordFatalMapDeathMods(IDictionary<StatTypeGGG, int> mapMods)
+            => RecordFatalMapDeathMods(mapMods, IsLethalWaystoneModGuardEnabled());
+
+        public static int RecordFatalMapDeathMods(IDictionary<StatTypeGGG, int> mapMods, bool enableLethalGuard)
+        {
+            if (mapMods == null || mapMods.Count == 0 || !enableLethalGuard)
+                return 0;
+
+            int recorded = 0;
+            var toPersist = new List<string>();
+
+            lock (BlacklistLock)
+            {
+                EnsureHydratedFromLearnerLocked();
+                foreach (var kvp in mapMods)
+                {
+                    if (kvp.Value == 0)
+                        continue;
+
+                    if (!IsSignedStatDangerousAtValue(kvp.Key, kvp.Value))
+                        continue;
+
+                    string sName = kvp.Key.ToString();
+                    bool isCandidate = IsInherentLethalStat(kvp.Key, kvp.Value);
+                    if (!isCandidate)
+                    {
+                        foreach (string cand in FatalDeathStatCandidates)
+                        {
+                            if (sName.Contains(cand, StringComparison.OrdinalIgnoreCase))
+                            {
+                                isCandidate = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (isCandidate && RuntimeBlacklistedMapStats.Add(kvp.Key))
+                    {
+                        recorded++;
+                        toPersist.Add(sName);
+                    }
+                }
+            }
+
+            foreach (string statName in toPersist)
+            {
+                try { BotLearnerService.AddPersistedBlacklistedMapStat(statName); } catch { }
+            }
+
+            return recorded;
         }
 
         public static bool IsInherentLethalStat(StatTypeGGG stat, int val)
@@ -364,6 +426,9 @@ namespace ForbiddenRitesSuite.Bot
         }
 
         public static bool HasLethalModifier(Item item)
+            => HasLethalModifier(item, IsLethalWaystoneModGuardEnabled());
+
+        public static bool HasLethalModifier(Item item, bool enableLethalGuard)
         {
             if (item == null || !item.IsValid) return true;
             try
@@ -374,9 +439,67 @@ namespace ForbiddenRitesSuite.Bot
                     if (item.IsCorrupted && item.Rarity != Rarity.Normal)
                         return true;
                 }
+
+                if (!enableLethalGuard)
+                {
+                    if (item.Stats != null)
+                    {
+                        foreach (var kvp in item.Stats)
+                        {
+                            if (kvp.Value != 0 &&
+                                IsSignedStatDangerousAtValue(kvp.Key, kvp.Value) &&
+                                BotLearnerService.IsModStatProvenDangerous(kvp.Key.ToString()))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }
+
+                HashSet<StatTypeGGG> blacklisted;
+                lock (BlacklistLock)
+                {
+                    EnsureHydratedFromLearnerLocked();
+                    blacklisted = new HashSet<StatTypeGGG>(RuntimeBlacklistedMapStats);
+                }
+
+                if (item.Stats != null)
+                {
+                    foreach (var kvp in item.Stats)
+                    {
+                        if (kvp.Value == 0)
+                            continue;
+
+                        if (IsInherentLethalStat(kvp.Key, kvp.Value))
+                            return true;
+
+                        if (blacklisted.Contains(kvp.Key) && IsSignedStatDangerousAtValue(kvp.Key, kvp.Value))
+                            return true;
+                    }
+                }
+
+                if (item.Affixes != null)
+                {
+                    foreach (var affix in item.Affixes)
+                    {
+                        if (affix == null) continue;
+                        string text = $"{affix.DisplayName} {affix.InternalName}".Trim();
+                        if (string.IsNullOrWhiteSpace(text)) continue;
+
+                        if (WaystoneDangerThresholds.EvaluateModText(text) == WaystoneDangerLevel.Dangerous)
+                            return true;
+
+                        foreach (string lethalSub in LethalModSubstrings)
+                        {
+                            if (text.Contains(lethalSub, StringComparison.OrdinalIgnoreCase))
+                                return true;
+                        }
+                    }
+                }
             }
             catch { }
-            // All Waystone mod blacklists removed so every usable Waystone is run and reassessed.
+
             return false;
         }
 
