@@ -483,6 +483,19 @@ namespace ForbiddenRitesSuite.Bot
             if (ForbiddenRitesSuite.Routine.ForbiddenRitesRoutineSettings.Instance.AvoidGroundHazards &&
                 ForbiddenRitesSuite.Routine.ForbiddenRitesRoutine.TryFindGroundHazardEscape(LokiPoe.MyPosition, out Vector2i safeSpot, out bool urgentExplosion))
             {
+                if (ForbiddenRitesRoutine.TryGetAsalaSandstormShieldAnchor(LokiPoe.MyPosition, out Vector2i asalaSpot))
+                {
+                    // Jamanra Phase 2 Sandstorm: never dodge out of Sekhema Asala's wind-shield bubble!
+                    if (LokiPoe.MyPosition.Distance(asalaSpot) > 10f)
+                    {
+                        PlayerMoverManager.Current?.MoveTowards(asalaSpot);
+                        await Coroutine.Sleep(80);
+                        return true;
+                    }
+                    if (safeSpot.Distance(asalaSpot) > 10f)
+                        return false;
+                }
+
                 if (ShouldSuppressNonUrgentHazardInTask(
                         urgentExplosion,
                         hasDegen,
@@ -499,8 +512,16 @@ namespace ForbiddenRitesSuite.Bot
                               !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) &&
                               !ForbiddenRitesRoutine.IsDamageImmune(m) &&
                               m.Distance <= 55f);
-                if ((urgentExplosion || !hasCombatHostiles) && nowMs - _lastHazardEscapeMs >= (urgentExplosion ? 1400 : 1800))
+                if ((urgentExplosion || !hasCombatHostiles) &&
+                    ForbiddenRitesRoutine.IsSafeFromViperSpearWall(safeSpot) &&
+                    nowMs - _lastHazardEscapeMs >= (urgentExplosion ? 1800 : 2200))
                 {
+                    if (hasCombatHostiles && LokiPoe.Me.HealthPercent >= 65f && !hasDegen &&
+                        nowMs - _lastHazardEscapeMs < 4000)
+                    {
+                        // Never let repeated hazard dodges starve CombatTask when HP is healthy.
+                        return false;
+                    }
                     _lastHazardEscapeMs = nowMs;
                     Log.InfoFormat("[FlaskAndDefenseTask] Stepping off dangerous ground (urgent={0}) -> {1}", urgentExplosion, safeSpot);
                     if (urgentExplosion)

@@ -37,6 +37,7 @@ namespace ForbiddenRitesSuite.Bot
     {
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
         private readonly Stopwatch _atTargetSw = new Stopwatch();
+        private readonly Stopwatch _farmModeLogSw = new Stopwatch();
         private readonly Stopwatch _townFastTravelLogSw = new Stopwatch();
         private readonly Stopwatch _questNpcProgressSw = Stopwatch.StartNew();
         private int _lastQuestNpcId;
@@ -295,9 +296,13 @@ namespace ForbiddenRitesSuite.Bot
                     !string.IsNullOrEmpty(dedicatedFarmTarget))
                 {
                     bool reset = FarmFallbackCoordinator.NeedFreshInstanceReset || ForbiddenRitesSettings.Instance.EnableDedicatedFarm;
-                    Log.InfoFormat("[TownQuestTask] Farm Mode active: fast-traveling to '{0}' (newInstance={1}, run {2}/{3}).",
-                        dedicatedFarmTarget, reset,
-                        FarmFallbackCoordinator.CompletedFarmRuns + 1, FarmFallbackCoordinator.TargetFarmRuns);
+                    if (!_farmModeLogSw.IsRunning || _farmModeLogSw.ElapsedMilliseconds >= 5000)
+                    {
+                        _farmModeLogSw.Restart();
+                        Log.InfoFormat("[TownQuestTask] Farm Mode active: fast-traveling to '{0}' (newInstance={1}, run {2}/{3}).",
+                            dedicatedFarmTarget, reset,
+                            FarmFallbackCoordinator.CompletedFarmRuns + 1, FarmFallbackCoordinator.TargetFarmRuns);
+                    }
                     var farmWpStatus = await Poe2CampaignSpeedrunRouter.FastTravelViaTownWaypointWithStatusAsync(dedicatedFarmTarget, reset);
                     if (farmWpStatus == Poe2CampaignSpeedrunRouter.WaypointTravelStatus.Succeeded)
                     {
@@ -307,7 +312,30 @@ namespace ForbiddenRitesSuite.Bot
                     if (farmWpStatus == Poe2CampaignSpeedrunRouter.WaypointTravelStatus.ApproachingOrOpeningUi)
                         return true;
 
+                    if (string.Equals(area.Id, "G3_town", StringComparison.OrdinalIgnoreCase) &&
+                        LokiPoe.MyPosition.X < 1500 &&
+                        LokiPoe.ObjectManager.Waypoint == null)
+                    {
+                        var presentGateway = LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
+                            .FirstOrDefault(t => t != null && t.IsValid && t.IsTargetable &&
+                                (((t.Metadata ?? string.Empty).Contains("TimePortal", StringComparison.OrdinalIgnoreCase)) ||
+                                 ((t.Name ?? string.Empty).Contains("Gateway", StringComparison.OrdinalIgnoreCase))));
+                        if (presentGateway != null)
+                        {
+                            if (LokiPoe.MyPosition.Distance(presentGateway.Position) > 18f)
+                            {
+                                PlayerMoverManager.Current?.MoveTowards(presentGateway.Position);
+                                await Coroutine.Sleep(50);
+                                return true;
+                            }
+                            await Coroutines.InteractWith(presentGateway, false);
+                            await Coroutine.Sleep(800);
+                            return true;
+                        }
+                    }
+
                     Log.WarnFormat("[TownQuestTask] Farm Mode waypoint travel to '{0}' unavailable/failed.", dedicatedFarmTarget);
+                    FarmFallbackCoordinator.ClearFarmMode($"waypoint '{dedicatedFarmTarget}' unavailable from '{area.Id}'");
                     return false;
                 }
             }
@@ -595,6 +623,31 @@ namespace ForbiddenRitesSuite.Bot
                         if (isEndgameHub)
                         {
                             return false;
+                        }
+
+                        if (string.Equals(area.Id, "G3_town", StringComparison.OrdinalIgnoreCase) &&
+                            myPos.X < 1500 &&
+                            activeTurnInTexts.Any(q => q.Contains("Alva", StringComparison.OrdinalIgnoreCase)) &&
+                            !LokiPoe.ObjectManager.GetObjectsByType<Npc>().Any(n => n != null && n.IsValid && n.IsTargetable &&
+                                n.Position.X < 1500 &&
+                                (n.Name ?? string.Empty).Contains("Alva", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            var alvaSpot1 = ExilePather.FastWalkablePositionFor(new Vector2i(494, 520), 45, true);
+                            var alvaSpot2 = ExilePather.FastWalkablePositionFor(new Vector2i(494, 360), 45, true);
+                            Vector2i alvaApproach = (alvaSpot1 != Vector2i.Zero && myPos.Distance(alvaSpot1) > 45f && ExilePather.PathExistsBetween(myPos, alvaSpot1))
+                                ? alvaSpot1
+                                : alvaSpot2;
+                            if (alvaApproach != Vector2i.Zero && myPos.Distance(alvaApproach) > 25f && ExilePather.PathExistsBetween(myPos, alvaApproach))
+                            {
+                                if (!_townFastTravelLogSw.IsRunning || _townFastTravelLogSw.ElapsedMilliseconds >= 3000)
+                                {
+                                    _townFastTravelLogSw.Restart();
+                                    Log.InfoFormat("[TownQuestTask] Walking toward Ziggurat base {0} to find Alva...", alvaApproach);
+                                }
+                                PlayerMoverManager.Current?.MoveTowards(alvaApproach);
+                                await Coroutine.Sleep(50);
+                                return true;
+                            }
                         }
 
                         if (string.Equals(area.Id, "G4_town", StringComparison.OrdinalIgnoreCase) &&
@@ -959,7 +1012,8 @@ namespace ForbiddenRitesSuite.Bot
                 bool targetWpAlreadyUnlocked = act2Target != null &&
                     !string.IsNullOrEmpty(act2Target.AreaId) &&
                     LokiPoe.InstanceInfo.AvailableWaypoints?.ContainsKey(act2Target.AreaId) == true &&
-                    !string.Equals(act2Target.AreaId, "G3_town", StringComparison.OrdinalIgnoreCase);
+                    !string.Equals(act2Target.AreaId, "G3_town", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(act2Target.AreaId, "G3_1", StringComparison.OrdinalIgnoreCase);
                 bool wantsTimePortalForG3 = act2Target != null &&
                     (string.Equals(act2Target.AreaId, "G3_14", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(act2Target.AreaId, "G3_16", StringComparison.OrdinalIgnoreCase) ||
@@ -1001,7 +1055,7 @@ namespace ForbiddenRitesSuite.Bot
                                                (t.Name ?? string.Empty).Contains("Time Portal", StringComparison.OrdinalIgnoreCase) ||
                                                (t.Name ?? string.Empty).Contains("Utzaal", StringComparison.OrdinalIgnoreCase))
                                             : !(t.Name ?? string.Empty).Contains("Gateway", StringComparison.OrdinalIgnoreCase))) &&
-                                    (timePortalLocked
+                                    ((timePortalLocked && wantsTimePortalForG3)
                                         ? (t.Name ?? string.Empty).Contains("Kopec", StringComparison.OrdinalIgnoreCase)
                                         : (inPastZiggurat || !Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(t.Name))))
                         .OrderByDescending(t =>

@@ -2447,18 +2447,29 @@ namespace ForbiddenRitesSuite.Bot
                             slams++;
                             boostedAny = true;
                             bankroll.ExaltedOrbs--;
-                            RecordCraftSpend("Exalted Orb", $"Pre-Ange Exalt slam on '{item.FullName ?? item.Name}'");
                             item = FindItemAtBackpackAnchor(anchorPos);
+                            string slamName = "item";
+                            try { if (item != null && item.IsValid) slamName = item.FullName ?? item.Name ?? "item"; } catch { }
+                            RecordCraftSpend("Exalted Orb", $"Pre-Ange Exalt slam on '{slamName}'");
                             if (item != null)
                                 TryRouteProfitStopHitToMerchantQueue(item, s);
                         }
                     }
                 }
 
+                await Coroutine.Sleep(100);
                 item = FindItemAtBackpackAnchor(anchorPos);
                 if (item == null) continue;
 
-                double estEx = Poe2MarketAndMerchantEngine.ComputeMerchantPrice(item, s)?.ListedPriceEx ?? 0.0;
+                double estEx = 0.0;
+                try
+                {
+                    estEx = Poe2MarketAndMerchantEngine.ComputeMerchantPrice(item, s)?.ListedPriceEx ?? 0.0;
+                }
+                catch (Exception ex)
+                {
+                    Log.DebugFormat("[AutoCraft] ComputeMerchantPrice note: {0}", ex.Message);
+                }
 
                 // 2. Apply 20% Quality to high-value (>= 30 Ex) armour/weapons
                 if (estEx >= 30.0)

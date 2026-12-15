@@ -67,3 +67,11 @@ Use this skill whenever building item pickup filters, stash/vendor/salvage class
   ```
 - **Deploy & Activate**: Sync `BuildProfiles\*.json` into both `DPB2_Live\Plugins\ForbiddenRitesBot\BuildProfiles\` and `extracted\DPB2_0.4.5.104\Plugins\ForbiddenRitesBot\BuildProfiles\`, and set `ActiveBuildProfileName`, `AutoLoadBuildProfile`, and `EnableStageAwareProgression` in `ForbiddenRitesSettings` / `ForbiddenRitesBot.json`. `Poe2BuildProfileEngine.TryScoreItem` overrides `ComputeWitchWeightedScore` when a matching stage profile is loaded.
 - **Live PoB Redux MCP (`poe2-pob-redux`)**: When PoB Redux is running with its MCP server enabled (`http://127.0.0.1:7315/mcp`), use the `poe2-pob-redux` skill to inspect live builds, simulate upgrades (`equip_item_raw`, `sanity_check`), generate `weighted_trade_link` queries, and export/tune `BuildProfiles\*.json` stages.
+
+## 4. Periodic FilterBlade Profile Checks (`CAL1GVLA#6448`)
+
+- **Tracked Reference:** `https://www.filterblade.xyz/?profile=CAL1GVLA%236448&saveState=697SIAHODTM5BH&isPreset=false&game=Poe2` (*CASTER LEVELING* by `CAL1GVLA#6448`).
+- **Checking for Updates:** Scrape with `firecrawl_scrape` (`formats: ["markdown"]`, `waitFor: 5000`) to inspect the hydrated `Updated` timestamp, PoE2 filter version, `Strictness`, and `Changes` breakdown.
+- **Line-by-Line Diffing & Bot Guardrails:** FilterBlade does not expose raw `.filter` text without an interactive SPA export. If an update is worth porting into `ItemFilters/Witch_ED_Lich_1_0_*.filter`, have the user export the `.filter` file into `ItemFilters/` (or inspect via browser) and verify before merging:
+  1. `SetFontSize` stays capped at `28–38` to avoid DPB2 ground-click occlusion.
+  2. Campaign builds (`Witch_ED_Lich_1_0_Campaign.filter`) retain Magic/Rare ES/caster bases, Uncut Gems, Flasks (`AreaLevel <= 60`), and Salvage items (`Sockets > 0` / `Quality > 0`) rather than adopting `Strict` hiding prematurely.

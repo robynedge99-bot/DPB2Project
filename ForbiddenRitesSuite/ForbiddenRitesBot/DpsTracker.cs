@@ -53,8 +53,19 @@ namespace ForbiddenRitesSuite.Bot
 
         public static void Tick()
         {
-            if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || LokiPoe.Me.IsInTown)
+            if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead)
                 return;
+
+            try
+            {
+                if (LokiPoe.CurrentWorldArea == null || LokiPoe.Me.IsInTown)
+                    return;
+            }
+            catch (NullReferenceException)
+            {
+                // WorldAreaDat may still be initializing immediately after a zone transition.
+                return;
+            }
 
             double nowSec = Clock.Elapsed.TotalSeconds;
             uint areaHash = LokiPoe.LocalData.AreaHash;

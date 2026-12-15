@@ -9,8 +9,6 @@
     "Heavy Buffer",
     "Chaos Inoculation",
     "Whispers of Doom",
-    "Dark Entries",
-    "Void",
     "Melding",
     "Patient Barrier",
     "Dampening Shield",
@@ -18,12 +16,23 @@
     "Pure Energy",
     "Essence Infusion",
     "Practiced Signs",
-    "Potent Incantation",
-    "Lingering Horror",
     "Spiral into Insanity",
     "Spiral into Mania",
-    "Wither Away",
     "Dependable Ward"
+  ],
+  "WeaponSet1Notables": [
+    "Lingering Horror",
+    "Void",
+    "Dark Entries",
+    "Wither Away",
+    "Pure Chaos"
+  ],
+  "WeaponSet2Notables": [
+    "Affliction Enforcer",
+    "Cut to the Bone",
+    "Shredding Force",
+    "Ossification",
+    "Madness in the Bones"
   ],
   "ExcludedPassives": [
     "Withering Disintegration"
@@ -115,6 +124,20 @@
       "MaxLevel": 100,
       "RequiresChaosInoculation": true,
       "TargetMinEnergyShieldForCI": 7500,
+      "WeaponSet1Notables": [
+        "Potent Incantation",
+        "Dark Entries",
+        "Wither Away",
+        "Distant Dreamer",
+        "Ikiaho's Teachings",
+        "Arohongui's Crescent"
+      ],
+      "WeaponSet2Notables": [
+        "Lingering Whispers",
+        "Impending Doom",
+        "Fated End",
+        "Decrepifying Curse"
+      ],
       "TargetUniques": [
         "Atziri's Disdain",
         "Windscream",

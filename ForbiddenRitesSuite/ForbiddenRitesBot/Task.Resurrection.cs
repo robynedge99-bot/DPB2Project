@@ -55,8 +55,7 @@ namespace ForbiddenRitesSuite.Bot
             {
                 string text = root.Text;
                 if (!string.IsNullOrEmpty(text) &&
-                    (text.Contains("Resurrect", StringComparison.OrdinalIgnoreCase) ||
-                     text.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)))
+                    text.Contains("Resurrect", StringComparison.OrdinalIgnoreCase))
                 {
                     return root;
                 }

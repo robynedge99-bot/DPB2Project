@@ -686,7 +686,13 @@ namespace ForbiddenRitesSuite.Bot
                 m.Contains("PinnacleKey", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("VaultKey", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("VaalAtlasKey", StringComparison.OrdinalIgnoreCase) ||
-                m.Contains("FruitCurrency", StringComparison.OrdinalIgnoreCase))
+                m.Contains("FruitCurrency", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("ConquerorsBloodmoon", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("ConquerorsReforge", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("BloodVial", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("Mark of Silas", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("Bloodvial", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("Forgemark", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -2306,7 +2312,6 @@ namespace ForbiddenRitesSuite.Bot
         /// </summary>
         private static readonly HashSet<string> IgnoredEndgameAtlasNodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "Stronghold",
             "Channel",
             "Clearfell",
             "Riverhold",

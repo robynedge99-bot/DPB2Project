@@ -780,7 +780,7 @@ namespace ForbiddenRitesSuite.Bot
                     .OfType<DreamPoeBot.Loki.Game.Objects.TriggerableBlockage>()
                     .FirstOrDefault(b => b != null && b.IsValid && !b.IsOpened &&
                                          (b.Metadata ?? string.Empty).Contains("LiftBlockingLower", StringComparison.OrdinalIgnoreCase) &&
-                                         b.Distance <= 120f);
+                                         b.Distance <= 260f);
                 if (lowerGate != null)
                 {
                     bool isAscendingPlinth = LokiPoe.ObjectManager.Objects.Any(o =>
@@ -975,15 +975,101 @@ namespace ForbiddenRitesSuite.Bot
                     Log.InfoFormat("[TrialOfChaosTask] {0}", eval.Reason);
                     var selRes = interactable.SelectOption(eval.BestOption);
                     Log.InfoFormat("[TrialOfChaosTask] SelectOption() -> {0}", selRes);
+                    if (selRes.ToString().Contains("NotFound", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var optionCards = FindUltimatumOptionCards(interactable.Ui);
+                        int bestIdx = -1;
+                        if (interactable.Options != null)
+                        {
+                            for (int i = 0; i < interactable.Options.Count; i++)
+                            {
+                                if (interactable.Options[i] != null &&
+                                    string.Equals(interactable.Options[i].Id, eval.BestOption.Id, StringComparison.Ordinal))
+                                {
+                                    bestIdx = i;
+                                    break;
+                                }
+                            }
+                        }
+                        if (bestIdx < 0) bestIdx = 0;
+                        if (optionCards != null && bestIdx < optionCards.Count)
+                        {
+                            var cardPos = optionCards[bestIdx].CenterClickLocation();
+                            Log.InfoFormat("[TrialOfChaosTask] Clicking Ultimatum option card[{0}] '{1}' @ {2}...",
+                                bestIdx, eval.BestOption.Id, cardPos);
+                            MouseManager.SetMousePosition(cardPos, false);
+                            await Coroutine.Sleep(80);
+                            MouseManager.ClickLMB(cardPos.X, cardPos.Y);
+                            await Coroutine.Sleep(250);
+                        }
+                    }
                     await Coroutine.Sleep(250);
                 }
 
                 var beginRes = interactable.BeginTrial();
                 Log.InfoFormat("[TrialOfChaosTask] BeginTrial() -> {0}", beginRes);
+                if (beginRes.ToString().Contains("OptionNotSelected", StringComparison.OrdinalIgnoreCase) ||
+                    beginRes.ToString().Contains("NotFound", StringComparison.OrdinalIgnoreCase))
+                {
+                    var beginBtn = FindVisibleChildWithText(interactable.Ui, "begin");
+                    if (beginBtn != null)
+                    {
+                        var clickPos = beginBtn.CenterClickLocation();
+                        Log.InfoFormat("[TrialOfChaosTask] Clicking direct Ultimatum 'begin' button @ {0}...", clickPos);
+                        MouseManager.SetMousePosition(clickPos, false);
+                        await Coroutine.Sleep(80);
+                        MouseManager.ClickLMB(clickPos.X, clickPos.Y);
+                        await Coroutine.Sleep(400);
+                    }
+                }
                 await Coroutine.Sleep(400);
             }
 
             return true;
+        }
+
+        private static List<DreamPoeBot.Loki.Element> FindUltimatumOptionCards(DreamPoeBot.Loki.Element root, int depth = 0)
+        {
+            if (root == null || depth > 8 || !root.IsVisible)
+                return null;
+            if (root.Children != null && root.Children.Count == 3 &&
+                root.Children.All(c => c != null && c.IsVisible && c.Width >= 50f && c.Width <= 120f && c.Height >= 50f && c.Height <= 120f))
+            {
+                return root.Children.OrderBy(c => c.CenterClickLocation().X).ToList();
+            }
+            if (root.Children != null)
+            {
+                foreach (var c in root.Children)
+                {
+                    var found = FindUltimatumOptionCards(c, depth + 1);
+                    if (found != null)
+                        return found;
+                }
+            }
+            return null;
+        }
+
+        private static DreamPoeBot.Loki.Element FindVisibleChildWithText(DreamPoeBot.Loki.Element root, string needle, int depth = 0)
+        {
+            if (root == null || depth > 8 || !root.IsVisible)
+                return null;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(root.Text) &&
+                    root.Text.Contains(needle, StringComparison.OrdinalIgnoreCase))
+                    return root;
+            }
+            catch { }
+            if (root.Children != null)
+            {
+                foreach (var c in root.Children)
+                {
+                    var found = FindVisibleChildWithText(c, needle, depth + 1);
+                    if (found != null)
+                        return found;
+                }
+            }
+            return null;
         }
 
         private async Task<bool> HandleActiveTrialObjectiveAsync(UltimatumChallengeInteractable interactable)

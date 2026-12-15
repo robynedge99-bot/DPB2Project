@@ -560,8 +560,16 @@ namespace ForbiddenRitesSuite.Bot
                 (code.Equals("G2_12_1", StringComparison.OrdinalIgnoreCase) && label.Contains("Dreadnought Vanguard", StringComparison.OrdinalIgnoreCase)) ||
 
                 // Act 3
-                (code.Equals("G3_2_1", StringComparison.OrdinalIgnoreCase) && (label.Contains("Chimeral Wetlands", StringComparison.OrdinalIgnoreCase) || label.Contains("Matlan Waterways", StringComparison.OrdinalIgnoreCase) || label.Contains("Azak Bog", StringComparison.OrdinalIgnoreCase))) ||
-                (code.Equals("G3_2_2", StringComparison.OrdinalIgnoreCase) && (label.Contains("Drowned City", StringComparison.OrdinalIgnoreCase) || label.Contains("Azak Bog", StringComparison.OrdinalIgnoreCase))) ||
+                (code.Equals("G3_2_1", StringComparison.OrdinalIgnoreCase) && (
+                    label.Contains("Matlan Waterways", StringComparison.OrdinalIgnoreCase) ||
+                    (label.Contains("Azak Bog", StringComparison.OrdinalIgnoreCase) && !string.Equals(Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget()?.AreaId, "G3_2_2", StringComparison.OrdinalIgnoreCase)) ||
+                    (label.Contains("Chimeral Wetlands", StringComparison.OrdinalIgnoreCase) &&
+                     !string.Equals(Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget()?.AreaId, "G3_2_2", StringComparison.OrdinalIgnoreCase) &&
+                     !string.Equals(Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget()?.AreaId, "G3_4", StringComparison.OrdinalIgnoreCase)))) ||
+                (code.Equals("G3_2_2", StringComparison.OrdinalIgnoreCase) && (
+                    label.Contains("Drowned City", StringComparison.OrdinalIgnoreCase) ||
+                    (label.Contains("Azak Bog", StringComparison.OrdinalIgnoreCase) &&
+                     string.Equals(Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget()?.AreaId, "G3_7", StringComparison.OrdinalIgnoreCase)))) ||
                 (code.Equals("G3_3", StringComparison.OrdinalIgnoreCase) && (label.Contains("Infested Barrens", StringComparison.OrdinalIgnoreCase) || label.Contains("Venom Crypts", StringComparison.OrdinalIgnoreCase))) ||
                 (code.Equals("G3_5", StringComparison.OrdinalIgnoreCase) && (label.Contains("Jiquani's Machinarium", StringComparison.OrdinalIgnoreCase) || label.Contains("Machinarium", StringComparison.OrdinalIgnoreCase))) ||
                 (code.Equals("G3_6_1", StringComparison.OrdinalIgnoreCase) && (label.Contains("Jiquani's Sanctum", StringComparison.OrdinalIgnoreCase) || label.Contains("Sanctum", StringComparison.OrdinalIgnoreCase))) ||
@@ -1029,7 +1037,7 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     if (LokiPoe.Me != null && !ExilePather.PathExistsBetween(LokiPoe.Me.Position, walkable))
                         continue;
-                    if (LokiPoe.Me != null && obj.Distance <= 65f && !obj.IsTargetable)
+                    if (LokiPoe.Me != null && obj.Distance <= 140f && !obj.IsTargetable)
                         continue;
                 }
 

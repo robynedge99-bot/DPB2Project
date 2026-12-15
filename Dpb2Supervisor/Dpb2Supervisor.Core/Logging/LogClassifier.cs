@@ -63,6 +63,8 @@ public static class LogClassifier
         if (line.Contains("CoroutineStoppedException", StringComparison.OrdinalIgnoreCase) ||
             line.Contains("(recovering)", StringComparison.OrdinalIgnoreCase) ||
             line.Contains("BotManager - [Stop]", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("Pathfinder creation returned null", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("maintenance.lock", StringComparison.OrdinalIgnoreCase) ||
             (line.Contains("Suppressing", StringComparison.OrdinalIgnoreCase) &&
              line.Contains("exception", StringComparison.OrdinalIgnoreCase)))
         {

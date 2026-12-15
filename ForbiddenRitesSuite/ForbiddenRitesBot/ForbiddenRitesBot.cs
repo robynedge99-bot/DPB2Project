@@ -78,7 +78,7 @@ namespace ForbiddenRitesSuite.Bot
 
         public static bool EnsureExilePatherLoadedForCurrentArea(bool force = false)
         {
-            if (!LokiPoe.IsInGame || LokiPoe.Me == null)
+            if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.StateManager.IsAreaLoadingStateActive)
                 return false;
 
             uint currentHash = LokiPoe.LocalData.AreaHash;
@@ -87,10 +87,22 @@ namespace ForbiddenRitesSuite.Bot
 
             lock (_patherReloadLock)
             {
+                bool patherReady = false;
                 if (!force && _patherLoadedAreaHash == currentHash)
-                    return false;
+                {
+                    try { ExilePather.IsWalkable(LokiPoe.Me.Position); patherReady = true; } catch { patherReady = false; }
+                    if (patherReady)
+                        return false;
+                }
 
                 ExilePather.Reload(true);
+                try { ExilePather.IsWalkable(LokiPoe.Me.Position); patherReady = true; } catch { patherReady = false; }
+                if (!patherReady)
+                {
+                    _patherLoadedAreaHash = 0;
+                    AppDomain.CurrentDomain.SetData("ForbiddenRites_ExilePatherAreaHash", null);
+                    return false;
+                }
                 _patherLoadedAreaHash = currentHash;
                 AppDomain.CurrentDomain.SetData("ForbiddenRites_ExilePatherAreaHash", currentHash);
                 return true;
@@ -157,6 +169,7 @@ namespace ForbiddenRitesSuite.Bot
             AddTimed(new TownVendorAndStashTask());
             AddTimed(new TownQuestTask());
             AddTimed(new EndgameHubUnlockTask());
+            AddTimed(new ConquerorsStrongholdTask());
             AddTimed(new CombatTask());
             AddTimed(new MapDeviceTask());
             AddTimed(new EndgameMapTask());
@@ -447,6 +460,14 @@ namespace ForbiddenRitesSuite.Bot
                     continue;
                 }
 
+                // SkillsUi (Passive Tree) pauses the game in PoE2; if left orphaned at tick start, close it cleanly.
+                if (LokiPoe.InGameState.SkillsUi.IsOpened && !LokiPoe.Me.IsDead && LokiPoe.ProcessHookManager.IsEnabled)
+                {
+                    await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.SkillsUi.IsOpened, 300, 1, "MainCoroutine.StuckSkillsUi");
+                    await Coroutine.Sleep(100);
+                    continue;
+                }
+
                 try
                 {
                     var curPos = LokiPoe.MyPosition;
@@ -486,6 +507,12 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 catch (Exception ex)
                 {
+                    if (ex.Message != null && ex.Message.Contains("before Reload is called", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _patherLoadedAreaHash = 0;
+                        AppDomain.CurrentDomain.SetData("ForbiddenRites_ExilePatherAreaHash", null);
+                        EnsureExilePatherLoadedForCurrentArea(true);
+                    }
                     Log.Error("[MainCoroutine] Exception during task execution (recovering):", ex);
                     await Coroutine.Sleep(100);
                 }
@@ -946,6 +973,19 @@ namespace ForbiddenRitesSuite.Bot
                         DeathThreshold, areaId);
                 }
             }
+        }
+
+        public static void ClearFarmMode(string reason)
+        {
+            if (!IsFarmModeActive)
+                return;
+            IsFarmModeActive = false;
+            FarmTargetAreaId = null;
+            BlockedAreaId = null;
+            NeedFreshInstanceReset = false;
+            CompletedFarmRuns = 0;
+            SaveState();
+            Log.WarnFormat("[FarmFallback] Clearing Farm Mode ({0}); resuming campaign progression.", reason);
         }
 
         public static void SyncDedicatedFarmSettings(int playerLevel)

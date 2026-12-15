@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { BookOpen, Copy, ExternalLink, Filter, RotateCcw } from "lucide-react";
 import { Badge, Button, Card, CardHeader } from "@/components/ui";
 
-type PresetId = "waystones" | "vendor" | "tablets" | "relics";
+type PresetId = "waystones" | "mybuild" | "vendor" | "tablets" | "relics";
 type RuleMode = "show" | "any" | "hide";
 
 interface RegexToken {
@@ -26,6 +26,16 @@ const PRESETS: Record<PresetId, { label: string; tokens: RegexToken[] }> = {
       { id: "ws-elepen", label: "Ele Pen", pattern: "penetrates", defaultMode: "hide" },
       { id: "ws-crit", label: "Extra Crit", pattern: "critical", defaultMode: "hide" },
       { id: "ws-patch", label: "Burning/Chilled Ground", pattern: "ground", defaultMode: "hide" },
+    ],
+  },
+  mybuild: {
+    label: "My Build",
+    tokens: [
+      { id: "mb-ms", label: "Movement Speed", pattern: "\\d+% i.+mov", defaultMode: "any" },
+      { id: "mb-skills", label: "+Level of Skills", pattern: "^\\+.*ills$", defaultMode: "any" },
+      { id: "mb-life", label: "Maximum Life", pattern: "\\d.+m life", defaultMode: "any" },
+      { id: "mb-rarity", label: "Magic / Rare Only", pattern: "y: (m|r)" },
+      { id: "mb-quiver", label: "Quivers", pattern: "quiver" },
     ],
   },
   vendor: {
@@ -186,7 +196,15 @@ export function RegexPage({ onNotify }: { onNotify: (msg: string) => void }) {
                   tone={preset === id ? "gold" : "ghost"}
                   onClick={() => {
                     setPreset(id);
-                    setModes({});
+                    if (id === "mybuild") {
+                      const defaults: Record<string, RuleMode> = {};
+                      for (const t of PRESETS[id].tokens) {
+                        if (t.defaultMode) defaults[t.id] = t.defaultMode;
+                      }
+                      setModes(defaults);
+                    } else {
+                      setModes({});
+                    }
                   }}
                 >
                   {PRESETS[id].label}

@@ -446,7 +446,13 @@ namespace ForbiddenRitesSuite.Mover
             if (!LokiPoe.IsInGame || LokiPoe.Me == null)
                 return;
 
+            if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.StateManager.IsAreaLoadingStateActive)
+                return;
+
             uint currentHash = LokiPoe.LocalData.AreaHash;
+            if (currentHash == 0)
+                return;
+
             if (!_patherLoaded || currentHash != _lastAreaHash)
             {
                 try
@@ -454,12 +460,26 @@ namespace ForbiddenRitesSuite.Mover
                     bool alreadyLoadedByBot = currentHash != 0 &&
                         AppDomain.CurrentDomain.GetData("ForbiddenRites_ExilePatherAreaHash") is uint loadedHash &&
                         loadedHash == currentHash;
-                    if (!alreadyLoadedByBot)
+                    bool patherReady = false;
+                    if (alreadyLoadedByBot)
+                    {
+                        try { ExilePather.IsWalkable(LokiPoe.Me.Position); patherReady = true; } catch { patherReady = false; }
+                    }
+                    if (!patherReady)
                     {
                         ExilePather.Reload(true);
+                        try { ExilePather.IsWalkable(LokiPoe.Me.Position); patherReady = true; } catch { patherReady = false; }
+                        if (!patherReady)
+                        {
+                            _patherLoaded = false;
+                            _lastAreaHash = 0;
+                            AppDomain.CurrentDomain.SetData("ForbiddenRites_ExilePatherAreaHash", null);
+                            return;
+                        }
                         if (currentHash != 0)
                             AppDomain.CurrentDomain.SetData("ForbiddenRites_ExilePatherAreaHash", currentHash);
                     }
+                    AppDomain.CurrentDomain.SetData("ForbiddenRites_LastGlobalStall", null);
                     bool isZoneTransition = _lastAreaHash != 0 && currentHash != _lastAreaHash;
                     _lastAreaHash = currentHash;
                     _patherLoaded = true;
@@ -581,6 +601,8 @@ namespace ForbiddenRitesSuite.Mover
                 _stuckCounter = Math.Max(_stuckCounter, 2);
                 Log.WarnFormat("[ForbiddenRitesMover] Global multi-dest stationary stall detected at {0} -> dest={1} (moved <=8f over {2}ms, caller={3}). Running recovery.",
                     myPosition, destination, _globalMoveProgressSw.ElapsedMilliseconds, GetMoverCallerName());
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_LastGlobalStall",
+                    $"{LokiPoe.LocalData.AreaHash}|{myPosition.X},{myPosition.Y}|{destination.X},{destination.Y}");
                 PerformStuckRecovery(myPosition, destination, settings);
                 _lastStuckCheckPos = myPosition;
                 _stuckSw.Restart();
@@ -762,7 +784,8 @@ namespace ForbiddenRitesSuite.Mover
                     if (_findPathFailSw.ElapsedMilliseconds >= 2000 &&
                         _consecutiveFindPathFails >= 6 &&
                         (!_lastFailReloadSw.IsRunning || _lastFailReloadSw.ElapsedMilliseconds >= 8000) &&
-                        LokiPoe.IsInGame && LokiPoe.Me != null && !LokiPoe.Me.IsDead)
+                        BotManager.IsRunning && LokiPoe.IsInGame && LokiPoe.Me != null && !LokiPoe.Me.IsDead &&
+                        !LokiPoe.StateManager.IsAreaLoadingStateActive && LokiPoe.LocalData.AreaHash != 0)
                     {
                         try
                         {
@@ -1040,7 +1063,8 @@ namespace ForbiddenRitesSuite.Mover
                 {
                     try
                     {
-                        if (d == null || !d.IsValid || d.IsOpened || !d.IsTargetable)
+                        if (d == null || !d.IsValid || d.IsOpened || !d.IsTargetable ||
+                            (d.Metadata ?? string.Empty).Contains("DoorAuto", StringComparison.OrdinalIgnoreCase))
                             continue;
                         float dist = d.Distance;
                         if (dist > 18f)
@@ -1071,7 +1095,8 @@ namespace ForbiddenRitesSuite.Mover
                 {
                     try
                     {
-                        if (d == null || !d.IsValid || d.IsOpened)
+                        if (d == null || !d.IsValid || d.IsOpened ||
+                            (d.Metadata ?? string.Empty).Contains("DoorAuto", StringComparison.OrdinalIgnoreCase))
                             continue;
                         int id = d.Id;
                         if (!d.IsTargetable)
@@ -1495,6 +1520,39 @@ namespace ForbiddenRitesSuite.Mover
         {
             ResetMoveAndSprintState();
 
+            // Smash blocking destructible urns/barrels/crates within 22f before hopping away
+            try
+            {
+                var breakable = LokiPoe.ObjectManager.GetObjectsByType<Chest>()
+                    .Where(c => c != null && c.IsValid && !c.IsOpened && c.Distance <= 22f &&
+                                (c.OpensOnDamage ||
+                                 (c.Name ?? string.Empty).Contains("Urn", StringComparison.OrdinalIgnoreCase) ||
+                                 (c.Metadata ?? string.Empty).Contains("Urn", StringComparison.OrdinalIgnoreCase) ||
+                                 (c.Metadata ?? string.Empty).Contains("Barrel", StringComparison.OrdinalIgnoreCase) ||
+                                 (c.Metadata ?? string.Empty).Contains("Crate", StringComparison.OrdinalIgnoreCase) ||
+                                 (c.Metadata ?? string.Empty).Contains("Jar", StringComparison.OrdinalIgnoreCase)))
+                    .OrderBy(c => c.Distance)
+                    .FirstOrDefault();
+                if (breakable != null && LokiPoe.ProcessHookManager.IsEnabled)
+                {
+                    var smashSlot = Enumerable.Range(1, 13)
+                        .Select(s => new { Slot = s, Skill = LokiPoe.InGameState.SkillBarHud.Slot(s) })
+                        .FirstOrDefault(x => x.Skill != null && x.Skill.CanUse(false, true, true) &&
+                            (x.Skill.Name.Contains("Contagion", StringComparison.OrdinalIgnoreCase) ||
+                             x.Skill.Name.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase) ||
+                             x.Skill.Name.Contains("Chaos Bolt", StringComparison.OrdinalIgnoreCase) ||
+                             x.Skill.Name.Contains("Unearth", StringComparison.OrdinalIgnoreCase)));
+                    if (smashSlot != null)
+                    {
+                        Log.InfoFormat("[ForbiddenRitesMover] Smashing blocking '{0}' at {1} (dist={2:F1}) with '{3}' (slot={4}).",
+                            breakable.Name, breakable.Position, breakable.Distance, smashSlot.Skill.Name, smashSlot.Slot);
+                        LokiPoe.InGameState.SkillBarHud.UseAt(smashSlot.Slot, false, breakable.Position);
+                        return;
+                    }
+                }
+            }
+            catch { }
+
             Vector2i repathTarget = destination;
             if (_currentCmd.Path != null && _currentCmd.Path.Count > 0)
             {
@@ -1586,14 +1644,18 @@ namespace ForbiddenRitesSuite.Mover
             if (effectiveStage >= 4)
             {
                 // Stage 3: Full navmesh & pathfinder reload, then reset repeat counter so we don't reload on every subsequent stall
-                try
+                if (BotManager.IsRunning && LokiPoe.IsInGame && LokiPoe.Me != null &&
+                    !LokiPoe.StateManager.IsAreaLoadingStateActive && LokiPoe.LocalData.AreaHash != 0)
                 {
-                    ExilePather.Reload(true);
-                    ReapplyBlockedDoorsToPather();
-                }
-                catch (Exception ex)
-                {
-                    Log.DebugFormat("[ForbiddenRitesMover] Stage 4 ExilePather.Reload warning: {0}", ex.Message);
+                    try
+                    {
+                        ExilePather.Reload(true);
+                        ReapplyBlockedDoorsToPather();
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.DebugFormat("[ForbiddenRitesMover] Stage 4 ExilePather.Reload warning: {0}", ex.Message);
+                    }
                 }
                 _currentCmd = default;
                 _lastRequestedDest = Vector2i.Zero;

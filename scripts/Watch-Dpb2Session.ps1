@@ -234,7 +234,7 @@ function Step-LogLineCheck {
     elseif ($Line -match "Fast-traveling from") { $loopKey = "WaypointFastTravel" }
     elseif ($Line -match "Entering Town Portal") { $loopKey = "TownPortal" }
     elseif ($Line -match "Taking Caravan exit") { $loopKey = "CaravanExit" }
-    elseif ($Line -match "remained on cursor|did not open after UseItem|ConfirmOperation result: None|RefundPassive.*returned") { $loopKey = "FailedUiOp" }
+    elseif ($Line -match "remained on cursor|did not open after UseItem|RefundPassive.*returned") { $loopKey = "FailedUiOp" }
     elseif ($Line -match "\[ForbiddenRitesMover\] Stuck detected") { $loopKey = "MoverStuck" }
     elseif ($Line -match "Adaptive Escape from .* hp=(8[5-9]|9\d|100)%,\s*es=([4-9]\d|100)%.*close=(1|2)\b") { $loopKey = "EscapeSpam" }
     elseif ((-not $Tracker.LastKnownIsTown) -and ($Line -match "Stationary at .* runRes=NoTasksRan")) { $loopKey = "NoTasksRan" }

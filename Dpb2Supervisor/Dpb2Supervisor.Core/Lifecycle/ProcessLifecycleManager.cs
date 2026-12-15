@@ -66,10 +66,25 @@ public sealed class ProcessLifecycleManager
             await Task.Delay(1000, ct).ConfigureAwait(false);
         }
 
+        await WaitForDreamUpdateMaintenanceLockClearAsync(ct).ConfigureAwait(false);
         string dpbExePath = Path.Combine(_config.Dpb2Dir, _config.Dpb2ExeName);
         _processes.Start(dpbExePath, _config.Dpb2Dir, _config.Dpb2CliArguments);
 
         EnsureMarketAppRunning();
+    }
+
+    private async Task WaitForDreamUpdateMaintenanceLockClearAsync(CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(_config.Dpb2Dir))
+        {
+            return;
+        }
+
+        string lockPath = Path.Combine(_config.Dpb2Dir, ".dreamupdate", "maintenance.lock");
+        for (int i = 0; i < 12 && File.Exists(lockPath); i++)
+        {
+            await Task.Delay(250, ct).ConfigureAwait(false);
+        }
     }
 
     public async Task RestartAllAsync(CancellationToken ct = default)
@@ -94,6 +109,7 @@ public sealed class ProcessLifecycleManager
         // Give PathOfExile.exe time to initialize its window before DPB2 attaches.
         await Task.Delay(12000, ct).ConfigureAwait(false);
 
+        await WaitForDreamUpdateMaintenanceLockClearAsync(ct).ConfigureAwait(false);
         string dpbExePath = Path.Combine(_config.Dpb2Dir, _config.Dpb2ExeName);
         _processes.Start(dpbExePath, _config.Dpb2Dir, _config.Dpb2CliArguments);
 

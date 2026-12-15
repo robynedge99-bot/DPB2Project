@@ -1356,16 +1356,38 @@ namespace ForbiddenRitesSuite.Bot
                         }
                     }
 
-                    // INSPECT VENDOR WARES (Campaign leveling flask/gear check)
+                    // INSPECT VENDOR WARES (Campaign multi-tab leveling flask & gear upgrade scan)
                     if (isBuySellOpen && !inEndgameHubActive)
                     {
                         try
                         {
-                            var vendorCtrl = LokiPoe.InGameState.NPCBuyWindowUi.InventoryControl;
-                            var vendorItems = vendorCtrl?.Inventory?.Items;
-                            if (vendorItems != null)
+                            var tabCtrl = LokiPoe.InGameState.NPCBuyWindowUi.TabControl;
+                            int lastTab = Math.Max(0, tabCtrl?.LastTabIndex ?? 0);
+                            var tabNames = tabCtrl?.TabNames;
+                            bool boughtFlaskUpgrade = false;
+                            int boughtGearUpgrades = 0;
+
+                            for (int tabIdx = 0; tabIdx <= lastTab; tabIdx++)
                             {
-                                foreach (var vItem in vendorItems)
+                                if (!LokiPoe.InGameState.NPCBuyWindowUi.IsOpened)
+                                    break;
+
+                                string tabLabel = (tabNames != null && tabIdx < tabNames.Count) ? (tabNames[tabIdx] ?? string.Empty) : string.Empty;
+                                if (tabLabel.Contains("Buyback", StringComparison.OrdinalIgnoreCase))
+                                    continue;
+
+                                if (tabCtrl != null && tabCtrl.CurrentTabIndex != tabIdx)
+                                {
+                                    tabCtrl.SwitchToTabMouse(tabIdx);
+                                    await Coroutine.Sleep(220);
+                                }
+
+                                var vendorCtrl = LokiPoe.InGameState.NPCBuyWindowUi.InventoryControl;
+                                var vendorItems = vendorCtrl?.Inventory?.Items;
+                                if (vendorItems == null)
+                                    continue;
+
+                                foreach (var vItem in vendorItems.ToList())
                                 {
                                     if (vItem == null || !vItem.IsValid) continue;
                                     string vName = vItem.FullName ?? vItem.Name ?? string.Empty;
@@ -1375,7 +1397,7 @@ namespace ForbiddenRitesSuite.Bot
                                                        vCls.Contains("Life Flask", StringComparison.OrdinalIgnoreCase);
                                     bool isManaFlask = vCls.Contains("ManaFlask", StringComparison.OrdinalIgnoreCase) ||
                                                        vCls.Contains("Mana Flask", StringComparison.OrdinalIgnoreCase);
-                                    if ((isLifeFlask || isManaFlask) && vItem.FitsEquipRequirements)
+                                    if (!boughtFlaskUpgrade && (isLifeFlask || isManaFlask) && vItem.FitsEquipRequirements)
                                     {
                                         var equippedFlasks = LokiPoe.InGameState.QuickFlaskHud.InventoryControl?.Inventory?.Items;
                                         var matchingEquipped = equippedFlasks?
@@ -1388,16 +1410,25 @@ namespace ForbiddenRitesSuite.Bot
                                         int equippedReqLvl = matchingEquipped?.RequiredLevel ?? 0;
                                         if (vItem.RequiredLevel >= equippedReqLvl + 4)
                                         {
-                                            Log.InfoFormat("[TownVendorAndStashTask] Vendor sells higher-tier Flask UPGRADE: '{0}' (ReqLv={1} vs equipped ReqLv={2})! Purchasing...",
-                                                vName, vItem.RequiredLevel, equippedReqLvl);
-                                            vendorCtrl.FastMove(vItem.LocalId);
-                                            await Coroutine.Sleep(300);
-                                            break;
+                                            bool canAfford = true;
+                                            try { vendorCtrl.GetItemCost(vItem.LocalId, out _, out canAfford); } catch { canAfford = false; }
+                                            if (canAfford)
+                                            {
+                                                Log.InfoFormat("[TownVendorAndStashTask] Vendor tab '{0}' sells higher-tier Flask UPGRADE: '{1}' (ReqLv={2} vs equipped ReqLv={3})! Purchasing...",
+                                                    tabLabel, vName, vItem.RequiredLevel, equippedReqLvl);
+                                                vendorCtrl.FastMove(vItem.LocalId);
+                                                boughtFlaskUpgrade = true;
+                                                await Coroutine.Sleep(300);
+                                            }
                                         }
                                     }
 
+                                    if (boughtGearUpgrades >= 2)
+                                        continue;
+
                                     bool isInteresting = vCls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
                                                          vCls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
+                                                         vCls.Contains("Staff", StringComparison.OrdinalIgnoreCase) ||
                                                          vCls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
                                                          vCls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
                                                          vCls.Contains("Body", StringComparison.OrdinalIgnoreCase) ||
@@ -1417,11 +1448,16 @@ namespace ForbiddenRitesSuite.Bot
                                         var check = Poe2LootTriageEngine.EvaluateUpgradeWithConstraints(vItem, equipped, slotName);
                                         if (check.IsValidUpgrade && check.CandidateScore > check.EquippedScore + 10.0)
                                         {
-                                            Log.InfoFormat("[TownVendorAndStashTask] Vendor sells UPGRADE: '{0}' for {1} (Score={2:F1} vs equipped={3:F1})! Purchasing...",
-                                                vName, slotName, check.CandidateScore, check.EquippedScore);
-                                            vendorCtrl.FastMove(vItem.LocalId);
-                                            await Coroutine.Sleep(300);
-                                            break;
+                                            bool canAfford = true;
+                                            try { vendorCtrl.GetItemCost(vItem.LocalId, out _, out canAfford); } catch { canAfford = false; }
+                                            if (canAfford)
+                                            {
+                                                Log.InfoFormat("[TownVendorAndStashTask] Vendor tab '{0}' sells UPGRADE: '{1}' for {2} (Score={3:F1} vs equipped={4:F1})! Purchasing...",
+                                                    tabLabel, vName, slotName, check.CandidateScore, check.EquippedScore);
+                                                vendorCtrl.FastMove(vItem.LocalId);
+                                                boughtGearUpgrades++;
+                                                await Coroutine.Sleep(300);
+                                            }
                                         }
                                     }
                                 }
@@ -1547,6 +1583,13 @@ namespace ForbiddenRitesSuite.Bot
 
                     if (vendor == null)
                     {
+                        if (string.Equals(townId, "G3_town", StringComparison.OrdinalIgnoreCase) &&
+                            LokiPoe.MyPosition.X > 1500 &&
+                            await TryCrossPastZigguratGatewayForChoresAsync())
+                        {
+                            return true;
+                        }
+
                         var hubPos = Poe2CampaignSpeedrunRouter.GetTownVendorDefaultPosition(townId);
                         if (hubPos != Vector2i.Zero && LokiPoe.MyPosition.Distance(hubPos) > 28f &&
                             (!_vendorHubWalkSw.IsRunning || _vendorHubWalkSw.ElapsedMilliseconds < 5000))
@@ -1562,13 +1605,6 @@ namespace ForbiddenRitesSuite.Bot
                             }
                             PlayerMoverManager.Current?.MoveTowards(hubPos);
                             await Coroutine.Sleep(50);
-                            return true;
-                        }
-
-                        if (string.Equals(townId, "G3_town", StringComparison.OrdinalIgnoreCase) &&
-                            LokiPoe.MyPosition.X > 1500 &&
-                            await TryCrossPastZigguratGatewayForChoresAsync())
-                        {
                             return true;
                         }
 
@@ -2293,24 +2329,11 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
             }
 
-            EngraveUncutGemTask.HasMissingUnlockedCoreSkills(out bool needActive, out bool needSpirit);
-            bool needSupport = EngraveUncutGemTask.HasAnyOpenSupportSocketOnCoreSkills();
-            if (!needActive && !needSpirit && !needSupport)
-                return false;
-
-            var bpItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
-                       ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items
-                       ?? Enumerable.Empty<Item>();
-            if (bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut", StringComparison.OrdinalIgnoreCase) &&
-                                 !(i.Name ?? "").Contains("Spirit", StringComparison.OrdinalIgnoreCase) &&
-                                 !(i.Name ?? "").Contains("Support", StringComparison.OrdinalIgnoreCase)))
-                needActive = false;
-            if (bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut Spirit", StringComparison.OrdinalIgnoreCase)))
-                needSpirit = false;
-            if (bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut Support", StringComparison.OrdinalIgnoreCase)))
-                needSupport = false;
-
-            return needActive || needSpirit || needSupport;
+            var audit = EngraveUncutGemTask.ComputeGuideGemDiff();
+            return audit.HasAnyActionableGap ||
+                   EngraveUncutGemTask.HasCoreSkillNeedingSocketOrb(3) ||
+                   EngraveUncutGemTask.HasCoreSkillNeedingSocketOrb(4) ||
+                   EngraveUncutGemTask.HasCoreSkillNeedingSocketOrb(5);
         }
 
         private static async Task<int> TryWithdrawNeededUncutGemsFromStashAsync()
@@ -2320,33 +2343,87 @@ namespace ForbiddenRitesSuite.Bot
 
             int playerLevel = LokiPoe.Me?.Level ?? 1;
             if (_stashGemScanCooldownSw.IsRunning &&
-                _stashGemScanCooldownSw.Elapsed.TotalMinutes < 30.0 &&
+                _stashGemScanCooldownSw.Elapsed.TotalMinutes < 5.0 &&
                 _lastStashGemScanLevel == playerLevel)
             {
                 return 0;
             }
 
-            EngraveUncutGemTask.HasMissingUnlockedCoreSkills(out bool needActive, out bool needSpirit);
-            bool needSupport = EngraveUncutGemTask.HasAnyOpenSupportSocketOnCoreSkills();
-            if (!needActive && !needSpirit && !needSupport)
-                return 0;
-
+            int withdrawnCount = 0;
             var bpItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
                        ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items
                        ?? Enumerable.Empty<Item>();
-            if (bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut", StringComparison.OrdinalIgnoreCase) &&
-                                 !(i.Name ?? "").Contains("Spirit", StringComparison.OrdinalIgnoreCase) &&
-                                 !(i.Name ?? "").Contains("Support", StringComparison.OrdinalIgnoreCase)))
-                needActive = false;
-            if (bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut Spirit", StringComparison.OrdinalIgnoreCase)))
-                needSpirit = false;
-            if (bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut Support", StringComparison.OrdinalIgnoreCase)))
-                needSupport = false;
 
-            if (!needActive && !needSpirit && !needSupport)
-                return 0;
+            // Withdraw Lesser/Greater/Perfect Jeweller's Orbs from Currency stash tab if any core skill needs 3/4/5 sockets
+            bool needLesserJ = EngraveUncutGemTask.HasCoreSkillNeedingSocketOrb(3) &&
+                               !bpItems.Any(i => i != null && string.Equals(i.Name, "Lesser Jeweller's Orb", StringComparison.OrdinalIgnoreCase));
+            bool needGreaterJ = EngraveUncutGemTask.HasCoreSkillNeedingSocketOrb(4) &&
+                                !bpItems.Any(i => i != null && string.Equals(i.Name, "Greater Jeweller's Orb", StringComparison.OrdinalIgnoreCase));
+            bool needPerfectJ = EngraveUncutGemTask.HasCoreSkillNeedingSocketOrb(5) &&
+                                !bpItems.Any(i => i != null && string.Equals(i.Name, "Perfect Jeweller's Orb", StringComparison.OrdinalIgnoreCase));
+            if (needLesserJ || needGreaterJ || needPerfectJ)
+            {
+                var curTab = LokiPoe.InstanceInfo.StashTabs?.FirstOrDefault(t => t != null && t.TabType == InventoryTabType.Currency);
+                if (curTab != null)
+                {
+                    if (!string.Equals(LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayName, curTab.DisplayName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(curTab.DisplayName);
+                        await Coroutine.Sleep(300);
+                    }
+                    var orbCtrls = new (bool Needed, string Name, InventoryControlWrapper Ctrl)[]
+                    {
+                        (needLesserJ, "Lesser Jeweller's Orb", LokiPoe.InGameState.StashUi.CurrencyTab.LesserJewellersOrb),
+                        (needGreaterJ, "Greater Jeweller's Orb", LokiPoe.InGameState.StashUi.CurrencyTab.GreaterJewellersOrb),
+                        (needPerfectJ, "Perfect Jeweller's Orb", LokiPoe.InGameState.StashUi.CurrencyTab.PerfectJewellersOrb)
+                    };
+                    foreach (var oc in orbCtrls)
+                    {
+                        if (!oc.Needed) continue;
+                        var orbItem = oc.Ctrl?.CustomTabItem;
+                        if (oc.Ctrl != null && orbItem != null && orbItem.IsValid)
+                        {
+                            Log.InfoFormat("[TownVendorAndStashTask] Withdrawing '{0}' (Stack={1}) from Currency tab '{2}' for core skill socket upgrade.",
+                                oc.Name, orbItem.StackCount, curTab.DisplayName);
+                            oc.Ctrl.FastMove(orbItem.LocalId);
+                            await Coroutine.Sleep(240);
+                            withdrawnCount++;
+                        }
+                    }
+                }
+            }
 
-            int withdrawnCount = 0;
+            var audit = EngraveUncutGemTask.ComputeGuideGemDiff();
+            if (!audit.HasAnyActionableGap)
+            {
+                if (withdrawnCount == 0)
+                {
+                    _stashGemScanCooldownSw.Restart();
+                    _lastStashGemScanLevel = playerLevel;
+                }
+                else
+                {
+                    _stashGemScanCooldownSw.Reset();
+                }
+                return withdrawnCount;
+            }
+
+            bool needActive = audit.NeedsSkillGem;
+            bool needSpirit = audit.NeedsSpiritGem;
+            bool needSupport = audit.NeedsSupportGem;
+
+            bool hasUncutSkillInBp = bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut", StringComparison.OrdinalIgnoreCase) &&
+                                                      !(i.Name ?? "").Contains("Spirit", StringComparison.OrdinalIgnoreCase) &&
+                                                      !(i.Name ?? "").Contains("Support", StringComparison.OrdinalIgnoreCase));
+            bool hasUncutSpiritInBp = bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut Spirit", StringComparison.OrdinalIgnoreCase));
+            bool hasUncutSupportInBp = bpItems.Any(i => i != null && (i.Name ?? "").Contains("Uncut Support", StringComparison.OrdinalIgnoreCase));
+
+            Log.InfoFormat("[TownVendorAndStashTask] GemAudit: missingSkills=[{0}] upgrades=[{1}] supportGaps={2} (empty={3}, subopt={4}).",
+                string.Join(", ", audit.MissingGuideSkills.Select(m => m.SkillName)),
+                string.Join(", ", audit.HigherLevelActiveUpgrades),
+                audit.HostSupportGaps.Count,
+                audit.EmptyHostSocketCount,
+                audit.SuboptimalHostSupportCount);
 
             var tabs = LokiPoe.InstanceInfo.StashTabs
                 .Where(t => t != null && !string.IsNullOrEmpty(t.DisplayName) &&
@@ -2358,10 +2435,17 @@ namespace ForbiddenRitesSuite.Bot
                                         t.DisplayName.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
                                         t.DisplayName.Contains("Skill", StringComparison.OrdinalIgnoreCase))
                 .ThenByDescending(t => string.Equals(t.DisplayName, LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayName, StringComparison.OrdinalIgnoreCase))
-                .Take(3)
                 .ToList();
 
-            _stashGemScanCooldownSw.Restart();
+            var ownedOrSocketedGems = new HashSet<string>(EngraveUncutGemTask.GetSocketedGemNames(), StringComparer.OrdinalIgnoreCase);
+            foreach (var bpGem in bpItems.Where(i => i != null && i.IsValid &&
+                         ((i.Class ?? "").Contains("Gem", StringComparison.OrdinalIgnoreCase))))
+            {
+                string gn = bpGem.FullName ?? bpGem.Name ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(gn))
+                    ownedOrSocketedGems.Add(gn);
+            }
+
             _lastStashGemScanLevel = playerLevel;
 
             foreach (var tab in tabs)
@@ -2372,15 +2456,108 @@ namespace ForbiddenRitesSuite.Bot
                 if (!string.Equals(LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayName, tab.DisplayName, StringComparison.OrdinalIgnoreCase))
                 {
                     LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(tab.DisplayName);
-                    await Coroutine.Sleep(250);
+                    await Coroutine.Sleep(300);
                 }
 
                 var stashCtrl = LokiPoe.InGameState.StashUi.InventoryControl;
                 var stashItems = stashCtrl?.Inventory?.Items?.Where(i => i != null && i.IsValid).ToList();
+                if ((stashItems == null || stashItems.Count == 0) &&
+                    string.Equals(LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayName, tab.DisplayName, StringComparison.OrdinalIgnoreCase))
+                {
+                    stashItems = LokiPoe.InGameState.StashUi.AllItems?.Where(i => i != null && i.IsValid).ToList();
+                }
+
+                if (tab.DisplayName.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
+                    tab.DisplayName.Contains("Skill", StringComparison.OrdinalIgnoreCase))
+                {
+                    var gemSummary = stashItems != null
+                        ? stashItems.Select(i => $"{i.FullName ?? i.Name}(Lv{i.RequiredLevel})").Take(40)
+                        : Enumerable.Empty<string>();
+                    Log.InfoFormat("[TownVendorAndStashTask] Stash tab '{0}' (Active='{1}', Items={2}): {3}",
+                        tab.DisplayName,
+                        LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayName ?? "null",
+                        stashItems?.Count ?? 0,
+                        string.Join(", ", gemSummary));
+                }
+
                 if (stashItems == null || stashItems.Count == 0)
                     continue;
 
-                if (needActive)
+                // Withdraw needed already-cut build Skill/Spirit gems (missing OR higher-level upgrade) BEFORE uncut gems
+                if (needActive || needSpirit)
+                {
+                    var cutSkillOrSpirit = stashItems
+                        .Where(i => !(i.Name ?? "").Contains("Uncut", StringComparison.OrdinalIgnoreCase) &&
+                                    ((i.Class ?? "").Contains("Skill Gem", StringComparison.OrdinalIgnoreCase) ||
+                                     (i.Class ?? "").Contains("Spirit", StringComparison.OrdinalIgnoreCase)) &&
+                                    !(i.Class ?? "").Contains("Support", StringComparison.OrdinalIgnoreCase) &&
+                                    i.RequiredLevel <= playerLevel &&
+                                    i.FitsEquipRequirements)
+                        .Where(i =>
+                        {
+                            string gn = i.FullName ?? i.Name ?? string.Empty;
+                            bool isMissingGuide = audit.MissingGuideSkills.Any(m => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, m.SkillName)) &&
+                                                  !ownedOrSocketedGems.Any(o => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(o, gn));
+                            bool isHigherLevel = audit.HigherLevelActiveUpgrades.Any(u => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, u)) ||
+                                                 (EngraveUncutGemTask.CoreLichActiveSkills.Any(s => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, s)) &&
+                                                  audit.ObsoleteEquippedHosts.Count == 0 &&
+                                                  !ownedOrSocketedGems.Any(o => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(o, gn)));
+                            return isMissingGuide || isHigherLevel;
+                        })
+                        .OrderByDescending(i => EngraveUncutGemTask.GetGemBuildPriority(i.FullName ?? i.Name))
+                        .ThenByDescending(i => i.RequiredLevel)
+                        .FirstOrDefault();
+                    if (cutSkillOrSpirit != null && stashCtrl != null)
+                    {
+                        string gn = cutSkillOrSpirit.FullName ?? cutSkillOrSpirit.Name ?? string.Empty;
+                        Log.InfoFormat("[TownVendorAndStashTask] Withdrawing cut build gem '{0}' (ReqLvl={1}) from stash tab '{2}'.",
+                            gn, cutSkillOrSpirit.RequiredLevel, tab.DisplayName);
+                        stashCtrl.FastMove(cutSkillOrSpirit.LocalId);
+                        await Coroutine.Sleep(220);
+                        ownedOrSocketedGems.Add(gn);
+                        withdrawnCount++;
+                    }
+                }
+
+                // Withdraw needed already-cut Support gems (empty socket OR strictly higher-ranked swap for a guide host)
+                if (needSupport)
+                {
+                    var cutSupport = stashItems
+                        .Where(i => !(i.Name ?? "").Contains("Uncut", StringComparison.OrdinalIgnoreCase) &&
+                                    (i.Class ?? "").Contains("Support", StringComparison.OrdinalIgnoreCase) &&
+                                    i.RequiredLevel <= playerLevel &&
+                                    i.FitsEquipRequirements)
+                        .Where(i =>
+                        {
+                            string gn = i.FullName ?? i.Name ?? string.Empty;
+                            if (!EngraveUncutGemTask.PreferredSupportSkills.Any(s => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, s)))
+                                return false;
+                            if (EngraveUncutGemTask.HasCompatibleOpenHostSocketForSupport(gn))
+                                return !ownedOrSocketedGems.Any(o => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(o, gn));
+                            return audit.HostSupportGaps.Any(g =>
+                                g.SuboptimalSocketIndex >= 0 &&
+                                EngraveUncutGemTask.GetSupportRankForHost(g.HostName, gn) < g.SuboptimalRank);
+                        })
+                        .OrderBy(i =>
+                        {
+                            string gn = i.FullName ?? i.Name ?? string.Empty;
+                            int idx = Array.FindIndex(EngraveUncutGemTask.PreferredSupportSkills, s => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, s));
+                            return idx >= 0 ? idx : int.MaxValue;
+                        })
+                        .FirstOrDefault();
+                    if (cutSupport != null && stashCtrl != null)
+                    {
+                        string gn = cutSupport.FullName ?? cutSupport.Name ?? string.Empty;
+                        Log.InfoFormat("[TownVendorAndStashTask] Withdrawing cut support gem '{0}' (ReqLvl={1}) from stash tab '{2}'.",
+                            gn, cutSupport.RequiredLevel, tab.DisplayName);
+                        stashCtrl.FastMove(cutSupport.LocalId);
+                        await Coroutine.Sleep(220);
+                        ownedOrSocketedGems.Add(gn);
+                        withdrawnCount++;
+                    }
+                }
+
+                if (needActive && !hasUncutSkillInBp)
                 {
                     var uncutSkill = stashItems
                         .Where(i => ((i.Class ?? "").Contains("Uncut", StringComparison.OrdinalIgnoreCase) || (i.Name ?? "").Contains("Uncut", StringComparison.OrdinalIgnoreCase)) &&
@@ -2389,7 +2566,7 @@ namespace ForbiddenRitesSuite.Bot
                                     i.RequiredLevel <= playerLevel)
                         .OrderByDescending(i => i.RequiredLevel)
                         .FirstOrDefault();
-                    if (uncutSkill != null)
+                    if (uncutSkill != null && stashCtrl != null)
                     {
                         Log.InfoFormat("[TownVendorAndStashTask] Withdrawing '{0}' (ReqLvl={1}) from stash tab '{2}' for missing unlocked core skill.",
                             uncutSkill.FullName ?? uncutSkill.Name, uncutSkill.RequiredLevel, tab.DisplayName);
@@ -2400,14 +2577,14 @@ namespace ForbiddenRitesSuite.Bot
                     }
                 }
 
-                if (needSpirit)
+                if (needSpirit && !hasUncutSpiritInBp)
                 {
                     var uncutSpirit = stashItems
                         .Where(i => (i.Name ?? "").Contains("Uncut Spirit", StringComparison.OrdinalIgnoreCase) &&
                                     i.RequiredLevel <= playerLevel)
                         .OrderByDescending(i => i.RequiredLevel)
                         .FirstOrDefault();
-                    if (uncutSpirit != null)
+                    if (uncutSpirit != null && stashCtrl != null)
                     {
                         Log.InfoFormat("[TownVendorAndStashTask] Withdrawing '{0}' (ReqLvl={1}) from stash tab '{2}' for missing unlocked spirit skill.",
                             uncutSpirit.FullName ?? uncutSpirit.Name, uncutSpirit.RequiredLevel, tab.DisplayName);
@@ -2418,14 +2595,14 @@ namespace ForbiddenRitesSuite.Bot
                     }
                 }
 
-                if (needSupport)
+                if (needSupport && !hasUncutSupportInBp)
                 {
                     var uncutSupport = stashItems
                         .Where(i => (i.Name ?? "").Contains("Uncut Support", StringComparison.OrdinalIgnoreCase) &&
                                     i.RequiredLevel <= playerLevel)
                         .OrderByDescending(i => i.RequiredLevel)
                         .FirstOrDefault();
-                    if (uncutSupport != null)
+                    if (uncutSupport != null && stashCtrl != null)
                     {
                         Log.InfoFormat("[TownVendorAndStashTask] Withdrawing '{0}' (ReqLvl={1}) from stash tab '{2}' for open support socket.",
                             uncutSupport.FullName ?? uncutSupport.Name, uncutSupport.RequiredLevel, tab.DisplayName);
@@ -2435,6 +2612,14 @@ namespace ForbiddenRitesSuite.Bot
                         withdrawnCount++;
                     }
                 }
+            }
+            if (withdrawnCount == 0)
+            {
+                _stashGemScanCooldownSw.Restart();
+            }
+            else
+            {
+                _stashGemScanCooldownSw.Reset();
             }
             return withdrawnCount;
         }

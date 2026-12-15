@@ -638,6 +638,7 @@ namespace ForbiddenRitesSuite.Bot
                 t.Contains("Salvage", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Reforge", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Manage", StringComparison.OrdinalIgnoreCase) ||
+                (t.Equals("Mission Map", StringComparison.OrdinalIgnoreCase) && !IsQuestDialogColor(e.Color)) ||
                 (!IsQuestDialogColor(e.Color) && IsPureLoreFlavorTopic(t)))
             {
                 return -1000;
@@ -675,6 +676,16 @@ namespace ForbiddenRitesSuite.Bot
             if (t.Contains("Mana Recovery", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Mana Flask", StringComparison.OrdinalIgnoreCase))
                 return 150;
+
+            // Conquerors of Wraeclast (Varek/Varric recruits, supplies, battles & strongholds)
+            if (t.Contains("Recruit", StringComparison.OrdinalIgnoreCase) ||
+                t.Contains("Supplies", StringComparison.OrdinalIgnoreCase) ||
+                t.Contains("Supply", StringComparison.OrdinalIgnoreCase) ||
+                t.Contains("Stronghold", StringComparison.OrdinalIgnoreCase) ||
+                t.Contains("Commander", StringComparison.OrdinalIgnoreCase) ||
+                t.Contains("Skirmish", StringComparison.OrdinalIgnoreCase) ||
+                t.Contains("Battle", StringComparison.OrdinalIgnoreCase))
+                return IsQuestDialogColor(e.Color) ? 190 : 135;
 
             // Act 4 Halls of the Dead Tattoos (Tawhoa / Tasalio / Ngamahu)
             if (t.Contains("Lightning Resistance", StringComparison.OrdinalIgnoreCase) ||

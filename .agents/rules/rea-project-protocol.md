@@ -24,6 +24,7 @@ Before running domain-specific analysis, consult the master playbooks in the cen
    - Explicitly separate **Observations**, **Derivations/Inferences**, and **Unknowns** (`record_unknown`), and export session evidence to `evidence/` (`export_evidence_bundle`) before calling `close_binary`.
    - **REA MCP Windows Path Format**: `rea` tools validate `path` against `^\/` and resolve it relative to `C:\` on Windows. Always pass `/Users/<user>/...` (never `/mnt/c/...`, which resolves to `C:\mnt\c\...`).
    - **Large Native C++ Binary Fast-Path (`>=5 MB`)**: Avoid `rea` Ghidra `binary_overview` / `search_strings` on large unpacked native C++ DLLs (e.g., `ExiledBot2Free.dll`, `SoftMagic.dll`), as initial Ghidra auto-analysis can exceed the `3m0s` MCP timeout. Instead, use a Python PE/RIP-relative xref scan (`48 8D` / `4C 8D`, `modrm & 0xC7 == 0x05`) + targeted `rizin -q -c "s <va>; pd <n>"` (without `aaa`). For smaller binaries where `rea:search_strings` is used, pass `{"pattern": "..."}` (never `query`/`limit`).
+     - **`.pdata` Patch-Diff Fast-Path**: When diffing minor updates of large native C++ binaries (`>=5 MB`), extract PE `.pdata` `RUNTIME_FUNCTION` `(BeginAddress, EndAddress - BeginAddress)` tuples and diff function sizes with `difflib.SequenceMatcher` before disassembling only the changed VA ranges with `rizin -q -c "s <va>; pd <n>"`.
 2. **Use Local Knowledgebase & Evidence First**:
    - Before running expensive decompilation passes, consult:
      - [`knowledgebase/README.md`]() (Master index of SDK APIs, PoE2 memory offsets, and UI views)

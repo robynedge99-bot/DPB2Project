@@ -793,7 +793,7 @@ namespace ForbiddenRitesSuite.Bot
                 AreaId = "G3_town",
                 AreaName = "Ziggurat Encampment",
                 ParentWaypointAreaId = "G3_town",
-                QuestKeywords = new[] { "Servi", "Alva", "Ziggurat" },
+                QuestKeywords = new[] { "Servi", "Alva", "Oswald", "treasure hunters", "Ziggurat" },
                 PrimaryLandmark = "Northern Gate",
                 Description = "Talk to Servi & Alva, upgrade flasks, exit north to Jungle Ruins.",
                 IsTown = true
@@ -901,7 +901,7 @@ namespace ForbiddenRitesSuite.Bot
                 AreaId = "G3_8",
                 AreaName = "The Drowned City",
                 ParentWaypointAreaId = "G3_8",
-                QuestKeywords = new[] { "Drowned City" },
+                QuestKeywords = new[] { "Drowned City", "Sunken City", "lowered the water", "southwestern stairs", "find Alva", "base of the Ziggurat" },
                 PrimaryLandmark = "Apex of Filth",
                 Description = "Traverse The Drowned City -> enter Apex of Filth (or Molten Vault for Reforging).",
                 IsTown = false
@@ -2022,20 +2022,26 @@ namespace ForbiddenRitesSuite.Bot
                          ((!availableWps.Contains("G3_12") &&
                            !curAreaId.Equals("G3_12", StringComparison.OrdinalIgnoreCase) &&
                            !curAreaId.Equals("G3_6_2", StringComparison.OrdinalIgnoreCase) &&
-                           HasTurnInPhrase("Return to Alva") &&
+                           (HasTurnInPhrase("Return to Alva") || HasTurnInPhrase("find Alva") || HasTurnInPhrase("Talk to Alva")) &&
                            !HasFieldNpc("Alva")) ||
-                          HasTurnInPhrase("Return to the Ziggurat Encampment", "Speak to Doryani", "Talk to Doryani", "Return to Doryani")))
+                          HasTurnInPhrase("Return to the Ziggurat Encampment", "Return to the Encampment", "Speak to Doryani", "Talk to Doryani", "Return to Doryani", "Talk to Servi", "Speak to Servi", "Return to Servi")))
                     targetTownAreaId = "G3_town";
 
                 // Act 3 "Enter the Time Portal" / "Enter Utzaal in the past": route straight to Utzaal (G3_14)
                 // even if the UI QuestTracker omits it or a side quest mentions "Drowned City".
                 if (inAct3Scope && !availableWps.Contains("G3_14"))
                 {
+                    KeyValuePair<DatQuestWrapper, DatQuestStateWrapper> vaalKv = default;
+                    LokiPoe.InGameState.GetCurrentQuestStates()?.TryGetValue("SearchForTheVaalRepository", out vaalKv);
+                    string vaalProg = vaalKv.Value?.QuestProgressText ?? string.Empty;
+                    bool isSunkenCityReveal =
+                        vaalProg.Contains("Sunken City", StringComparison.OrdinalIgnoreCase) ||
+                        vaalProg.Contains("southwestern stairs", StringComparison.OrdinalIgnoreCase) ||
+                        vaalProg.Contains("lowered the water", StringComparison.OrdinalIgnoreCase);
                     bool timePortalReady = questTexts.Any(q => q.Contains("Time Portal", StringComparison.OrdinalIgnoreCase)) ||
-                        (LokiPoe.InGameState.GetCurrentQuestStates()?.TryGetValue("SearchForTheVaalRepository", out var vaalKv) == true &&
-                         vaalKv.Value != null && vaalKv.Value.Id != 0 && vaalKv.Value.Id != 255 &&
-                         ((vaalKv.Value.QuestProgressText ?? string.Empty).Contains("Time Portal", StringComparison.OrdinalIgnoreCase) ||
-                          (vaalKv.Value.QuestProgressText ?? string.Empty).Contains("Utzaal", StringComparison.OrdinalIgnoreCase)));
+                        (vaalKv.Value != null && vaalKv.Value.Id != 0 && vaalKv.Value.Id != 255 && !isSunkenCityReveal &&
+                         (vaalProg.Contains("Time Portal", StringComparison.OrdinalIgnoreCase) ||
+                          vaalProg.Contains("Utzaal", StringComparison.OrdinalIgnoreCase)));
                     if (timePortalReady)
                     {
                         var utzaalNode = AllActsRoute.FirstOrDefault(n => !n.IsTown && n.AreaId.Equals("G3_14", StringComparison.OrdinalIgnoreCase));
@@ -2388,7 +2394,8 @@ namespace ForbiddenRitesSuite.Bot
                     // or The Halani Gates (G2_3) / Risen King is still active and G2_12 is not unlocked.
                     if (string.Equals(node.AreaId, "G2_12", StringComparison.OrdinalIgnoreCase) &&
                         !availableWps.Contains("G2_12") &&
-                        (combinedText.Contains("Spires", StringComparison.OrdinalIgnoreCase) ||
+                        (string.Equals(curAreaId, "G2_9_2", StringComparison.OrdinalIgnoreCase) ||
+                         combinedText.Contains("Spires", StringComparison.OrdinalIgnoreCase) ||
                          combinedText.Contains("Tor Gul", StringComparison.OrdinalIgnoreCase) ||
                          combinedText.Contains("Garukhan", StringComparison.OrdinalIgnoreCase) ||
                          combinedText.Contains("Halani", StringComparison.OrdinalIgnoreCase) ||
@@ -2962,6 +2969,7 @@ namespace ForbiddenRitesSuite.Bot
                 string.Equals(areaId, "G2_9_2", StringComparison.OrdinalIgnoreCase) ||      // Spires of Deshar -> Caravan
                 string.Equals(areaId, "G2_13", StringComparison.OrdinalIgnoreCase) ||       // Trial of the Sekhemas -> Caravan/Deshar
                 // Act 3
+                string.Equals(areaId, "G3_2_2", StringComparison.OrdinalIgnoreCase) ||      // The Matlan Waterways -> Town (once drained, State=32)
                 string.Equals(areaId, "G3_4", StringComparison.OrdinalIgnoreCase) ||        // Venom Crypts -> Town
                 string.Equals(areaId, "G3_6_2", StringComparison.OrdinalIgnoreCase) ||      // Jiquani's Sanctum -> Town
                 string.Equals(areaId, "G3_7", StringComparison.OrdinalIgnoreCase) ||        // The Azak Bog -> Town
@@ -3343,7 +3351,35 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // Generic boss/quest dead-end side zones (e.g. P1_2, P1_5, P2_3, P3_4, G3_7, G3_9, G3_11, G2_10_2, G2_5_2, G2_7, G2_4_3, G2_9_2):
-            // Only treat as completed when a Unique boss corpse has settled in the zone (or when targetNode.IsTown / wpNode.StepIndex > currentNode.StepIndex, already handled above).
+            // Check quest completion for G3_7 (KillTheBogWitch State==0) so re-entering a cleared Azak Bog still fast-exits cleanly,
+            // or treat as completed when a Unique boss corpse has settled in the zone.
+            if (string.Equals(normalizedAreaId, "G3_2_2", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var qs = LokiPoe.InGameState.GetCurrentQuestStates();
+                    if (qs != null && qs.TryGetValue("SearchForTheVaalRepository", out var vaalQ) &&
+                        vaalQ.Value != null && (vaalQ.Value.Id == 32 || vaalQ.Value.Id == 0))
+                    {
+                        return true;
+                    }
+                }
+                catch { }
+                return false;
+            }
+            if (string.Equals(normalizedAreaId, "G3_7", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var qs = LokiPoe.InGameState.GetCurrentQuestStates();
+                    if (qs != null && qs.TryGetValue("KillTheBogWitch", out var bogQuest) &&
+                        bogQuest.Value != null && bogQuest.Value.Id == 0)
+                    {
+                        return true;
+                    }
+                }
+                catch { }
+            }
             try
             {
                 bool uniqueBossDead = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
@@ -3743,6 +3779,8 @@ namespace ForbiddenRitesSuite.Bot
 
             if (curAreaId.Equals("G3_town", StringComparison.OrdinalIgnoreCase) &&
                 myPos.X < 1500 &&
+                LokiPoe.ObjectManager.Waypoint == null &&
+                (LokiPoe.InstanceInfo.AvailableWaypoints?.ContainsKey("G3_14") == true) &&
                 myPos.Distance(new Vector2i(469, 836)) <= 90f)
             {
                 // Present G3_town after opening the Time Portal has no Waypoint at {469, 836};
@@ -3991,6 +4029,19 @@ namespace ForbiddenRitesSuite.Bot
             string curAreaId = currentArea?.Id ?? string.Empty;
             uint currentHash = LokiPoe.LocalData.AreaHash;
 
+            bool isInPastAct3 =
+                (curAreaId.Equals("G3_town", StringComparison.OrdinalIgnoreCase) && LokiPoe.MyPosition.X >= 1500) ||
+                curAreaId.Equals("G3_14", StringComparison.OrdinalIgnoreCase) ||
+                curAreaId.Equals("G3_16", StringComparison.OrdinalIgnoreCase) ||
+                curAreaId.Equals("G3_17", StringComparison.OrdinalIgnoreCase);
+            if (!isInPastAct3 &&
+                (destinationAreaId.Equals("G3_14", StringComparison.OrdinalIgnoreCase) ||
+                 destinationAreaId.Equals("G3_16", StringComparison.OrdinalIgnoreCase) ||
+                 destinationAreaId.Equals("G3_17", StringComparison.OrdinalIgnoreCase)))
+            {
+                return WaypointTravelStatus.UnavailableOrFailed;
+            }
+
             var wp = LokiPoe.ObjectManager.Waypoint;
             if (wp == null || !wp.IsValid)
             {
@@ -4017,7 +4068,8 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             Vector2i myPos = LokiPoe.MyPosition;
-            if (myPos.Distance(wp.Position) > 16)
+            if (myPos.Distance(wp.Position) > 16 &&
+                (!LokiPoe.InGameState.WorldUi.IsOpened || myPos.Distance(wp.Position) > 45))
             {
                 if (LokiPoe.InGameState.WorldUi.IsOpened)
                 {

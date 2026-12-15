@@ -444,7 +444,9 @@ namespace ForbiddenRitesSuite.Bot
             if (!isTown)
             {
                 nearbyHostiles = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
-                    .Count(m => m != null && m.IsValid && !m.IsDead && m.IsHostile && m.Distance <= 45f && !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m));
+                    .Count(m => m != null && m.IsValid && !m.IsDead && m.IsHostile &&
+                                (m.Distance <= 55f || (m.Rarity >= Rarity.Unique && m.Distance <= 120f)) &&
+                                !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m));
                 if (nearbyHostiles > 0)
                     return false;
 
@@ -715,10 +717,20 @@ namespace ForbiddenRitesSuite.Bot
                     int oldFlaskId = charmPlan != null ? charmPlan.ReplacedItemLocalId : (eqFlask?.LocalId ?? -1);
                     mainControl.Pickup(flaskCandidate.LocalId);
                     await Humanizer.SleepRangeAsync(117, 188);
-                    if (charmPlan != null && charmPlan.TargetSlotIndex >= 3 && _charmControlProps[charmPlan.TargetSlotIndex] == null)
-                        flaskCtrl.PlaceCursorInto(charmPlan.BeltColumnX, 0, true, true);
-                    else
-                        flaskCtrl.PlaceCursorInto(true, true);
+                    try
+                    {
+                        if (charmPlan != null && charmPlan.TargetSlotIndex >= 3 && _charmControlProps[charmPlan.TargetSlotIndex] == null)
+                            flaskCtrl.PlaceCursorInto(charmPlan.BeltColumnX, 0, true, true);
+                        else
+                            flaskCtrl.PlaceCursorInto(true, true);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.WarnFormat("[AutoIdentifyAndEquipTask] PlaceCursorInto failed for '{0}' (CharmSlot={1}): {2}",
+                            fName, charmPlan != null ? charmPlan.TargetSlotIndex + 1 : 0, ex.Message);
+                        if (isCharm && charmPlan != null)
+                            _failedCharmSlotIndices.Add(charmPlan.TargetSlotIndex);
+                    }
                     await Humanizer.SleepRangeAsync(156, 250);
                     var cursorAfter = LokiPoe.InGameState.CursorItemOverlay.Item;
                     bool failedPlace = cursorAfter != null && string.Equals(cursorAfter.FullName ?? cursorAfter.Name, fName, StringComparison.OrdinalIgnoreCase);

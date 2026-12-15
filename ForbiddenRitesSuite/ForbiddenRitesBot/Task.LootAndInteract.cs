@@ -1355,7 +1355,10 @@ namespace ForbiddenRitesSuite.Bot
 
             try
             {
-                return await RunInternalAsync();
+                bool handled = await RunInternalAsync();
+                if (handled)
+                    ZoneExplorerTask.NotifyExternalTaskActive();
+                return handled;
             }
             catch (Exception ex) when (!BotManager.IsRunning || !LokiPoe.IsInGame || !LokiPoe.ProcessHookManager.IsEnabled ||
                                        (ex.Message != null && ex.Message.Contains("SoftMagic", StringComparison.OrdinalIgnoreCase)))
@@ -1373,6 +1376,38 @@ namespace ForbiddenRitesSuite.Bot
             // Yield to NpcDialogTask if RewardUi is open
             if (LokiPoe.InGameState.RewardUi.IsOpened)
                 return false;
+
+            // Jamanra Phase 2 post-defeat execution: interact with Sekhema Asala when MatriarchMurderMarker is active
+            try
+            {
+                bool hasMurderMarker = LokiPoe.ObjectManager.Objects.Any(o =>
+                    o != null && o.IsValid && o.Distance <= 120f &&
+                    o.Metadata != null && o.Metadata.Contains("MatriarchMurderMarker", StringComparison.OrdinalIgnoreCase));
+                if (hasMurderMarker)
+                {
+                    var asala = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                        .FirstOrDefault(m => m != null && m.IsValid && !m.IsDead && m.IsTargetable &&
+                                             m.Reaction == Reaction.Npc && m.Distance <= 120f &&
+                                             m.Metadata != null && m.Metadata.Contains("MarakethMatriarchDreadnought", StringComparison.OrdinalIgnoreCase));
+                    if (asala != null)
+                    {
+                        if (asala.Distance > 20f)
+                        {
+                            Log.InfoFormat("[LootAndInteractTask] Moving to Sekhema Asala to execute Jamanra ({0:F1}f)...", asala.Distance);
+                            PlayerMoverManager.Current?.MoveTowards(asala.Position);
+                            await Coroutine.Sleep(150);
+                            return true;
+                        }
+                        Log.Info("[LootAndInteractTask] Interacting with Sekhema Asala to execute Jamanra and wait for loot...");
+                        if (await Coroutines.InteractWith(asala))
+                        {
+                            await Coroutine.Sleep(3500);
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
 
             uint currentHash = LokiPoe.LocalData.AreaHash;
             SyncAreaHash(currentHash);
@@ -1874,7 +1909,9 @@ namespace ForbiddenRitesSuite.Bot
                         else
                         {
                             bool isKeyPedestal = qMeta.Contains("KeyPedestal", StringComparison.OrdinalIgnoreCase) ||
-                                                 qName.Contains("Stone Altar", StringComparison.OrdinalIgnoreCase);
+                                                 qName.Contains("Stone Altar", StringComparison.OrdinalIgnoreCase) ||
+                                                 qMeta.Contains("MachinariumGeneratorButton", StringComparison.OrdinalIgnoreCase) ||
+                                                 qName.Contains("Generator", StringComparison.OrdinalIgnoreCase);
 
                             bool alreadyDone = IsStateMachineActivated(priorityQuestObj) ||
                                                !priorityQuestObj.IsTargetable ||
@@ -1898,11 +1935,42 @@ namespace ForbiddenRitesSuite.Bot
 
                             Log.InfoFormat("[LootAndInteractTask] Interacting with priority quest mechanism '{0}' ({1}) at dist={2:F1} (attempt {3}/2).",
                                 qName, qMeta, qDist, tries);
-                            await Coroutines.InteractWith(priorityQuestObj, false);
+                            bool interactOk = await Coroutines.InteractWith(priorityQuestObj, false);
                             await Coroutine.Sleep(350);
 
+                            if (isKeyPedestal &&
+                                LokiPoe.IsInGame && LokiPoe.Me != null && !LokiPoe.Me.IsDead &&
+                                LokiPoe.ProcessHookManager.IsEnabled &&
+                                priorityQuestObj.IsValid && priorityQuestObj.IsTargetable &&
+                                !IsStateMachineActivated(priorityQuestObj))
+                            {
+                                int clickX = -1, clickY = -1;
+                                var icw = priorityQuestObj.InteractCenterWorld;
+                                if (icw.X == 0 && icw.Y == 0 && icw.Z == 0)
+                                {
+                                    float wx = priorityQuestObj.Position.X * 10.869565f;
+                                    float wy = priorityQuestObj.Position.Y * 10.869565f;
+                                    float wz = LokiPoe.ClientFunctions.GetHeightAt(priorityQuestObj.Position.X, priorityQuestObj.Position.Y) + 40f;
+                                    LokiPoe.ClientFunctions.WorldToScreen(wx, wy, wz, out clickX, out clickY);
+                                }
+                                else
+                                {
+                                    LokiPoe.ClientFunctions.WorldToScreen(icw.X, icw.Y, icw.Z, out clickX, out clickY);
+                                }
+
+                                if (clickX > 0 && clickY > 0)
+                                {
+                                    Log.InfoFormat("[LootAndInteractTask] KeyPedestal fallback click (interactOk={0}) at screen ({1}, {2}) for '{3}'.",
+                                        interactOk, clickX, clickY, qName);
+                                    MouseManager.SetMousePosition(new Vector2i(clickX, clickY), false);
+                                    await Coroutine.Sleep(60);
+                                    MouseManager.ClickLMB(clickX, clickY);
+                                    await Coroutine.Sleep(350);
+                                }
+                            }
+
                             bool activatedAfter = false;
-                            int pollTries = isTerrainLever ? 10 : 1;
+                            int pollTries = isTerrainLever ? 10 : (isKeyPedestal ? 6 : 1);
                             for (int p = 0; p < pollTries; p++)
                             {
                                 if (!LokiPoe.IsInGame || LokiPoe.Me == null)
@@ -1931,11 +1999,15 @@ namespace ForbiddenRitesSuite.Bot
                                 _blacklistedIds.Add(qId);
                                 _permanentlyActivatedCheckpoints.Add(qId);
                                 _attemptCounts.Remove(qId);
-                                if (isTerrainLever)
+                                if (isTerrainLever || isKeyPedestal)
                                 {
-                                    await Coroutine.Sleep(isBossPlatformLever ? 4500 : 2500);
-                                    ExilePather.Reload(true);
-                                    Log.InfoFormat("[LootAndInteractTask] Reloaded ExilePather after activating terrain mechanism '{0}' ({1}).", qName, qMeta);
+                                    await Coroutine.Sleep(isBossPlatformLever ? 4500 : (isKeyPedestal ? 800 : 2500));
+                                    if (BotManager.IsRunning && LokiPoe.IsInGame && LokiPoe.Me != null &&
+                                        !LokiPoe.StateManager.IsAreaLoadingStateActive && LokiPoe.LocalData.AreaHash != 0)
+                                    {
+                                        ExilePather.Reload(true);
+                                        Log.InfoFormat("[LootAndInteractTask] Reloaded ExilePather after activating terrain mechanism '{0}' ({1}).", qName, qMeta);
+                                    }
                                 }
                             }
                             else if (tries >= 2)
@@ -2324,12 +2396,29 @@ namespace ForbiddenRitesSuite.Bot
             if (!hasNearbyHostile45 && !wispTetherActive && !classicWaveActive && !activeRuneshapeNearby && !deliriumFogSprint && _pendingBacktrackPois.Count > 0)
             {
                 bool inMapBacktrack = LokiPoe.CurrentWorldArea?.IsMap == true;
+                Vector2i fwdSegStart = Vector2i.Zero;
+                Vector2i fwdSegEnd = Vector2i.Zero;
+                bool hasForwardSeg = !inMapBacktrack && ZoneExplorerTask.TryGetActiveForwardSegment(out fwdSegStart, out fwdSegEnd);
                 var eligibleBacktrackPois = _pendingBacktrackPois
                     .Where(kvp =>
                     {
                         if (_blacklistedIds.Contains(kvp.Key) || IsTemporarilyUnreachable(kvp.Key) ||
                             IsFieldDroppedTrash(kvp.Value.Label, kvp.Value.Pos))
                             return false;
+                        if (!inMapBacktrack)
+                        {
+                            bool isPriorityItem = kvp.Value.Label != null &&
+                                (kvp.Value.Label.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
+                                 kvp.Value.Label.Contains("Unique", StringComparison.OrdinalIgnoreCase));
+                            if (!isPriorityItem)
+                            {
+                                if (kvp.Value.Pos.Distance(myPosForInteract) > 45f)
+                                    return false;
+                                if (hasForwardSeg &&
+                                    !Layer0ExplorationGrid.IsInForwardCorridor(fwdSegStart, fwdSegEnd, kvp.Value.Pos, 45f))
+                                    return false;
+                            }
+                        }
                         if (inMapBacktrack &&
                             kvp.Key != _activeBacktrackPoiId &&
                             kvp.Value.Pos.Distance(myPosForInteract) > 160f &&
@@ -4007,10 +4096,15 @@ namespace ForbiddenRitesSuite.Bot
                    meta.Contains("Ritual", StringComparison.OrdinalIgnoreCase) ||
                    meta.Contains("Abyss", StringComparison.OrdinalIgnoreCase) ||
                    meta.Contains("Vaal", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("Conquerors", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("Supply", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("Treasury", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Strongbox", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Relic", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Vault", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Supply", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Treasury", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Vaal", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Vessel", StringComparison.OrdinalIgnoreCase);
         }
@@ -4437,6 +4531,7 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         if (st != null &&
                             (st.Name.Equals("activated", StringComparison.OrdinalIgnoreCase) ||
+                             st.Name.Equals("activate", StringComparison.OrdinalIgnoreCase) ||
                              st.Name.Equals("active", StringComparison.OrdinalIgnoreCase) ||
                              st.Name.Equals("is_activated", StringComparison.OrdinalIgnoreCase) ||
                              st.Name.Equals("checkpoint_state", StringComparison.OrdinalIgnoreCase) ||
@@ -4869,9 +4964,9 @@ namespace ForbiddenRitesSuite.Bot
             if (name.Equals("Orb of Alchemy", StringComparison.OrdinalIgnoreCase)) return 0.15 * stack;
             if (name.Equals("Regal Orb", StringComparison.OrdinalIgnoreCase)) return 0.10 * stack;
             if (name.Equals("Glassblower's Bauble", StringComparison.OrdinalIgnoreCase)) return 0.20 * stack;
-            if (name.Equals("Greater Jeweller's Orb", StringComparison.OrdinalIgnoreCase)) return 4.0 * stack;
+            if (name.Equals("Greater Jeweller's Orb", StringComparison.OrdinalIgnoreCase)) return 8.0 * stack;
             if (name.Equals("Perfect Jeweller's Orb", StringComparison.OrdinalIgnoreCase)) return 60.0 * stack;
-            if (name.Equals("Lesser Jeweller's Orb", StringComparison.OrdinalIgnoreCase)) return 0.10 * stack;
+            if (name.Equals("Lesser Jeweller's Orb", StringComparison.OrdinalIgnoreCase)) return 2.0 * stack;
             if (name.Contains("Exalted", StringComparison.OrdinalIgnoreCase)) return 1.0 * stack;
             if (name.Contains("Divine", StringComparison.OrdinalIgnoreCase)) return 50.0 * stack;
 

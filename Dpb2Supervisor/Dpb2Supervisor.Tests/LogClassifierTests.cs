@@ -23,6 +23,8 @@ public class LogClassifierTests
     [InlineData("CoroutineUnhandledException: NormalTermination")]
     [InlineData("BotManager - [Stop] Stopping bot cleanly")]
     [InlineData("2026-11-21 15:08:30,012 [53] DEBUG Logger - [ZoneExplorerTask] Suppressing shutdown/auth exception: RecastManaged requires a current SoftMagic authorization.")]
+    [InlineData("2026-12-14 18:10:00,000 [12] ERROR Logger - [ExilePather] Pathfinder creation returned null")]
+    [InlineData("2026-12-14 18:10:01,000 [12] ERROR Logger - System.IO.IOException: The process cannot access the file '.dreamupdate\\maintenance.lock' because it is being used by another process.")]
     [InlineData("2026-11-14 08:00:00 [Info] Entered Clearfell")]
     public void Classify_IgnoresBenignAndNormalStopLines(string line)
     {

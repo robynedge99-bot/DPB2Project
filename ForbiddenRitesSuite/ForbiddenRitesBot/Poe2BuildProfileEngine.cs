@@ -29,6 +29,19 @@ namespace ForbiddenRitesSuite.Bot
         public int Priority { get; set; } = 100;
     }
 
+    public sealed class BuildProfileHostGemPlan
+    {
+        public string SkillName { get; set; } = string.Empty;
+        public List<string> Aliases { get; set; } = new List<string>();
+        public int WeaponSet { get; set; } = 1;
+        public int PreferredSlot { get; set; } = -1;
+        public int Priority { get; set; } = 100;
+        public int MinLevel { get; set; } = 1;
+        public bool IsSpiritSkill { get; set; }
+        public int SpiritCost { get; set; }
+        public List<string> TargetSupports { get; set; } = new List<string>();
+    }
+
     public sealed class BuildProfileStage
     {
         public string StageName { get; set; } = "Campaign";
@@ -40,7 +53,11 @@ namespace ForbiddenRitesSuite.Bot
         public List<string> PreferredWeaponClasses { get; set; } = new List<string>();
         public string PreferredArmourDefense { get; set; } = "EnergyShield";
         public string CombatStyle { get; set; } = string.Empty;
+        public List<string> PassiveTargetNotables { get; set; } = new List<string>();
+        public List<string> WeaponSet1Notables { get; set; } = new List<string>();
+        public List<string> WeaponSet2Notables { get; set; } = new List<string>();
         public List<BuildProfileSkillPriority> SkillPriority { get; set; } = new List<BuildProfileSkillPriority>();
+        public List<BuildProfileHostGemPlan> BuildGemPlan { get; set; } = new List<BuildProfileHostGemPlan>();
         public Dictionary<string, Dictionary<string, double>> SlotMinGates { get; set; } = new Dictionary<string, Dictionary<string, double>>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, double> StatWeights { get; set; } = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
     }
@@ -54,6 +71,9 @@ namespace ForbiddenRitesSuite.Bot
         public string CombatStyle { get; set; } = string.Empty;
         public List<BuildProfileSkillPriority> SkillPriority { get; set; } = new List<BuildProfileSkillPriority>();
         public List<string> PassiveTargetNotables { get; set; } = new List<string>();
+        public List<string> WeaponSet1Notables { get; set; } = new List<string>();
+        public List<string> WeaponSet2Notables { get; set; } = new List<string>();
+        public List<BuildProfileHostGemPlan> BuildGemPlan { get; set; } = new List<BuildProfileHostGemPlan>();
         public List<string> ExcludedPassives { get; set; } = new List<string>();
         public List<ushort> ExcludedPassiveGraphIds { get; set; } = new List<ushort>();
         public List<BuildProfileStage> Stages { get; set; } = new List<BuildProfileStage>();
@@ -68,6 +88,8 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
         private static string _loadedProfileName = string.Empty;
         private static BuildProfileDocument _loadedProfile;
+
+        public static BuildProfileDocument GetActiveBuildProfile() => _loadedProfile;
         private static DateTime _lastLoadAttemptUtc = DateTime.MinValue;
 
         private static BuildProfileDocument _testingProfileOverride;

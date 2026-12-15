@@ -30,6 +30,11 @@ namespace ForbiddenRitesSuite.Bot
             public bool CompletedSubArea { get; set; }
             public bool VisitedVaalHub { get; set; }
             public bool DeliriumFinished { get; set; }
+            public HashSet<int> VisitedTransitionIds { get; set; } = new HashSet<int>();
+            public List<int[]> BlacklistedForwardLandmarks { get; set; } = new List<int[]>();
+            public string ExploredLayer0MaskB64 { get; set; }
+            public int Layer0Cols { get; set; }
+            public int Layer0Rows { get; set; }
         }
 
         private sealed class LegacyBreadcrumbsEntry
@@ -39,7 +44,7 @@ namespace ForbiddenRitesSuite.Bot
             public List<int[]> Landmarks { get; set; }
         }
 
-        private const int MaxPersistedAreas = 4;
+        private const int MaxPersistedAreas = 16;
         private static readonly object SyncRoot = new object();
         private static readonly Stopwatch SaveDebounceSw = Stopwatch.StartNew();
         private static Dictionary<uint, PersistedMapState> _cache;
@@ -134,6 +139,8 @@ namespace ForbiddenRitesSuite.Bot
             state.CompletedRemnantPositions ??= new List<int[]>();
             state.DetonatedClassicCenters ??= new List<int[]>();
             state.FailedClassicCenters ??= new List<int[]>();
+            state.VisitedTransitionIds ??= new HashSet<int>();
+            state.BlacklistedForwardLandmarks ??= new List<int[]>();
         }
 
         public static PersistedMapState GetOrCreate(uint areaHash)
@@ -152,6 +159,7 @@ namespace ForbiddenRitesSuite.Bot
                 else
                 {
                     NormalizeStateLocked(state);
+                    state.UpdatedUtcTicks = DateTime.UtcNow.Ticks;
                 }
                 return state;
             }
@@ -169,6 +177,7 @@ namespace ForbiddenRitesSuite.Bot
                 if (_cache.TryGetValue(areaHash, out var found) && found != null)
                 {
                     NormalizeStateLocked(found);
+                    found.UpdatedUtcTicks = DateTime.UtcNow.Ticks;
                     state = found;
                     return true;
                 }
@@ -245,7 +254,9 @@ namespace ForbiddenRitesSuite.Bot
             IEnumerable<Vector2i> visited,
             IEnumerable<Vector2i> landmarks,
             IEnumerable<Vector2i> unreachable,
-            bool force = false)
+            bool force = false,
+            IEnumerable<int> visitedTransitionIds = null,
+            IEnumerable<Vector2i> blacklistedForwardLandmarks = null)
         {
             if (areaHash == 0)
                 return;
@@ -263,6 +274,35 @@ namespace ForbiddenRitesSuite.Bot
                 if (unreachable != null)
                     state.Unreachable = DeduplicatePositions(unreachable, 12f);
 
+                if (visitedTransitionIds != null)
+                {
+                    foreach (int tid in visitedTransitionIds)
+                    {
+                        if (tid != 0)
+                            state.VisitedTransitionIds.Add(tid);
+                    }
+                }
+
+                if (blacklistedForwardLandmarks != null)
+                    state.BlacklistedForwardLandmarks = DeduplicatePositions(blacklistedForwardLandmarks, 12f);
+
+                state.UpdatedUtcTicks = DateTime.UtcNow.Ticks;
+                _dirty = true;
+                WriteToDiskLocked(force);
+            }
+        }
+
+        public static void SaveLayer0ExploredMask(uint areaHash, int cols, int rows, byte[] mask, bool force = false)
+        {
+            if (areaHash == 0 || cols <= 0 || rows <= 0 || mask == null || mask.Length == 0)
+                return;
+
+            lock (SyncRoot)
+            {
+                var state = GetOrCreate(areaHash);
+                state.Layer0Cols = cols;
+                state.Layer0Rows = rows;
+                state.ExploredLayer0MaskB64 = Convert.ToBase64String(mask);
                 state.UpdatedUtcTicks = DateTime.UtcNow.Ticks;
                 _dirty = true;
                 WriteToDiskLocked(force);

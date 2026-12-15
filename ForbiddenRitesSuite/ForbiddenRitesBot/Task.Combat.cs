@@ -321,7 +321,10 @@ namespace ForbiddenRitesSuite.Bot
 
             try
             {
-                return await RunInternalAsync();
+                bool handled = await RunInternalAsync();
+                if (handled)
+                    ZoneExplorerTask.NotifyExternalTaskActive();
+                return handled;
             }
             catch (Exception ex) when (!BotManager.IsRunning || !LokiPoe.IsInGame || !LokiPoe.ProcessHookManager.IsEnabled ||
                                        (ex.Message != null && ex.Message.Contains("SoftMagic", StringComparison.OrdinalIgnoreCase)))
@@ -333,6 +336,7 @@ namespace ForbiddenRitesSuite.Bot
 
         private async Task<bool> RunInternalAsync()
         {
+            var combatProfSw = Stopwatch.StartNew();
             if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
                 return false;
 
@@ -642,7 +646,7 @@ namespace ForbiddenRitesSuite.Bot
                         var em = liveMonsters[i];
                         if (em.Distance <= 38f)
                             within38Count++;
-                        if (em.Distance <= 24f ||
+                        if (em.Distance <= 36f ||
                             (closedBossSpikeGate && em.Rarity == Rarity.Unique && em.Distance <= 250f) ||
                             (em.Rarity >= Rarity.Rare && em.Distance <= rareCeiling) ||
                             (!onXpPace && em.Rarity >= Rarity.Magic && em.Distance <= 70f))
@@ -651,7 +655,7 @@ namespace ForbiddenRitesSuite.Bot
                             break;
                         }
                     }
-                    if (!shouldEngageSpeedrun && within38Count >= 5)
+                    if (!shouldEngageSpeedrun && within38Count >= 3)
                         shouldEngageSpeedrun = true;
 
                     if (!shouldEngageSpeedrun)
@@ -682,9 +686,32 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
+            bool inEndgameMap = LokiPoe.CurrentWorldArea?.IsMap == true;
+            bool inCampaignTransit = !inEndgameMap &&
+                !inFarmZone &&
+                !AtlasProgressionService.IsEndgameLeagueSubArea(LokiPoe.CurrentWorldArea) &&
+                !closedBossSpikeGate &&
+                prisonerName == null;
+            Vector2i fwdSegStart = Vector2i.Zero;
+            Vector2i fwdSegEnd = Vector2i.Zero;
+            bool hasForwardSeg = inCampaignTransit && ZoneExplorerTask.TryGetActiveForwardSegment(out fwdSegStart, out fwdSegEnd);
+            if (hasForwardSeg && liveMonsters.Count > 0)
+            {
+                bool isHybridOrCiCorridor = LokiPoe.Me.EnergyShieldMax >= LokiPoe.Me.MaxHealth * 0.4f;
+                bool lowHpCorridor = LokiPoe.Me.HealthPercent <= 65f || (isHybridOrCiCorridor && LokiPoe.Me.EnergyShieldPercent <= 30f);
+                if (!lowHpCorridor && !IsFreythornQuestZone())
+                {
+                    int preCorridorCount = liveMonsters.Count;
+                    liveMonsters = liveMonsters
+                        .Where(m => IsInCampaignCorridor(myPos, m.Position, fwdSegStart, fwdSegEnd, true, m.Rarity))
+                        .ToList();
+                    if (preCorridorCount > 0 && liveMonsters.Count == 0)
+                        return false;
+                }
+            }
+
             // Endgame Map Straggler Skip: skip isolated 1-3 Rarity.Normal stragglers (> 20f) so mapping stays fast and fluid,
             // EXCEPT inside an active Ritual arena or closed Boss gate where every mob must die to drop the barrier.
-            bool inEndgameMap = LokiPoe.CurrentWorldArea?.IsMap == true;
             if (inEndgameMap &&
                 !ZoneExplorerTask.IsActiveRitualArena(myPos) &&
                 !closedBossSpikeGate &&
@@ -700,7 +727,14 @@ namespace ForbiddenRitesSuite.Bot
                     return false;
             }
 
+            long preRoutineMs = combatProfSw.ElapsedMilliseconds;
             var res = await routine.Logic(new Logic("hook_combat", this));
+            long routineMs = combatProfSw.ElapsedMilliseconds - preRoutineMs;
+            if (combatProfSw.ElapsedMilliseconds >= 500)
+            {
+                Log.WarnFormat("[CombatTask] Slow combat breakdown: total={0}ms (pre={1}ms, routine={2}ms, res={3}, monsters={4}).",
+                    combatProfSw.ElapsedMilliseconds, preRoutineMs, routineMs, res, liveMonsters.Count);
+            }
             if (res == LogicResult.Provided)
                 return true;
 
@@ -841,6 +875,24 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             return false;
+        }
+
+        public static bool IsInCampaignCorridor(
+            Vector2i myPos,
+            Vector2i monsterPos,
+            Vector2i segStart,
+            Vector2i segEnd,
+            bool hasActiveSegment,
+            Rarity rarity)
+        {
+            float dist = myPos.Distance(monsterPos);
+            if (dist <= 45f)
+                return true;
+            if (rarity == Rarity.Unique && dist <= 90f)
+                return true;
+            if (!hasActiveSegment || segStart == segEnd)
+                return true;
+            return Layer0ExplorationGrid.DistancePointToSegment(monsterPos, segStart, segEnd) <= 35f;
         }
 
         public static bool IsDeliriumFogSprintPullEligible(Rarity rarity, float distance, bool isRogueExile)

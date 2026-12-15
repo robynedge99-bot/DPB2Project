@@ -39,6 +39,12 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly Dictionary<uint, (Stopwatch Sw, int CooldownMs)> _failedBindCooldowns = new Dictionary<uint, (Stopwatch, int)>();
         private static uint _lastAreaHash;
 
+        internal static void RequestRebind()
+        {
+            _failedBindCooldowns.Clear();
+            AppDomain.CurrentDomain.SetData("ForbiddenRites_ForceRebindSkillBar", true);
+        }
+
         private sealed class PrioritySkillSpec
         {
             public string Label { get; set; }
@@ -51,17 +57,17 @@ namespace ForbiddenRitesSuite.Bot
         {
             new PrioritySkillSpec { Label = "Essence Drain", Aliases = new[] { "Essence Drain", "Siphon", "EssenceDrain" }, PreferredSlot = 1 },
             new PrioritySkillSpec { Label = "Contagion", Aliases = new[] { "Contagion" }, PreferredSlot = 2 },
-            new PrioritySkillSpec { Label = "Unearth", Aliases = new[] { "Unearth", "BoneCone" }, PreferredSlot = 3 },
+            new PrioritySkillSpec { Label = "Despair", Aliases = new[] { "Despair" }, PreferredSlot = 3 },
             new PrioritySkillSpec { Label = "Temporal Chains", Aliases = new[] { "Temporal Chains", "TemporalChains" }, PreferredSlot = 5 },
-            new PrioritySkillSpec { Label = "Despair", Aliases = new[] { "Despair" }, PreferredSlot = 6 },
+            new PrioritySkillSpec { Label = "Unearth", Aliases = new[] { "Unearth", "BoneCone" }, PreferredSlot = 6 },
             new PrioritySkillSpec { Label = "Dark Effigy", Aliases = new[] { "Dark Effigy", "GenericDeployTotem", "DarkEffigy" }, PreferredSlot = 7 },
             new PrioritySkillSpec { Label = "Sigil of Power", Aliases = new[] { "Sigil of Power", "SigilOfPower", "CircleOfPower" }, PreferredSlot = 4 },
-            new PrioritySkillSpec { Label = "Soul Extraction", Aliases = new[] { "Soul Extraction", "SoulExtraction" }, PreferredSlot = 9 },
+            new PrioritySkillSpec { Label = "Entangle", Aliases = new[] { "Entangle" }, PreferredSlot = 9 },
+            new PrioritySkillSpec { Label = "Soul Extraction", Aliases = new[] { "Soul Extraction", "SoulExtraction" }, PreferredSlot = 10 },
             new PrioritySkillSpec { Label = "Profane Ritual", Aliases = new[] { "Profane Ritual", "ProfaneRitual" }, PreferredSlot = 11 },
-            new PrioritySkillSpec { Label = "Frost Bomb", Aliases = new[] { "Frost Bomb", "FrostBomb" }, PreferredSlot = 9 },
+            new PrioritySkillSpec { Label = "Frost Bomb", Aliases = new[] { "Frost Bomb", "FrostBomb" }, PreferredSlot = 12 },
             new PrioritySkillSpec { Label = "Convalescence", Aliases = new[] { "Convalescence" }, PreferredSlot = 10 },
             new PrioritySkillSpec { Label = "Bone Offering", Aliases = new[] { "Bone Offering", "BoneOffering" }, PreferredSlot = 11 },
-            new PrioritySkillSpec { Label = "Entangle", Aliases = new[] { "Entangle" }, PreferredSlot = 12 },
             new PrioritySkillSpec { Label = "Power Siphon", Aliases = new[] { "Power Siphon", "PowerSiphon" }, PreferredSlot = 8 },
             // Early Act 1 starter fallback skills (only used if primary slots aren't holding core chaos skills)
             new PrioritySkillSpec { Label = "Bone Blast", Aliases = new[] { "Bone Blast", "BoneBlast" }, PreferredSlot = 1, IsEarlyFallback = true },
@@ -179,7 +185,7 @@ namespace ForbiddenRitesSuite.Bot
                 SafeFlag(() => s.SupportsMinionCount) ||
                 SafeFlag(() => s.SpiritReservation > 0) ||
                 SafeFlag(() => s.SpiritReservationPercent > 0) ||
-                SafeFlag(() => s.IsManaReserving))
+                (!SafeFlag(() => s.CanBeAssignedToSkillBar) && SafeFlag(() => s.IsManaReserving)))
             {
                 return true;
             }
@@ -251,6 +257,14 @@ namespace ForbiddenRitesSuite.Bot
                 if (atSlot != null && atSlot.Id != 0 && MatchesAnyAlias(atSlot, aliases))
                     return true;
             }
+
+            // Weapon Set 2 skills (e.g. Sigil of Power) may not appear on active Set 1 SkillBarHud.Slot(1..13)
+            bool isSet2Skill = aliases != null && aliases.Any(a =>
+                a.Contains("Sigil of Power", StringComparison.OrdinalIgnoreCase) ||
+                a.Contains("SigilOfPower", StringComparison.OrdinalIgnoreCase) ||
+                a.Contains("CircleOfPower", StringComparison.OrdinalIgnoreCase));
+            if (!isSet2Skill)
+                return false;
 
             var skills = LokiPoe.InGameState.SkillBarHud.Skills;
             if (skills == null) return false;
@@ -379,20 +393,26 @@ namespace ForbiddenRitesSuite.Bot
                 if (IsSkillAlreadyBoundAnywhere(aliases))
                     continue;
 
-                var candidate = skills.FirstOrDefault(s =>
-                {
-                    if (s == null || s.Id == 0 || IsBindOnCooldown(s.Id))
-                        return false;
-                    if (s.Slot > 0 && s.Slot <= 13)
-                        return false;
-                    if (s.Slots != null && s.Slots.Any(sl => sl >= 1 && sl <= 13))
-                        return false;
-                    if (IsPassiveOrSpiritOrCommandSkill(s))
-                        return false;
-                    if (!(s.IsCastable || s.CanUse(false, true, true)))
-                        return false;
-                    return MatchesAnyAlias(s, aliases);
-                });
+                var candidate = skills
+                    .Where(s =>
+                    {
+                        if (s == null || s.Id == 0 || IsBindOnCooldown(s.Id))
+                            return false;
+                        if (s.Slot > 0 && s.Slot <= 13)
+                            return false;
+                        if (s.Slots != null && s.Slots.Any(sl => sl >= 1 && sl <= 13))
+                            return false;
+                        if (IsPassiveOrSpiritOrCommandSkill(s))
+                            return false;
+                        if (!s.CanBeAssignedToSkillBar && !(s.IsCastable || s.CanUse(false, true, true)))
+                            return false;
+                        return MatchesAnyAlias(s, aliases);
+                    })
+                    .OrderBy(s => s.CanBeAssignedToSkillBar ? 0 : 1)
+                    .ThenBy(s => spec.Label.Equals("Sigil of Power", StringComparison.OrdinalIgnoreCase)
+                        ? (s.WeaponSet == 2 ? 0 : 1)
+                        : (s.WeaponSet == 1 ? 0 : 1))
+                    .FirstOrDefault();
 
                 if (candidate == null)
                     continue;
@@ -445,20 +465,26 @@ namespace ForbiddenRitesSuite.Bot
                 if (IsSkillAlreadyBoundAnywhere(aliases))
                     continue;
 
-                var candidate = skills.FirstOrDefault(s =>
-                {
-                    if (s == null || s.Id == 0 || IsBindOnCooldown(s.Id))
-                        return false;
-                    if (s.Slot > 0 && s.Slot <= 13)
-                        return false;
-                    if (s.Slots != null && s.Slots.Any(sl => sl >= 1 && sl <= 13))
-                        return false;
-                    if (IsPassiveOrSpiritOrCommandSkill(s))
-                        return false;
-                    if (!(s.IsCastable || s.CanUse(false, true, true)))
-                        return false;
-                    return MatchesAnyAlias(s, aliases);
-                });
+                var candidate = skills
+                    .Where(s =>
+                    {
+                        if (s == null || s.Id == 0 || IsBindOnCooldown(s.Id))
+                            return false;
+                        if (s.Slot > 0 && s.Slot <= 13)
+                            return false;
+                        if (s.Slots != null && s.Slots.Any(sl => sl >= 1 && sl <= 13))
+                            return false;
+                        if (IsPassiveOrSpiritOrCommandSkill(s))
+                            return false;
+                        if (!s.CanBeAssignedToSkillBar && !(s.IsCastable || s.CanUse(false, true, true)))
+                            return false;
+                        return MatchesAnyAlias(s, aliases);
+                    })
+                    .OrderBy(s => s.CanBeAssignedToSkillBar ? 0 : 1)
+                    .ThenBy(s => spec.Label.Equals("Sigil of Power", StringComparison.OrdinalIgnoreCase)
+                        ? (s.WeaponSet == 2 ? 0 : 1)
+                        : (s.WeaponSet == 1 ? 0 : 1))
+                    .FirstOrDefault();
 
                 if (candidate == null)
                     continue;
@@ -544,8 +570,15 @@ namespace ForbiddenRitesSuite.Bot
                  !(LokiPoe.InGameState.NpcDialogUi.Title ?? string.Empty).Contains("Renly", StringComparison.OrdinalIgnoreCase)))
                 return false;
 
-            if (_runSw.ElapsedMilliseconds < 2500)
+            bool forceRebind = AppDomain.CurrentDomain.GetData("ForbiddenRites_ForceRebindSkillBar") is bool fb && fb;
+            if (forceRebind)
+            {
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_ForceRebindSkillBar", null);
+            }
+            else if (_runSw.ElapsedMilliseconds < 2500)
+            {
                 return false;
+            }
             _runSw.Restart();
 
             if (!LokiPoe.InGameState.SkillBarHud.IsSkillSelectorOpen &&
