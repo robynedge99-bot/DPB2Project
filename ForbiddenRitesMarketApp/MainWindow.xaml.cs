@@ -235,7 +235,7 @@ namespace ForbiddenRitesMarketApp
 
         private async Task RunUpgradeSearchAsync(EquippedSlotSnapshot slot)
         {
-            if (_isSearching || _snapshot == null) return;
+            if (_isSearching || _snapshot == null || slot == null || string.IsNullOrWhiteSpace(slot.TradeCategory)) return;
             _isSearching = true;
             SetSearchButtonsEnabled(false);
 
@@ -323,7 +323,16 @@ namespace ForbiddenRitesMarketApp
                 await _rates.RefreshAsync(league);
                 var allRanked = new List<CandidateUpgradeResult>();
                 var allStaged = new List<StagedUpgradeAlert>();
-                var weakest3 = _snapshot.EquippedSlots.OrderBy(s => s.EquippedScore).Take(3).ToList();
+                var weakest3 = _snapshot.EquippedSlots
+                    .Where(s => s != null && !string.IsNullOrWhiteSpace(s.TradeCategory))
+                    .OrderBy(s => s.EquippedScore)
+                    .Take(3)
+                    .ToList();
+                if (weakest3.Count == 0)
+                {
+                    SetLog("No searchable equipped slots with a Trade2 category.");
+                    return;
+                }
 
                 foreach (var slot in weakest3)
                 {
@@ -405,7 +414,10 @@ namespace ForbiddenRitesMarketApp
                 string league = GetSelectedLeague();
 
                 await _rates.RefreshAsync(league);
-                var defaultSlot = _snapshot.EquippedSlots.OrderBy(s => s.EquippedScore).FirstOrDefault() ?? new EquippedSlotSnapshot { SlotName = "TargetUnique" };
+                var defaultSlot = _snapshot.EquippedSlots
+                    .Where(s => s != null && !string.IsNullOrWhiteSpace(s.TradeCategory))
+                    .OrderBy(s => s.EquippedScore)
+                    .FirstOrDefault() ?? new EquippedSlotSnapshot { SlotName = "TargetUnique" };
                 var allUniques = new List<CandidateUpgradeResult>();
                 var stagedUniques = new List<StagedUpgradeAlert>();
 

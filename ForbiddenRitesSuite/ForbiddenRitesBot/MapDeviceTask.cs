@@ -47,6 +47,9 @@ namespace ForbiddenRitesSuite.Bot
         private static List<string> _activeMapModStats = new List<string>();
         public static bool IsMapOpenedAndUnfinished => _mapOpenedAndUnfinished;
 
+        public static bool IsNewPostTraversePortal(int portalId, HashSet<int> preTraversePortalIds) =>
+            portalId > 0 && (preTraversePortalIds == null || !preTraversePortalIds.Contains(portalId));
+
         public static void NotifyEnteredMapInstance()
         {
             _activeMapCompleted = false;
@@ -198,6 +201,7 @@ namespace ForbiddenRitesSuite.Bot
         private bool _pannedAtlasThisOpen;
         private bool _activeNodeIsTower;
         private int _activeNodeMinTier = 1;
+        private int _activeNodeMinExplicitMods;
         private AtlasPanel2.BiomeEnum? _activeNodeBiome;
         private Vector2i _activeNodeCoord = Vector2i.Zero;
         private int _slotAttemptsOnActiveNode;
@@ -220,6 +224,7 @@ namespace ForbiddenRitesSuite.Bot
             _pannedAtlasThisOpen = false;
             _activeNodeIsTower = false;
             _activeNodeMinTier = 1;
+            _activeNodeMinExplicitMods = 0;
             _activeNodeBiome = null;
             _activeNodeCoord = Vector2i.Zero;
             _slotAttemptsOnActiveNode = 0;
@@ -376,6 +381,8 @@ namespace ForbiddenRitesSuite.Bot
                          pName.Contains("Well of Souls", StringComparison.OrdinalIgnoreCase) ||
                          pName.Contains("Caer Tarth", StringComparison.OrdinalIgnoreCase) ||
                          pName.Contains("Withered Willow", StringComparison.OrdinalIgnoreCase) ||
+                         pName.Contains("Withered Hollow", StringComparison.OrdinalIgnoreCase) ||
+                         pName.Contains("Vaal Ruins", StringComparison.OrdinalIgnoreCase) ||
                          pName.Contains("Ruins of Kingsmarch", StringComparison.OrdinalIgnoreCase)))
                     {
                         return false;
@@ -583,6 +590,7 @@ namespace ForbiddenRitesSuite.Bot
             {
                 _mapDeviceOperationSw.Reset();
                 _pannedAtlasThisOpen = false;
+                _activeNodeMinExplicitMods = 0;
             }
             else
             {
@@ -626,6 +634,7 @@ namespace ForbiddenRitesSuite.Bot
                     _activeNodeCoord = Vector2i.Zero;
                     _activeNodeIsTower = false;
                     _activeNodeMinTier = 1;
+                    _activeNodeMinExplicitMods = 0;
                     _slotAttemptsOnActiveNode = 0;
                     _traverseAttemptsOnActiveNode = 0;
                     _mapDeviceOperationSw.Reset();
@@ -714,10 +723,27 @@ namespace ForbiddenRitesSuite.Bot
                 (AtlasProgressionService.IsCityBiome(_activeNodeBiome.Value) ||
                  AtlasProgressionService.IsCurrencyRichBiome(_activeNodeBiome.Value));
 
+            int requiredExplicitMods = _activeNodeMinExplicitMods;
+            if (requiredExplicitMods <= 0 && LokiPoe.InGameState.AtlasUi.IsOpened)
+            {
+                try
+                {
+                    var peekNodes = LokiPoe.InGameState.AtlasUi.UsableAtlasNodes;
+                    if (peekNodes != null)
+                    {
+                        var peekTarget = AtlasProgressionService.SelectNextAtlasNode(
+                            peekNodes, _failedNodeCoords, HasActivePrecursorTowerQuest(), highestRunnableTier);
+                        if (peekTarget != null)
+                            requiredExplicitMods = AtlasProgressionService.GetMinWaystoneExplicitModsRequired(peekTarget);
+                    }
+                }
+                catch { }
+            }
+
             Item waystone;
             if (ForbiddenRitesSettings.Instance.DrainTier1WaystonesFirst)
             {
-                waystone = WaystoneManager.SelectBestWaystone(invItems, 1, 1, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone);
+                waystone = WaystoneManager.SelectBestWaystone(invItems, 1, 1, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone, minExplicitMods: requiredExplicitMods);
             }
             else if (ForbiddenRitesSettings.Instance.RunHighestStashWaystonesAfterDrain)
             {
@@ -732,8 +758,8 @@ namespace ForbiddenRitesSuite.Bot
                 if (AtlasProgressionService.IsActiveNodeTravelBossRush && _activeNodeMinTier <= 10 && invRunnableT15Count < 4)
                 {
                     int travelCap = Math.Min(highestCap, 13);
-                    waystone = WaystoneManager.SelectBestWaystone(invItems, Math.Max(10, _activeNodeMinTier), travelCap, allowUnidentified: hasWisdomScroll)
-                        ?? WaystoneManager.SelectBestWaystone(invItems, Math.Max(1, _activeNodeMinTier), travelCap, allowUnidentified: hasWisdomScroll);
+                    waystone = WaystoneManager.SelectBestWaystone(invItems, Math.Max(10, _activeNodeMinTier), travelCap, allowUnidentified: hasWisdomScroll, minExplicitMods: requiredExplicitMods)
+                        ?? WaystoneManager.SelectBestWaystone(invItems, Math.Max(1, _activeNodeMinTier), travelCap, allowUnidentified: hasWisdomScroll, minExplicitMods: requiredExplicitMods);
                     if (waystone != null)
                         Log.InfoFormat("[MapDeviceTask] Conserving T15s (stock={0} < 4) on travel node — selected T{1} Waystone '{2}'.",
                             invRunnableT15Count, WaystoneManager.GetWaystoneTier(waystone), waystone.FullName ?? waystone.Name);
@@ -744,18 +770,54 @@ namespace ForbiddenRitesSuite.Bot
                 }
 
                 if (waystone == null)
-                    waystone = WaystoneManager.SelectBestWaystone(invItems, Math.Max(1, _activeNodeMinTier), highestCap, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone);
+                    waystone = WaystoneManager.SelectBestWaystone(invItems, Math.Max(1, _activeNodeMinTier), highestCap, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone, minExplicitMods: requiredExplicitMods);
                 if (waystone == null && highestCap < 16 && TownVendorAndStashTask.HasExhaustedSustainPassesForCurrentArea())
-                    waystone = WaystoneManager.SelectBestWaystone(invItems, Math.Max(1, _activeNodeMinTier), 16, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone);
+                    waystone = WaystoneManager.SelectBestWaystone(invItems, Math.Max(1, _activeNodeMinTier), 16, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone, minExplicitMods: requiredExplicitMods);
             }
             else
             {
-                waystone = WaystoneManager.SelectBestWaystone(invItems, minTier, maxTier, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone);
+                waystone = WaystoneManager.SelectBestWaystone(invItems, minTier, maxTier, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone, minExplicitMods: requiredExplicitMods);
                 if (waystone == null &&
                     (AtlasProgressionService.DeathTierStepDownMapsRemaining <= 0 || TownVendorAndStashTask.HasExhaustedSustainPassesForCurrentArea()))
                 {
-                    waystone = WaystoneManager.SelectBestWaystone(invItems, 1, 16, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone);
+                    waystone = WaystoneManager.SelectBestWaystone(invItems, 1, 16, allowUnidentified: hasWisdomScroll, preferHighModWaystone: preferJuicedWaystone, minExplicitMods: requiredExplicitMods);
                 }
+            }
+
+            // If a node requires explicit mods (e.g. 4+ for Corrupted Nexus) and none exist yet, select an uncorrupted candidate
+            // ONLY if it has not already been craft-attempted and we actually hold orbs capable of upgrading it.
+            if (waystone == null && requiredExplicitMods > 0)
+            {
+                bool hasAlch = invItems?.Any(i => i != null && i.IsValid && string.Equals(i.Name, "Orb of Alchemy", StringComparison.OrdinalIgnoreCase) && i.StackCount > 0) ?? false;
+                bool hasTransmute = invItems?.Any(i => i != null && i.IsValid && string.Equals(i.Name, "Orb of Transmutation", StringComparison.OrdinalIgnoreCase) && i.StackCount > 1) ?? false;
+                bool hasRegal = invItems?.Any(i => i != null && i.IsValid && string.Equals(i.Name, "Regal Orb", StringComparison.OrdinalIgnoreCase) && i.StackCount >= 1) ?? false;
+                int exaltTotal = invItems?.Where(i => i != null && i.IsValid && string.Equals(i.Name, "Exalted Orb", StringComparison.OrdinalIgnoreCase)).Sum(i => Math.Max(1, i.StackCount)) ?? 0;
+
+                var craftableCandidates = invItems?.Where(w =>
+                {
+                    if (!WaystoneManager.IsWaystone(w) || w.IsCorrupted || w.IsMirrored)
+                        return false;
+                    if (!w.IsIdentified)
+                        return hasWisdomScroll && w.Rarity == Rarity.Rare;
+                    if (_craftedWaystoneIds.Contains(w.LocalId))
+                        return false;
+
+                    int curMods = WaystoneManager.GetExplicitModCount(w);
+                    if (curMods >= requiredExplicitMods)
+                        return true;
+                    int missing = requiredExplicitMods - curMods;
+                    if (w.Rarity == Rarity.Normal)
+                        return (hasAlch || (hasTransmute && (requiredExplicitMods <= 2 || hasRegal))) &&
+                               (requiredExplicitMods < 4 || exaltTotal >= 1);
+                    if (w.Rarity == Rarity.Magic)
+                        return (requiredExplicitMods < 3 || hasRegal) &&
+                               (requiredExplicitMods < 4 || exaltTotal >= Math.Max(1, requiredExplicitMods - 3));
+                    if (w.Rarity == Rarity.Rare)
+                        return exaltTotal >= missing;
+                    return false;
+                });
+
+                waystone = WaystoneManager.SelectBestWaystone(craftableCandidates, Math.Max(1, _activeNodeMinTier), 16, allowUnidentified: hasWisdomScroll, preferHighModWaystone: true, minExplicitMods: 0);
             }
 
             bool alreadyHasValidSlottedWaystone =
@@ -764,7 +826,8 @@ namespace ForbiddenRitesSuite.Bot
                 (LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.Waystone_InventoryControl?.Inventory?.Items
                     ?.Any(w => WaystoneManager.CanUseDirectlyInMapDevice(w) &&
                                !WaystoneManager.HasLethalModifier(w) &&
-                               WaystoneManager.GetWaystoneTier(w) >= _activeNodeMinTier) ?? false);
+                               WaystoneManager.GetWaystoneTier(w) >= _activeNodeMinTier &&
+                               WaystoneManager.GetExplicitModCount(w) >= _activeNodeMinExplicitMods) ?? false);
 
             if (waystone == null && !alreadyHasValidSlottedWaystone)
             {
@@ -781,6 +844,7 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 _mapDeviceOperationSw.Reset();
                 _pannedAtlasThisOpen = false;
+                _activeNodeMinExplicitMods = 0;
 
                 bool requestedSustain = TownVendorAndStashTask.RequestEndgameSustainPass("NoRunnableWaystone");
                 if (!_noWaystoneLogSw.IsRunning || _noWaystoneLogSw.ElapsedMilliseconds >= 5000)
@@ -838,6 +902,7 @@ namespace ForbiddenRitesSuite.Bot
             {
                 int wsTier = WaystoneManager.GetWaystoneTier(waystone);
                 bool isJuicedNode = false;
+                int targetExplicitModsReq = _activeNodeMinExplicitMods;
                 try
                 {
                     var usableNodes = LokiPoe.InGameState.AtlasUi.UsableAtlasNodes;
@@ -845,14 +910,18 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         var peekNode = AtlasProgressionService.SelectNextAtlasNode(
                             usableNodes, _failedNodeCoords, HasActivePrecursorTowerQuest(), wsTier);
-                        if (peekNode != null && (peekNode.IsCorrupted || peekNode.IsCorruptedNexus ||
-                            peekNode.ExtraAtlasPassiveGranted > 0 || peekNode.IsUnique || peekNode.IsIrradiated ||
-                            (peekNode.Content != null && peekNode.Content.Count >= 2) ||
-                            (peekNode.Content != null && peekNode.Content.Any(c =>
-                                (c?.Name ?? c?.ToString() ?? string.Empty).Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
-                                (c?.Name ?? c?.ToString() ?? string.Empty).Contains("Nexus", StringComparison.OrdinalIgnoreCase)))))
+                        if (peekNode != null)
                         {
-                            isJuicedNode = true;
+                            targetExplicitModsReq = Math.Max(targetExplicitModsReq, AtlasProgressionService.GetMinWaystoneExplicitModsRequired(peekNode));
+                            if (peekNode.IsCorrupted || peekNode.IsCorruptedNexus ||
+                                peekNode.ExtraAtlasPassiveGranted > 0 || peekNode.IsUnique || peekNode.IsIrradiated ||
+                                (peekNode.Content != null && peekNode.Content.Count >= 2) ||
+                                (peekNode.Content != null && peekNode.Content.Any(c =>
+                                    (c?.Name ?? c?.ToString() ?? string.Empty).Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
+                                    (c?.Name ?? c?.ToString() ?? string.Empty).Contains("Nexus", StringComparison.OrdinalIgnoreCase))))
+                            {
+                                isJuicedNode = true;
+                            }
                         }
                     }
                 }
@@ -866,31 +935,36 @@ namespace ForbiddenRitesSuite.Bot
                     WaystoneManager.CanIdentifyOrUseInMapDevice(w, hasWisdomScroll) &&
                     !WaystoneManager.HasLethalModifier(w) &&
                     WaystoneManager.GetWaystoneTier(w) >= 14) ?? 0;
+                bool needsExplicitUpgrade = WaystoneManager.NeedsExplicitModUpgrade(waystone, targetExplicitModsReq);
                 bool blockSixModOrVaal = BotLearnerService.ShouldBlockSixModOrVaal(runnableT15Count);
-                bool wantRareWaystone = wsTier >= 6 || isJuicedNode;
-                bool wantSixModWaystone = !blockSixModOrVaal && (wsTier >= 14 || (isJuicedNode && wsTier >= 11));
+                bool wantRareWaystone = wsTier >= 6 || isJuicedNode || (needsExplicitUpgrade && targetExplicitModsReq >= 3);
+                bool wantSixModWaystone = (!blockSixModOrVaal && (wsTier >= 14 || (isJuicedNode && wsTier >= 11))) ||
+                                          (needsExplicitUpgrade && targetExplicitModsReq >= 4);
                 bool wantVaalWaystone = !blockSixModOrVaal && runnableT15Count >= 4 &&
                                         ((wsTier == 14 && runnableT14PlusCount >= 2) ||
                                          (wsTier >= 15 && runnableT15Count >= 4));
 
+                int minRegalStack = needsExplicitUpgrade ? 1 : 3;
+                int minExaltStack = needsExplicitUpgrade ? 1 : 5;
                 var transmute = invItems?.FirstOrDefault(i => i != null && i.IsValid &&
                     string.Equals(i.Name, "Orb of Transmutation", StringComparison.OrdinalIgnoreCase) && i.StackCount > 1);
                 var aug = invItems?.FirstOrDefault(i => i != null && i.IsValid &&
                     string.Equals(i.Name, "Orb of Augmentation", StringComparison.OrdinalIgnoreCase) && i.StackCount > 1);
                 var alch = wantRareWaystone ? invItems?.FirstOrDefault(i => i != null && i.IsValid &&
-                    string.Equals(i.Name, "Orb of Alchemy", StringComparison.OrdinalIgnoreCase) && i.StackCount > 3) : null;
+                    string.Equals(i.Name, "Orb of Alchemy", StringComparison.OrdinalIgnoreCase) && i.StackCount > (needsExplicitUpgrade ? 0 : 3)) : null;
                 var regal = wantRareWaystone ? invItems?.FirstOrDefault(i => i != null && i.IsValid &&
-                    string.Equals(i.Name, "Regal Orb", StringComparison.OrdinalIgnoreCase) && i.StackCount > 3) : null;
+                    string.Equals(i.Name, "Regal Orb", StringComparison.OrdinalIgnoreCase) && i.StackCount >= minRegalStack) : null;
                 var exalt = wantSixModWaystone ? invItems?.FirstOrDefault(i => i != null && i.IsValid &&
-                    string.Equals(i.Name, "Exalted Orb", StringComparison.OrdinalIgnoreCase) && i.StackCount > 5) : null;
+                    string.Equals(i.Name, "Exalted Orb", StringComparison.OrdinalIgnoreCase) && i.StackCount >= minExaltStack) : null;
                 var vaal = wantVaalWaystone ? invItems?.FirstOrDefault(i => i != null && i.IsValid &&
                     string.Equals(i.Name, "Vaal Orb", StringComparison.OrdinalIgnoreCase) && i.StackCount > 3) : null;
 
                 bool canCraftNormal = waystone.Rarity == Rarity.Normal && (alch != null || transmute != null);
                 bool canCraftMagic = waystone.Rarity == Rarity.Magic &&
                                      (((waystone.Affixes?.Count() ?? 2) < 2 && aug != null) || (wantRareWaystone && regal != null));
+                int desiredRareMods = Math.Max(needsExplicitUpgrade ? targetExplicitModsReq : 0, (!blockSixModOrVaal && (wsTier >= 14 || (isJuicedNode && wsTier >= 11))) ? 6 : 0);
                 bool canCraftRare = waystone.Rarity == Rarity.Rare &&
-                                    (((waystone.Affixes?.Count() ?? 0) < 6 && exalt != null) ||
+                                    ((desiredRareMods > 0 && WaystoneManager.GetExplicitModCount(waystone) < desiredRareMods && exalt != null) ||
                                      ((waystone.Affixes?.Count() ?? 0) >= 6 && vaal != null));
 
                 if (canCraftNormal || canCraftMagic || canCraftRare)
@@ -948,13 +1022,14 @@ namespace ForbiddenRitesSuite.Bot
 
                         if (wantRareWaystone)
                         {
+                            int reqRegalMin = needsExplicitUpgrade ? 1 : 4;
                             var liveRegal = mainCtrl?.Inventory?.Items?.FirstOrDefault(i => i != null && i.IsValid &&
-                                string.Equals(i.Name, "Regal Orb", StringComparison.OrdinalIgnoreCase) && i.StackCount > 3);
+                                string.Equals(i.Name, "Regal Orb", StringComparison.OrdinalIgnoreCase) && i.StackCount >= reqRegalMin);
                             var postAugMagicWs = mainCtrl?.Inventory?.Items?.FirstOrDefault(i => i != null && i.IsValid &&
                                 i.LocationTopLeft == wsTopLeft && WaystoneManager.IsWaystone(i) && i.Rarity == Rarity.Magic && !WaystoneManager.HasLethalModifier(i));
                             if (liveRegal != null && postAugMagicWs != null)
                             {
-                                Log.InfoFormat("[MapDeviceTask] Upgrading Magic Waystone '{0}' to Rare with Regal Orb (T6+/Juiced)...", postAugMagicWs.FullName ?? postAugMagicWs.Name);
+                                Log.InfoFormat("[MapDeviceTask] Upgrading Magic Waystone '{0}' to Rare with Regal Orb (T6+/Juiced/ModGate)...", postAugMagicWs.FullName ?? postAugMagicWs.Name);
                                 mainCtrl.UseItem(liveRegal.LocalId);
                                 await Coroutine.Sleep(140);
                                 mainCtrl.ApplyCursorTo(postAugMagicWs.LocalId);
@@ -965,19 +1040,22 @@ namespace ForbiddenRitesSuite.Bot
 
                         if (wantSixModWaystone)
                         {
-                            const int maxSlams = 2;
+                            int maxSlams = needsExplicitUpgrade ? Math.Max(2, targetExplicitModsReq) : 2;
+                            int reqExaltMin = needsExplicitUpgrade ? 1 : 6;
                             for (int exStep = 0; exStep < maxSlams; exStep++)
                             {
                                 var liveExalt = mainCtrl?.Inventory?.Items?.FirstOrDefault(i => i != null && i.IsValid &&
-                                    string.Equals(i.Name, "Exalted Orb", StringComparison.OrdinalIgnoreCase) && i.StackCount > 5);
+                                    string.Equals(i.Name, "Exalted Orb", StringComparison.OrdinalIgnoreCase) && i.StackCount >= reqExaltMin);
                                 var rareWs = mainCtrl?.Inventory?.Items?.FirstOrDefault(i => i != null && i.IsValid &&
                                     i.LocationTopLeft == wsTopLeft && WaystoneManager.IsWaystone(i) &&
                                     i.Rarity == Rarity.Rare && !i.IsCorrupted && !WaystoneManager.HasLethalModifier(i));
-                                if (liveExalt == null || rareWs == null || (rareWs.Affixes?.Count() ?? 6) >= 6)
+                                int curExplicit = WaystoneManager.GetExplicitModCount(rareWs);
+                                int targetCap = (needsExplicitUpgrade && blockSixModOrVaal) ? targetExplicitModsReq : 6;
+                                if (liveExalt == null || rareWs == null || curExplicit >= targetCap)
                                     break;
 
-                                Log.InfoFormat("[MapDeviceTask] Exalting Rare Waystone '{0}' (T{1}, Mods={2}->+1) for 3-Tablet unlock...",
-                                    rareWs.FullName ?? rareWs.Name, wsTier, rareWs.Affixes?.Count() ?? 0);
+                                Log.InfoFormat("[MapDeviceTask] Exalting Rare Waystone '{0}' (T{1}, Mods={2}->{3})...",
+                                    rareWs.FullName ?? rareWs.Name, wsTier, curExplicit, targetCap);
                                 mainCtrl.UseItem(liveExalt.LocalId);
                                 await Coroutine.Sleep(130);
                                 mainCtrl.ApplyCursorTo(rareWs.LocalId);
@@ -1008,6 +1086,26 @@ namespace ForbiddenRitesSuite.Bot
                         return true;
                     }
                 }
+            }
+
+            // Guard against repeatedly opening AtlasMapDeviceUi with an under-modded waystone that Step 2c could not craft up
+            if (waystone != null &&
+                waystone.IsIdentified &&
+                requiredExplicitMods > 0 &&
+                WaystoneManager.GetExplicitModCount(waystone) < requiredExplicitMods &&
+                !alreadyHasValidSlottedWaystone)
+            {
+                if (LokiPoe.InGameState.AtlasUi.IsOpened || LokiPoe.InGameState.InventoryUi.IsOpened)
+                {
+                    await ForbiddenRitesSuite.Bot.UiEscapeGuard.SafeCloseUiAsync(
+                        () => LokiPoe.InGameState.AtlasUi.IsOpened || LokiPoe.InGameState.InventoryUi.IsOpened,
+                        250, 2, "MapDeviceTask.UnderModdedWaystone");
+                }
+                _mapDeviceOperationSw.Reset();
+                _pannedAtlasThisOpen = false;
+                _activeNodeMinExplicitMods = 0;
+                TownVendorAndStashTask.RequestEndgameSustainPass("UnderModdedWaystoneForExplicitGate");
+                return false;
             }
 
             // 2d. Upgrade Normal OR 1-mod Magic Precursor Tablets in backpack to 2-mod Magic when spare Transmute/Augment (>1 stack) is present (never under open AtlasUi!)
@@ -1201,6 +1299,7 @@ namespace ForbiddenRitesSuite.Bot
                         _activeNodeCoord = Vector2i.Zero;
                         _activeNodeIsTower = false;
                         _activeNodeMinTier = 1;
+                        _activeNodeMinExplicitMods = 0;
                         _slotAttemptsOnActiveNode = 0;
                         _traverseAttemptsOnActiveNode = 0;
                     }
@@ -1218,11 +1317,12 @@ namespace ForbiddenRitesSuite.Bot
                 var slottedItems = waystoneSlot.Inventory?.Items?.Where(i => i != null && i.IsValid).ToList()
                     ?? new List<Item>();
 
-                // Clear any invalid / unidentified / under-tiered item stuck in Waystone_InventoryControl (MP2 ClearDevice pattern)
+                // Clear any invalid / unidentified / under-tiered / under-modded item stuck in Waystone_InventoryControl (MP2 ClearDevice pattern)
                 var invalidSlotted = slottedItems.FirstOrDefault(i =>
                     !WaystoneManager.CanUseDirectlyInMapDevice(i) ||
                     WaystoneManager.HasLethalModifier(i) ||
-                    (_activeNodeMinTier > 1 && WaystoneManager.GetWaystoneTier(i) < _activeNodeMinTier));
+                    (_activeNodeMinTier > 1 && WaystoneManager.GetWaystoneTier(i) < _activeNodeMinTier) ||
+                    (_activeNodeMinExplicitMods > 0 && WaystoneManager.GetExplicitModCount(i) < _activeNodeMinExplicitMods));
                 if (invalidSlotted != null)
                 {
                     await EnsureInventoryUiOpenAsync();
@@ -1242,7 +1342,8 @@ namespace ForbiddenRitesSuite.Bot
                 bool hasValidSlottedWaystone = slottedItems.Any(i =>
                     WaystoneManager.CanUseDirectlyInMapDevice(i) &&
                     !WaystoneManager.HasLethalModifier(i) &&
-                    WaystoneManager.GetWaystoneTier(i) >= _activeNodeMinTier);
+                    WaystoneManager.GetWaystoneTier(i) >= _activeNodeMinTier &&
+                    WaystoneManager.GetExplicitModCount(i) >= _activeNodeMinExplicitMods);
                 if (!hasValidSlottedWaystone)
                 {
                     if (!await EnsureInventoryUiOpenAsync())
@@ -1256,18 +1357,20 @@ namespace ForbiddenRitesSuite.Bot
                         !WaystoneManager.HasLethalModifier(i) &&
                         WaystoneManager.GetWaystoneTier(i) >= 15) ?? 0;
                     Item conservedTravelWs = (AtlasProgressionService.IsActiveNodeTravelBossRush && _activeNodeMinTier <= 10 && liveT15Count < 4)
-                        ? (WaystoneManager.SelectBestWaystone(liveItems, Math.Max(10, _activeNodeMinTier), 13, allowUnidentified: false)
-                            ?? WaystoneManager.SelectBestWaystone(liveItems, Math.Max(1, _activeNodeMinTier), 13, allowUnidentified: false))
+                        ? (WaystoneManager.SelectBestWaystone(liveItems, Math.Max(10, _activeNodeMinTier), 13, allowUnidentified: false, minExplicitMods: _activeNodeMinExplicitMods)
+                            ?? WaystoneManager.SelectBestWaystone(liveItems, Math.Max(1, _activeNodeMinTier), 13, allowUnidentified: false, minExplicitMods: _activeNodeMinExplicitMods))
                         : null;
                     bool preferLiveJuicedWs = _activeNodeBiome.HasValue &&
                         (AtlasProgressionService.IsCityBiome(_activeNodeBiome.Value) ||
                          AtlasProgressionService.IsCurrencyRichBiome(_activeNodeBiome.Value));
                     var liveWaystone = conservedTravelWs
-                        ?? (waystone != null && WaystoneManager.GetWaystoneTier(waystone) >= _activeNodeMinTier
+                        ?? (waystone != null &&
+                            WaystoneManager.GetWaystoneTier(waystone) >= _activeNodeMinTier &&
+                            WaystoneManager.GetExplicitModCount(waystone) >= _activeNodeMinExplicitMods
                             ? liveItems?.FirstOrDefault(i => i != null && i.IsValid && i.LocalId == waystone.LocalId && WaystoneManager.CanUseDirectlyInMapDevice(i))
                             : null)
-                        ?? WaystoneManager.SelectBestWaystone(liveItems, effectiveMinTier, Math.Max(maxTier, effectiveMinTier), allowUnidentified: false, preferHighModWaystone: preferLiveJuicedWs)
-                        ?? WaystoneManager.SelectBestWaystone(liveItems, _activeNodeMinTier, 16, allowUnidentified: false, preferHighModWaystone: preferLiveJuicedWs);
+                        ?? WaystoneManager.SelectBestWaystone(liveItems, effectiveMinTier, Math.Max(maxTier, effectiveMinTier), allowUnidentified: false, preferHighModWaystone: preferLiveJuicedWs, minExplicitMods: _activeNodeMinExplicitMods)
+                        ?? WaystoneManager.SelectBestWaystone(liveItems, _activeNodeMinTier, 16, allowUnidentified: false, preferHighModWaystone: preferLiveJuicedWs, minExplicitMods: _activeNodeMinExplicitMods);
 
                     if (liveWaystone == null)
                     {
@@ -1278,6 +1381,7 @@ namespace ForbiddenRitesSuite.Bot
                             250, 2, "MapDeviceTask.NoIdentifiedWaystoneForSlot");
                         _mapDeviceOperationSw.Reset();
                         _pannedAtlasThisOpen = false;
+                        _activeNodeMinExplicitMods = 0;
                         TownVendorAndStashTask.RequestEndgameSustainPass("NoIdentifiedWaystoneForSlot");
                         return false;
                     }
@@ -1408,8 +1512,8 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     bool wasActiveMapCompleted = _activeMapCompleted;
                     _slotAttemptsOnActiveNode = 0;
-                    _traverseAttemptsOnActiveNode = 0;
                     _activeNodeMinTier = 1;
+                    _activeNodeMinExplicitMods = 0;
                     _mapDeviceOperationSw.Reset();
                     _pannedAtlasThisOpen = false;
                     _hildaAllocAttemptedThisOpen = false;
@@ -1419,6 +1523,7 @@ namespace ForbiddenRitesSuite.Bot
                         250, 2, "MapDeviceTask.PostTraverse");
 
                     // Wait up to 4.5s for the newly activated Map Portals to spawn around the Map Device
+                    // DPB2 0.4.6.15+: Traverse() == None confirms input only; require a NEW portal not in preTraversePortalIds.
                     Portal spawnedPortal = null;
                     for (int w = 0; w < 18; w++)
                     {
@@ -1427,15 +1532,16 @@ namespace ForbiddenRitesSuite.Bot
                             return true;
 
                         spawnedPortal = FindActiveUncompletedMapPortal(
-                                            requiredMapName: mapDeviceTitle,
-                                            excludedPortalIds: preTraversePortalIds)
-                                        ?? FindActiveUncompletedMapPortal(requiredMapName: mapDeviceTitle);
-                        if (spawnedPortal != null)
+                            requiredMapName: mapDeviceTitle,
+                            excludedPortalIds: preTraversePortalIds);
+                        if (spawnedPortal != null && IsNewPostTraversePortal(spawnedPortal.Id, preTraversePortalIds))
                             break;
+                        spawnedPortal = null;
                     }
 
                     if (spawnedPortal != null)
                     {
+                        _traverseAttemptsOnActiveNode = 0;
                         _activeMapCompleted = false;
                         _mapOpenedAndUnfinished = true;
                         _activeMapAreaName = mapDeviceTitle;
@@ -1449,6 +1555,7 @@ namespace ForbiddenRitesSuite.Bot
                     _mapOpenedAndUnfinished = false;
                     _activeMapAreaName = null;
                     _activeNodeMinTier = 1;
+                    _activeNodeMinExplicitMods = 0;
                     if (wasActiveMapCompleted)
                     {
                         foreach (int pid in preTraversePortalIds)
@@ -1482,6 +1589,7 @@ namespace ForbiddenRitesSuite.Bot
                     if (_activeNodeCoord != Vector2i.Zero)
                         MarkNodeFailed(_activeNodeCoord, $"TraverseFailed({travRes})");
                     _activeNodeMinTier = 1;
+                    _activeNodeMinExplicitMods = 0;
                     _traverseAttemptsOnActiveNode = 0;
                     await ForbiddenRitesSuite.Bot.UiEscapeGuard.SafeCloseUiAsync(
                         () => LokiPoe.InGameState.AtlasUi.IsOpened, 250, 2, "MapDeviceTask.TraverseFailedReset");
@@ -1582,16 +1690,51 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
+            // Prioritize Rite of the Nameless / Crux of Nothingness 5-map chain when active and target is non-quest/non-tower
+            try
+            {
+                bool riteActive = AtlasProgressionService.HasActiveEndgameQuest("RitualLeagueBoss") ||
+                                  AtlasProgressionService.HasActiveEndgameQuest("EndgameLeagueRitual");
+                if (LokiPoe.InGameState.AtlasUi.TryGetRiteOfTheNamelessTree(out var riteTree) &&
+                    riteTree != null && riteTree.Count > 0 && riteTree.Count < 5)
+                {
+                    riteActive = true;
+                }
+
+                if (riteActive && targetNode != null && !targetNode.IsTower &&
+                    !targetNode.IsCorruptedNexus && targetNode.ExtraAtlasPassiveGranted <= 0 &&
+                    !targetNode.IsSelectedForCruxOfNothingness)
+                {
+                    var cruxCand = combinedNodes
+                        .Where(n => n != null && !n.IsCompleted && n.CanBeUsed &&
+                                    !_failedNodeCoords.Contains(n.Coordinate) &&
+                                    AtlasProgressionService.TryGetIsAccessRequirementMet(n) != false &&
+                                    n.MinWaystoneTierRequired <= Math.Max(1, maxWsTier) &&
+                                    (n.IsSelectedForCruxOfNothingness || n.CanBeSelectedForCruxOfNothingness))
+                        .OrderByDescending(n => n.IsSelectedForCruxOfNothingness ? 1 : 0)
+                        .ThenBy(n => n.Coordinate.Distance(LokiPoe.InGameState.AtlasUi.CurrenctAtlasNodeCoordinates))
+                        .FirstOrDefault();
+                    if (cruxCand != null)
+                    {
+                        Log.InfoFormat("[MapDeviceTask] Prioritizing Crux of Nothingness Rite node '{0}' @ {1}.",
+                            cruxCand.Area?.Name ?? "Unknown", cruxCand.Coordinate);
+                        targetNode = cruxCand;
+                    }
+                }
+            }
+            catch { }
+
             Vector2i targetCoord = targetNode.Coordinate;
             _activeNodeCoord = targetCoord;
             _activeNodeIsTower = targetNode.IsTower;
             _activeNodeMinTier = Math.Max(1, (int)targetNode.MinWaystoneTierRequired);
+            _activeNodeMinExplicitMods = AtlasProgressionService.GetMinWaystoneExplicitModsRequired(targetNode);
             try { _activeNodeBiome = targetNode.Biome; } catch { _activeNodeBiome = null; }
             _nodeOpenAttempts.TryGetValue(targetCoord, out int openTries);
             _nodeOpenAttempts[targetCoord] = openTries + 1;
 
-            Log.InfoFormat("[MapDeviceTask] Panning Atlas to node '{0}' @ {1} (Biome={2}, Tower={3}, MinTier={4}, Unlocked={5}, CanBeUsed={6}, attempt={7})...",
-                targetNode.Area?.Name ?? "Unknown", targetCoord, _activeNodeBiome?.ToString() ?? "Unknown", targetNode.IsTower, _activeNodeMinTier, targetNode.IsUnlocked, targetNode.CanBeUsed, openTries + 1);
+            Log.InfoFormat("[MapDeviceTask] Panning Atlas to node '{0}' @ {1} (Biome={2}, Tower={3}, MinTier={4}, MinMods={5}, Unlocked={6}, CanBeUsed={7}, attempt={8})...",
+                targetNode.Area?.Name ?? "Unknown", targetCoord, _activeNodeBiome?.ToString() ?? "Unknown", targetNode.IsTower, _activeNodeMinTier, _activeNodeMinExplicitMods, targetNode.IsUnlocked, targetNode.CanBeUsed, openTries + 1);
 
             bool panOk = LokiPoe.InGameState.AtlasUi.MoveToNode(targetCoord, 3500);
             await Coroutine.Sleep(400);
@@ -1600,6 +1743,7 @@ namespace ForbiddenRitesSuite.Bot
                 ?? LokiPoe.InGameState.AtlasUi.AtlasNodes?.FirstOrDefault(n => n != null && n.Coordinate == targetCoord)
                 ?? targetNode;
             _activeNodeMinTier = Math.Max(1, (int)refreshedNode.MinWaystoneTierRequired);
+            _activeNodeMinExplicitMods = Math.Max(_activeNodeMinExplicitMods, AtlasProgressionService.GetMinWaystoneExplicitModsRequired(refreshedNode));
 
             if (!panOk)
             {
@@ -1624,6 +1768,7 @@ namespace ForbiddenRitesSuite.Bot
                     _activeNodeCoord = Vector2i.Zero;
                     _activeNodeIsTower = false;
                     _activeNodeMinTier = 1;
+                    _activeNodeMinExplicitMods = 0;
                     return true;
                 }
             }
@@ -1631,6 +1776,18 @@ namespace ForbiddenRitesSuite.Bot
             var openRes = LokiPoe.InGameState.AtlasUi.OpenNodeInventory(refreshedNode);
             Log.InfoFormat("[MapDeviceTask] OpenNodeInventory('{0}' @ {1}, panOk={2}) -> {3}.",
                 refreshedNode.Area?.Name ?? "Unknown", targetCoord, panOk, openRes);
+
+            if (string.Equals(openRes.ToString(), "LegendUnavailable", StringComparison.OrdinalIgnoreCase))
+            {
+                Log.WarnFormat("[MapDeviceTask] Node '{0}' @ {1} returned LegendUnavailable; marking failed and rotating without retrying.",
+                    refreshedNode.Area?.Name ?? "Unknown", targetCoord);
+                MarkNodeFailed(targetCoord, "LegendUnavailable");
+                _activeNodeCoord = Vector2i.Zero;
+                _activeNodeIsTower = false;
+                _activeNodeMinTier = 1;
+                _activeNodeMinExplicitMods = 0;
+                return true;
+            }
 
             for (int w = 0; w < 10; w++)
             {
@@ -1691,7 +1848,7 @@ namespace ForbiddenRitesSuite.Bot
             return true;
         }
 
-        private static int ScoreMasterTileTooltip(string masterName, string tooltipText)
+        public static int ScoreMasterTileTooltip(string masterName, string tooltipText)
         {
             if (string.IsNullOrWhiteSpace(tooltipText))
                 return -1;
@@ -1715,8 +1872,31 @@ namespace ForbiddenRitesSuite.Bot
                 return 100;
             }
 
-            // Doryani & Jado Master tile scoring
+            bool inStepDown = AtlasProgressionService.DeathTierStepDownMapsRemaining > 0;
             int score = 100;
+
+            if (string.Equals(masterName, "Jado", StringComparison.OrdinalIgnoreCase))
+            {
+                if (tooltipText.Contains("Secrets of the Azmeri", StringComparison.OrdinalIgnoreCase)) score += 450;
+                if (tooltipText.Contains("Stolen Relics", StringComparison.OrdinalIgnoreCase)) score += 350;
+            }
+            else if (string.Equals(masterName, "Doryani", StringComparison.OrdinalIgnoreCase))
+            {
+                if (tooltipText.Contains("Stitch the Flesh", StringComparison.OrdinalIgnoreCase))
+                    score += inStepDown ? 650 : 400;
+                if (tooltipText.Contains("Dam the River", StringComparison.OrdinalIgnoreCase))
+                    score += 380;
+                if (tooltipText.Contains("Archaic Corruption", StringComparison.OrdinalIgnoreCase))
+                    score += 360;
+                if (tooltipText.Contains("Head of the Snake", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (inStepDown)
+                        return 10; // Heavily penalize 0-revive node during death step-down recovery
+                    score += 40;
+                }
+            }
+
+            // Shared Doryani & Jado Master tile keyword scoring
             if (tooltipText.Contains("Waystone", StringComparison.OrdinalIgnoreCase)) score += 350;
             if (tooltipText.Contains("Tablet", StringComparison.OrdinalIgnoreCase)) score += 300;
             if (tooltipText.Contains("Currency", StringComparison.OrdinalIgnoreCase)) score += 250;

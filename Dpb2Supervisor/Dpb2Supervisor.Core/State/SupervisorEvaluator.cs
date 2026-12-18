@@ -62,8 +62,29 @@ public sealed class SupervisorEvaluator
         "AtlasUi",
         "AtlasMapDeviceUi",
         "AtlasSkillsUi",
-        "DisenchantUi"
+        "DisenchantUi",
+        "BattlefieldUi",
+        "MissionsUi",
+        "ItemContainerUi"
     };
+
+    private static readonly HashSet<string> TacticalConquerorsUis = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "BattlefieldUi",
+        "MissionsUi",
+        "ItemContainerUi"
+    };
+
+    public static bool IsAnyTacticalConquerorsUiOpen(IEnumerable<string>? openUis)
+    {
+        if (openUis == null) return false;
+        foreach (var ui in openUis)
+        {
+            if (TacticalConquerorsUis.Contains(ui))
+                return true;
+        }
+        return false;
+    }
 
     private const double MicroJitterRadius = 8.0;
     private const double CombatPocketRadius = 35.0;
@@ -367,6 +388,7 @@ public sealed class SupervisorEvaluator
         {
             bool inDialog = snapshot.OpenUIs.Contains("NpcDialogUi") ||
                             snapshot.OpenUIs.Contains("RewardUi");
+            bool inTacticalOrDialogUi = inDialog || IsAnyTacticalConquerorsUiOpen(snapshot.OpenUIs);
             bool inCombat = !snapshot.IsTown && snapshot.NearbyHostiles > 0;
             bool hasCoords = TryParsePosition(snapshot.Position, out double posX, out double posY);
 
@@ -412,7 +434,7 @@ public sealed class SupervisorEvaluator
             }
 
             // 2. Combat-Stall Ceiling (90s): when fighting in the field within a <= 35f pocket for > 90s
-            if (inCombat && snapshot.BotRunning && !inDialog && hasCoords)
+            if (inCombat && snapshot.BotRunning && !inTacticalOrDialogUi && hasCoords)
             {
                 if (!_hasCombatAnchor)
                 {
@@ -452,7 +474,7 @@ public sealed class SupervisorEvaluator
             }
 
             // 3. Field PositionStuck (40s default): strictly gated on non-dialog, non-town, non-combat state
-            if (!inDialog && !snapshot.IsTown && !inCombat)
+            if (!inTacticalOrDialogUi && !snapshot.IsTown && !inCombat)
             {
                 if (hasCoords)
                 {
@@ -515,7 +537,7 @@ public sealed class SupervisorEvaluator
             }
 
             // 4. Field Ping-pong / micro-orbit pathing check: strictly gated on non-dialog, non-town, non-combat state
-            if (!inDialog && !snapshot.IsTown && !inCombat && snapshot.BotRunning && hasCoords)
+            if (!inTacticalOrDialogUi && !snapshot.IsTown && !inCombat && snapshot.BotRunning && hasCoords)
             {
                 _pathHistory.Add((posX, posY, utcNow));
                 while (_pathHistory.Count > 0 && utcNow - _pathHistory[0].TimeUtc > _pingPongWindow)

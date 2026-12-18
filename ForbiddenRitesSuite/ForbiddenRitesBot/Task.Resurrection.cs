@@ -520,8 +520,9 @@ namespace ForbiddenRitesSuite.Bot
                                               pos.Y > cr.Top + 20 && pos.Y < cr.Bottom - 20;
                         if (inClientBounds)
                         {
+                            // 2D Element.CenterClickLocation() already returns full client window coordinates; do not double-translate.
                             Log.WarnFormat("[ResurrectionTask] Found visible Resurrect button element at {0}. Clicking...", pos);
-                            MouseManager.SetMousePosition(pos);
+                            MouseManager.SetMousePosition(pos, false);
                             await Coroutine.Sleep(60);
                             MouseManager.ClickLMB(pos.X, pos.Y);
                             await Coroutine.Sleep(1500);

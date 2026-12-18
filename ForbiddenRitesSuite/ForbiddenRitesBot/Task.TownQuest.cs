@@ -438,6 +438,30 @@ namespace ForbiddenRitesSuite.Bot
                         .OrderBy(n => n.Distance)
                         .FirstOrDefault();
 
+                    // Act 4 Shark Fin (GreatWhiteOneDrop): turn in to Kaimana in Kingsmarch even if her floating icon is not shown
+                    if (questNpc == null && string.Equals(area.Id, "G4_town", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var mainInv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main);
+                        bool hasSharkFin = mainInv?.Items != null && mainInv.Items.Any(i =>
+                            i != null && i.IsValid &&
+                            ((i.Metadata ?? string.Empty).Contains("GreatWhiteOneDrop", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(i.Name, "Shark Fin", StringComparison.OrdinalIgnoreCase)));
+                        if (hasSharkFin)
+                        {
+                            questNpc = LokiPoe.ObjectManager.GetObjectsByType<Npc>()
+                                .Where(n => n != null && n.IsValid && n.IsTargetable &&
+                                            (n.Name ?? string.Empty).Contains("Kaimana", StringComparison.OrdinalIgnoreCase) &&
+                                            !IsIgnoredTownQuestNpc(n))
+                                .Where(n =>
+                                {
+                                    Vector2i npcWalk = ExilePather.IsWalkable(n.Position) ? n.Position : ExilePather.FastWalkablePositionFor(n.Position, 35, true);
+                                    return npcWalk != Vector2i.Zero && ExilePather.PathDistance(myPos, npcWalk) < 1_000_000f;
+                                })
+                                .OrderBy(n => n.Distance)
+                                .FirstOrDefault();
+                        }
+                    }
+
                     if (questNpc != null)
                     {
                         float distToNpc = myPos.Distance(questNpc.Position);
@@ -455,9 +479,9 @@ namespace ForbiddenRitesSuite.Bot
 
                         if (distToNpc > 16)
                         {
-                            if (_questNpcProgressSw.ElapsedMilliseconds >= 6000)
+                            if (_questNpcProgressSw.ElapsedMilliseconds >= 15000)
                             {
-                                Log.WarnFormat("[TownQuestTask] No progress reaching quest NPC '{0}' (dist={1:F1}, best={2:F1}) for 6s; blacklisting for this visit.",
+                                Log.WarnFormat("[TownQuestTask] No progress reaching quest NPC '{0}' (dist={1:F1}, best={2:F1}) for 15s; blacklisting for this visit.",
                                     questNpc.Name, distToNpc, _questNpcBestDist);
                                 _interactedFloatingNpcIdsThisVisit.Add(questNpc.Id);
                                 _lastQuestNpcId = 0;
@@ -1269,6 +1293,23 @@ namespace ForbiddenRitesSuite.Bot
                                 await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.WorldUi.IsOpened, 250, 1, "TownQuestTask.G4PostWorldUi");
                             return true;
                         }
+                        if (shipWp == null)
+                        {
+                            var visIds = LokiPoe.InGameState.WorldUi.Waypoints?
+                                .Where(w => w != null && w.IsValid && w.IsVisible)
+                                .Select(w => w.AreaId)
+                                .ToList() ?? new List<string>();
+                            Log.WarnFormat("[TownQuestTask] Kingsmarch WorldUi had no matching destination for '{0}' (visible=[{1}]); closing WorldUi.",
+                                act2Target?.AreaId ?? "null", string.Join(", ", visIds));
+                            if (act2Target != null && !string.IsNullOrEmpty(act2Target.AreaId))
+                            {
+                                string cRoot = Poe2CampaignSpeedrunRouter.GetAct4IslandChainRoot(act2Target.AreaId);
+                                if (!string.IsNullOrEmpty(cRoot))
+                                    Poe2CampaignSpeedrunRouter.MarkAct4IslandChainCompleted(cRoot);
+                            }
+                            await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.WorldUi.IsOpened, 250, 1, "TownQuestTask.G4NoDestWorldUi");
+                            return true;
+                        }
                     }
 
                     var shipInteractable = LokiPoe.ObjectManager.Objects
@@ -1297,6 +1338,24 @@ namespace ForbiddenRitesSuite.Bot
                         {
                             Log.InfoFormat("[TownQuestTask] Interacting with Kingsmarch ship/travel NPC '{0}'...", shipInteractable.Name);
                             bool interacted = await Coroutines.InteractWith(shipInteractable, false);
+                            if (!interacted && !LokiPoe.InGameState.WorldUi.IsOpened && !LokiPoe.InGameState.NpcDialogUi.IsOpened)
+                            {
+                                // If Set Sail (ShipHelm) cannot be highlighted, check if Rhodri/Makoru/Kanu is nearby with a quest icon first
+                                var dockNpc = LokiPoe.ObjectManager.GetObjectsByType<Npc>()
+                                    .Where(n => n != null && n.IsValid && n.IsTargetable && n.Distance <= 35f &&
+                                                ((n.Name ?? string.Empty).Contains("Rhodri", StringComparison.OrdinalIgnoreCase) ||
+                                                 (n.Name ?? string.Empty).Contains("Makoru", StringComparison.OrdinalIgnoreCase) ||
+                                                 (n.Name ?? string.Empty).Contains("Kanu", StringComparison.OrdinalIgnoreCase)))
+                                    .OrderByDescending(n => n.HasNpcFloatingIcon ? 1 : 0)
+                                    .ThenBy(n => n.Distance)
+                                    .FirstOrDefault();
+                                if (dockNpc != null && dockNpc.Id != shipInteractable.Id)
+                                {
+                                    Log.InfoFormat("[TownQuestTask] ShipHelm highlight failed; interacting with nearby dock NPC '{0}' (dist={1:F1})...",
+                                        dockNpc.Name, dockNpc.Distance);
+                                    interacted = await Coroutines.InteractWith(dockNpc, false);
+                                }
+                            }
                             if (!interacted && !LokiPoe.InGameState.WorldUi.IsOpened && !LokiPoe.InGameState.NpcDialogUi.IsOpened)
                             {
                                 var rc = shipInteractable.Components?.RenderComponent;
@@ -1347,12 +1406,22 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     var act56Exit = LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
                         .Where(t => t != null && t.IsValid && t.IsTargetable &&
+                                    t.TransitionType != TransitionTypes.Local &&
+                                    t.Destination != null &&
+                                    !string.IsNullOrEmpty(t.Destination.Id) &&
+                                    !string.Equals(t.Destination.Id, "NULL", StringComparison.OrdinalIgnoreCase) &&
+                                    !string.Equals(t.Destination.Id, area.Id, StringComparison.OrdinalIgnoreCase) &&
                                     !(t.Name ?? string.Empty).Contains("Hideout", StringComparison.OrdinalIgnoreCase) &&
                                     !(t.Name ?? string.Empty).Contains("Gateway", StringComparison.OrdinalIgnoreCase) &&
                                     !(t.Name ?? string.Empty).Contains("Ziggurat Encampment", StringComparison.OrdinalIgnoreCase) &&
+                                    !(t.Name ?? string.Empty).Equals("Stairs", StringComparison.OrdinalIgnoreCase) &&
+                                    !(t.Name ?? string.Empty).Equals("Ladder", StringComparison.OrdinalIgnoreCase) &&
+                                    !(act2Target != null && act2Target.StepIndex >= 502 &&
+                                      (t.Name ?? string.Empty).Contains("Oriath Harbour", StringComparison.OrdinalIgnoreCase)) &&
                                     !Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(t.Name))
                         .OrderByDescending(t => act2Target != null && !string.IsNullOrEmpty(act2Target.AreaName) &&
                                                 (t.Name ?? string.Empty).Contains(act2Target.AreaName, StringComparison.OrdinalIgnoreCase))
+                        .ThenByDescending(t => (t.Name ?? string.Empty).Contains("Slums of Theopolis", StringComparison.OrdinalIgnoreCase))
                         .ThenBy(t => t.Distance)
                         .FirstOrDefault();
 

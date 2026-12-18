@@ -1,7 +1,9 @@
 #nullable enable
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using System.Text;
 using ForbiddenRitesMarketApp.Models;
 using Newtonsoft.Json;
@@ -9,6 +11,40 @@ using Newtonsoft.Json.Linq;
 
 namespace ForbiddenRitesMarketApp.Services
 {
+    public sealed class PobRawItemMetadata
+    {
+        public int Quality { get; set; }
+        public string Sockets { get; set; } = string.Empty;
+        public string PhysicalDamage { get; set; } = string.Empty;
+        public string ElementalDamage { get; set; } = string.Empty;
+        public string CriticalHitChance { get; set; } = string.Empty;
+        public string AttacksPerSecond { get; set; } = string.Empty;
+        public double PhysicalDps { get; set; }
+        public double ElementalDps { get; set; }
+    }
+
+    internal static class Trade2ListingMetadataCache
+    {
+        private static readonly ConditionalWeakTable<Trade2ListingItem, PobRawItemMetadata> Table = new();
+
+        public static void Register(Trade2ListingItem item, PobRawItemMetadata metadata)
+        {
+            if (item == null || metadata == null) return;
+            Table.AddOrUpdate(item, metadata);
+        }
+
+        public static bool TryGet(Trade2ListingItem item, out PobRawItemMetadata? metadata)
+        {
+            if (item != null && Table.TryGetValue(item, out var m))
+            {
+                metadata = m;
+                return true;
+            }
+            metadata = null;
+            return false;
+        }
+    }
+
     /// <summary>
     /// Lightweight Streamable-HTTP MCP client for local PoB Redux (http://127.0.0.1:7315/mcp).
     /// Simulates candidate Trade2 items via checkpoint -> equip_item_raw -> build_summary -> rollback
@@ -16,10 +52,31 @@ namespace ForbiddenRitesMarketApp.Services
     /// </summary>
     public sealed class PobReduxMcpClient
     {
-        private const string Endpoint = "http://127.0.0.1:7315/mcp";
-        private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
+        private const string DefaultEndpoint = "http://127.0.0.1:7315/mcp";
+        private readonly HttpClient _http;
+        private readonly string _endpoint;
+        private readonly Func<string?> _tokenProvider;
         private string _sessionId = string.Empty;
         private int _rpcId;
+
+        public string CurrentSessionId => _sessionId;
+
+        public PobReduxMcpClient()
+        {
+            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            _endpoint = DefaultEndpoint;
+            _tokenProvider = ReadToken;
+        }
+
+        public PobReduxMcpClient(HttpMessageHandler handler, Func<string?>? tokenProvider = null, string? endpoint = null)
+        {
+            _http = new HttpClient(handler ?? throw new ArgumentNullException(nameof(handler)))
+            {
+                Timeout = TimeSpan.FromSeconds(10)
+            };
+            _endpoint = string.IsNullOrWhiteSpace(endpoint) ? DefaultEndpoint : endpoint;
+            _tokenProvider = tokenProvider ?? ReadToken;
+        }
 
         private static string? ReadToken()
         {
@@ -33,7 +90,7 @@ namespace ForbiddenRitesMarketApp.Services
             if (!string.IsNullOrWhiteSpace(_sessionId))
                 return true;
 
-            string? token = ReadToken();
+            string? token = _tokenProvider();
             if (string.IsNullOrWhiteSpace(token))
                 return false;
 
@@ -145,42 +202,90 @@ namespace ForbiddenRitesMarketApp.Services
 
         private async Task<JToken?> CallToolAsync(string toolName, object arguments)
         {
-            string? token = ReadToken();
-            if (string.IsNullOrWhiteSpace(token))
-                return null;
-
-            var payload = new
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                jsonrpc = "2.0",
-                id = Interlocked.Increment(ref _rpcId),
-                method = "tools/call",
-                @params = new { name = toolName, arguments }
-            };
+                if (string.IsNullOrWhiteSpace(_sessionId) && !await EnsureConnectedAsync())
+                    return null;
 
-            using var req = BuildRequest(payload, token, _sessionId);
-            using var resp = await _http.SendAsync(req);
-            if (!resp.IsSuccessStatusCode)
-            {
-                _sessionId = string.Empty;
-                return null;
+                string? token = _tokenProvider();
+                if (string.IsNullOrWhiteSpace(token))
+                    return null;
+
+                var payload = new
+                {
+                    jsonrpc = "2.0",
+                    id = Interlocked.Increment(ref _rpcId),
+                    method = "tools/call",
+                    @params = new { name = toolName, arguments }
+                };
+
+                using var req = BuildRequest(payload, token, _sessionId);
+                using var resp = await _http.SendAsync(req);
+                string body = await resp.Content.ReadAsStringAsync();
+
+                if (!resp.IsSuccessStatusCode)
+                {
+                    bool isSessionHttpExpiry = resp.StatusCode == HttpStatusCode.BadRequest ||
+                                               resp.StatusCode == HttpStatusCode.NotFound;
+                    _sessionId = string.Empty;
+                    if (isSessionHttpExpiry && attempt == 0)
+                        continue;
+                    return null;
+                }
+
+                string? jsonLine = ExtractRpcJson(body);
+                if (string.IsNullOrWhiteSpace(jsonLine))
+                    return null;
+
+                JObject root;
+                try { root = JObject.Parse(jsonLine); }
+                catch { return null; }
+
+                if (IsSessionInvalidJsonRpc(root))
+                {
+                    _sessionId = string.Empty;
+                    if (attempt == 0)
+                        continue;
+                    return null;
+                }
+
+                if (root["error"] != null || root["result"]?["isError"]?.Value<bool>() == true)
+                    return null;
+
+                string? text = root["result"]?["content"]?.FirstOrDefault()?["text"]?.Value<string>();
+                if (string.IsNullOrWhiteSpace(text))
+                    return null;
+
+                try { return JToken.Parse(text); }
+                catch { return null; }
             }
 
-            string body = await resp.Content.ReadAsStringAsync();
-            string? jsonLine = ExtractRpcJson(body);
-            if (string.IsNullOrWhiteSpace(jsonLine))
-                return null;
-
-            var root = JObject.Parse(jsonLine);
-            string? text = root["result"]?["content"]?.FirstOrDefault()?["text"]?.Value<string>();
-            if (string.IsNullOrWhiteSpace(text))
-                return null;
-
-            return JToken.Parse(text);
+            return null;
         }
 
-        private static HttpRequestMessage BuildRequest(object payload, string token, string? sessionId)
+        private static bool IsSessionInvalidJsonRpc(JObject root)
         {
-            var req = new HttpRequestMessage(HttpMethod.Post, Endpoint);
+            var err = root["error"];
+            if (err != null)
+            {
+                string msg = (err["message"]?.Value<string>() ?? err.ToString()).ToLowerInvariant();
+                if (msg.Contains("session") || msg.Contains("not initialized") || msg.Contains("expired"))
+                    return true;
+            }
+
+            if (root["result"]?["isError"]?.Value<bool>() == true)
+            {
+                string errText = (root["result"]?["content"]?.FirstOrDefault()?["text"]?.Value<string>() ?? string.Empty).ToLowerInvariant();
+                if (errText.Contains("session") || errText.Contains("not initialized") || errText.Contains("expired"))
+                    return true;
+            }
+
+            return false;
+        }
+
+        private HttpRequestMessage BuildRequest(object payload, string token, string? sessionId)
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, _endpoint);
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -211,8 +316,8 @@ namespace ForbiddenRitesMarketApp.Services
         {
             return (slotName ?? string.Empty).Trim() switch
             {
-                "Weapon1" or "LeftHand" or "Weapon 1" => "Weapon 1",
-                "Weapon2" or "RightHand" or "OffHand1" or "Weapon 2" => "Weapon 2",
+                "PrimaryMainHand" or "MainHand" or "Weapon1" or "LeftHand" or "Weapon 1" => "Weapon 1",
+                "PrimaryOffHand" or "OffHand" or "Weapon2" or "RightHand" or "OffHand1" or "Weapon 2" => "Weapon 2",
                 "Helm" or "Head" or "Helmet" => "Helmet",
                 "Chest" or "BodyArmour" or "Body Armour" => "Body Armour",
                 "Gloves" => "Gloves",
@@ -225,22 +330,140 @@ namespace ForbiddenRitesMarketApp.Services
             };
         }
 
-        private static string BuildRawItemText(Trade2ListingItem item)
+        public static string BuildRawItemText(Trade2ListingItem item)
+            => BuildRawItemText(item, null);
+
+        public static string BuildRawItemText(Trade2ListingItem item, PobRawItemMetadata? metadata)
         {
+            item ??= new Trade2ListingItem();
+            PobRawItemMetadata? cached = null;
+            if (metadata == null)
+                Trade2ListingMetadataCache.TryGet(item, out cached);
+
+            var meta = metadata ?? cached ?? new PobRawItemMetadata();
+
+            int quality = meta.Quality;
+            string sockets = meta.Sockets ?? string.Empty;
+            string physDamage = meta.PhysicalDamage ?? string.Empty;
+            string elemDamage = meta.ElementalDamage ?? string.Empty;
+            string critChance = meta.CriticalHitChance ?? string.Empty;
+            string aps = meta.AttacksPerSecond ?? string.Empty;
+            double physDps = meta.PhysicalDps;
+            double elemDps = meta.ElementalDps;
+            int itemLevel = item.ItemLevel;
+
+            var remainingMods = new List<string>();
+            if (item.AllMods != null)
+            {
+                foreach (string rawMod in item.AllMods)
+                {
+                    if (string.IsNullOrWhiteSpace(rawMod))
+                        continue;
+                    string mod = rawMod.Trim();
+
+                    if (mod.StartsWith("Quality:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (quality <= 0)
+                        {
+                            string digits = new string(mod.Where(char.IsDigit).ToArray());
+                            if (int.TryParse(digits, out int q)) quality = q;
+                        }
+                        continue;
+                    }
+                    if (mod.StartsWith("Sockets:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.IsNullOrWhiteSpace(sockets))
+                            sockets = mod["Sockets:".Length..].Trim();
+                        continue;
+                    }
+                    if (mod.StartsWith("Item Level:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (itemLevel <= 0)
+                        {
+                            string digits = new string(mod.Where(char.IsDigit).ToArray());
+                            if (int.TryParse(digits, out int il)) itemLevel = il;
+                        }
+                        continue;
+                    }
+                    if (mod.StartsWith("Physical Damage:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.IsNullOrWhiteSpace(physDamage))
+                            physDamage = mod["Physical Damage:".Length..].Trim();
+                        continue;
+                    }
+                    if (mod.StartsWith("Elemental Damage:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.IsNullOrWhiteSpace(elemDamage))
+                            elemDamage = mod["Elemental Damage:".Length..].Trim();
+                        continue;
+                    }
+                    if (mod.StartsWith("Physical DPS:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (physDps <= 0 && double.TryParse(mod["Physical DPS:".Length..].Trim(), out double pd))
+                            physDps = pd;
+                        continue;
+                    }
+                    if (mod.StartsWith("Elemental DPS:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (elemDps <= 0 && double.TryParse(mod["Elemental DPS:".Length..].Trim(), out double ed))
+                            elemDps = ed;
+                        continue;
+                    }
+                    if (mod.StartsWith("Critical Hit Chance:", StringComparison.OrdinalIgnoreCase) ||
+                        mod.StartsWith("Critical Strike Chance:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int colon = mod.IndexOf(':');
+                        if (string.IsNullOrWhiteSpace(critChance) && colon >= 0)
+                            critChance = mod[(colon + 1)..].Trim();
+                        continue;
+                    }
+                    if (mod.StartsWith("Attacks per Second:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.IsNullOrWhiteSpace(aps))
+                            aps = mod["Attacks per Second:".Length..].Trim();
+                        continue;
+                    }
+
+                    remainingMods.Add(mod);
+                }
+            }
+
             var sb = new StringBuilder();
             string rarity = string.IsNullOrWhiteSpace(item.Rarity) ? "RARE" : item.Rarity.ToUpperInvariant();
             sb.AppendLine($"Rarity: {rarity}");
             if (!string.IsNullOrWhiteSpace(item.Name))
                 sb.AppendLine(item.Name);
             sb.AppendLine(!string.IsNullOrWhiteSpace(item.TypeLine) ? item.TypeLine : item.BaseType);
+
+            if (quality > 0) sb.AppendLine($"Quality: +{quality}%");
+            if (!string.IsNullOrWhiteSpace(physDamage)) sb.AppendLine($"Physical Damage: {physDamage}");
+            if (!string.IsNullOrWhiteSpace(elemDamage)) sb.AppendLine($"Elemental Damage: {elemDamage}");
+            if (physDps > 0) sb.AppendLine($"Physical DPS: {physDps:0.##}");
+            if (elemDps > 0) sb.AppendLine($"Elemental DPS: {elemDps:0.##}");
+            if (!string.IsNullOrWhiteSpace(critChance)) sb.AppendLine($"Critical Hit Chance: {critChance}");
+            if (!string.IsNullOrWhiteSpace(aps)) sb.AppendLine($"Attacks per Second: {aps}");
             if (item.BaseArmour > 0) sb.AppendLine($"Armour: {item.BaseArmour}");
             if (item.BaseEvasion > 0) sb.AppendLine($"Evasion: {item.BaseEvasion}");
             if (item.BaseEnergyShield > 0) sb.AppendLine($"Energy Shield: {item.BaseEnergyShield}");
-            foreach (string mod in item.AllMods)
+
+            if (item.ReqLevel > 0 || item.ReqStr > 0 || item.ReqDex > 0 || item.ReqInt > 0)
             {
-                if (!string.IsNullOrWhiteSpace(mod))
-                    sb.AppendLine(mod);
+                sb.AppendLine("Requirements:");
+                if (item.ReqLevel > 0) sb.AppendLine($"Level: {item.ReqLevel}");
+                if (item.ReqStr > 0) sb.AppendLine($"Str: {item.ReqStr}");
+                if (item.ReqDex > 0) sb.AppendLine($"Dex: {item.ReqDex}");
+                if (item.ReqInt > 0) sb.AppendLine($"Int: {item.ReqInt}");
             }
+
+            if (!string.IsNullOrWhiteSpace(sockets)) sb.AppendLine($"Sockets: {sockets}");
+            if (itemLevel > 0) sb.AppendLine($"Item Level: {itemLevel}");
+
+            foreach (string mod in remainingMods)
+                sb.AppendLine(mod);
+
+            if (item.Corrupted)
+                sb.AppendLine("Corrupted");
+
             return sb.ToString();
         }
 

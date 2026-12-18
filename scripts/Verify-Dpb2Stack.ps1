@@ -147,24 +147,68 @@ Invoke-Gate "R1 Boundary Scan (Test-R1Boundary.ps1)" {
 }
 
 # Gate 2: Release Builds
-Invoke-Gate "Build Dpb2Supervisor.slnx (Release)" {
-    $sln = Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.slnx"
-    & dotnet build $sln -c Release
-}
+if ($NoDeploy) {
+    $noDeployStageRoot = Join-Path $env:TEMP ("dpb2-nodeploy-stage-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 
-Invoke-Gate "Build ForbiddenRitesSuite.sln (Release)" {
-    $sln = Join-Path $RepoRoot "ForbiddenRitesSuite\ForbiddenRitesSuite.sln"
-    & dotnet build $sln -c Release "-p:DpbDirectory=$dpbRoot" $skipDeployArg
-}
+    Invoke-Gate "Build Dpb2Supervisor.Core & Tests (Release, NoDeploy)" {
+        $coreProj = Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.Core\Dpb2Supervisor.Core.csproj"
+        $testsProj = Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.Tests\Dpb2Supervisor.Tests.csproj"
+        & dotnet build $coreProj -c Release
+        if ($LASTEXITCODE -ne 0) { return }
+        & dotnet build $testsProj -c Release
+    }
 
-Invoke-Gate "Build ForbiddenRitesMarketApp.csproj (Release)" {
-    $proj = Join-Path $RepoRoot "ForbiddenRitesMarketApp\ForbiddenRitesMarketApp.csproj"
-    & dotnet build $proj -c Release
-}
+    Invoke-Gate "Build Dpb2Supervisor.App (Release, isolated OutDir)" {
+        $appProj = Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.App\Dpb2Supervisor.App.csproj"
+        $appOut = Join-Path $noDeployStageRoot "Dpb2Supervisor.App\"
+        try {
+            & dotnet build $appProj -c Release "-p:OutDir=$appOut"
+        } finally {
+            Remove-Item -Path $appOut -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 
-Invoke-Gate "Build DPBMcpEval\McpEval.csproj (Release)" {
-    $proj = Join-Path $RepoRoot "DPBMcpEval\McpEval.csproj"
-    & dotnet build $proj -c Release "-p:DpbDirectory=$dpbRoot" $skipDeployArg
+    Invoke-Gate "Build ForbiddenRitesSuite.sln (Release, SkipDeploy)" {
+        $sln = Join-Path $RepoRoot "ForbiddenRitesSuite\ForbiddenRitesSuite.sln"
+        & dotnet build $sln -c Release "-p:DpbDirectory=$dpbRoot" $skipDeployArg
+    }
+
+    Invoke-Gate "Build ForbiddenRitesMarketApp.csproj (Release, isolated OutDir)" {
+        $proj = Join-Path $RepoRoot "ForbiddenRitesMarketApp\ForbiddenRitesMarketApp.csproj"
+        $marketOut = Join-Path $noDeployStageRoot "ForbiddenRitesMarketApp\"
+        try {
+            & dotnet build $proj -c Release "-p:OutDir=$marketOut"
+        } finally {
+            Remove-Item -Path $marketOut -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Invoke-Gate "Build DPBMcpEval\McpEval.csproj (Release, SkipDeploy)" {
+        $proj = Join-Path $RepoRoot "DPBMcpEval\McpEval.csproj"
+        & dotnet build $proj -c Release "-p:DpbDirectory=$dpbRoot" $skipDeployArg
+    }
+
+    Remove-Item -Path $noDeployStageRoot -Recurse -Force -ErrorAction SilentlyContinue
+} else {
+    Invoke-Gate "Build Dpb2Supervisor.slnx (Release)" {
+        $sln = Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.slnx"
+        & dotnet build $sln -c Release
+    }
+
+    Invoke-Gate "Build ForbiddenRitesSuite.sln (Release)" {
+        $sln = Join-Path $RepoRoot "ForbiddenRitesSuite\ForbiddenRitesSuite.sln"
+        & dotnet build $sln -c Release "-p:DpbDirectory=$dpbRoot" $skipDeployArg
+    }
+
+    Invoke-Gate "Build ForbiddenRitesMarketApp.csproj (Release)" {
+        $proj = Join-Path $RepoRoot "ForbiddenRitesMarketApp\ForbiddenRitesMarketApp.csproj"
+        & dotnet build $proj -c Release
+    }
+
+    Invoke-Gate "Build DPBMcpEval\McpEval.csproj (Release)" {
+        $proj = Join-Path $RepoRoot "DPBMcpEval\McpEval.csproj"
+        & dotnet build $proj -c Release "-p:DpbDirectory=$dpbRoot" $skipDeployArg
+    }
 }
 
 # Gate 3: Dual-SDK compile verification against extracted\DPB2_0.4.5.104 (when present)
@@ -196,13 +240,21 @@ Invoke-Gate "Test ForbiddenRitesSuite.Tests (xUnit Release)" {
     if (-not (Test-Path $testProj -PathType Leaf)) {
         throw "Missing xUnit test project: $testProj"
     }
-    & dotnet test $testProj -c Release "-p:DpbDirectory=$dpbRoot" "-p:SkipDeploy=true"
+    $testArgs = @("test", $testProj, "-c", "Release", "-p:DpbDirectory=$dpbRoot", "-p:SkipDeploy=true")
+    if ($NoDeploy) {
+        $testArgs += "-p:BuildProjectReferences=false"
+    }
+    & dotnet @testArgs
 }
 
 # Gate 6: EmpiricalTests
 Invoke-Gate "Run EmpiricalTests (Release)" {
     $empProj = Join-Path $RepoRoot "tests\EmpiricalTests\EmpiricalTests.csproj"
-    & dotnet run --project $empProj -c Release "-p:SkipDeploy=true"
+    $empArgs = @("run", "--project", $empProj, "-c", "Release", "-p:SkipDeploy=true")
+    if ($NoDeploy) {
+        $empArgs += "-p:BuildProjectReferences=false"
+    }
+    & dotnet @empArgs
 }
 
 # Gate 7: Watch-Dpb2Session synthetic & AST tests

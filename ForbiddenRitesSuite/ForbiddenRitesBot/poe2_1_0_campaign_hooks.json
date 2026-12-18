@@ -28,6 +28,17 @@
     {
       "StepIndex": 502,
       "Act": 5,
+      "AreaId": "G5_2",
+      "AreaName": "Slums of Theopolis",
+      "ParentWaypointAreaId": "G5_town",
+      "QuestKeywords": ["Slums of Theopolis"],
+      "PrimaryLandmark": "",
+      "Description": "Act 5 area (no waypoint; entered from The Hideaway).",
+      "IsTown": false
+    },
+    {
+      "StepIndex": 503,
+      "Act": 5,
       "AreaId": "G5_3_1",
       "AreaName": "The Cisterns",
       "ParentWaypointAreaId": "G5_3_1",

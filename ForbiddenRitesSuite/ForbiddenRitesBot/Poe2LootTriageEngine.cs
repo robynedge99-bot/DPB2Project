@@ -816,6 +816,13 @@ namespace ForbiddenRitesSuite.Bot
             if (!isRushSpeedrunPast18 && !endgameRichSkipWhiteBlueGear && IsGoodCraftingBase(item))
                 return true;
 
+            // 2c. Campaign weak-slot crafting bases (allow Normal/Magic bases for current weakest slots even during RushObjectives)
+            if (!isEndgameArea && !endgameRichSkipWhiteBlueGear &&
+                Poe2AutoCraftingEngine.IsCampaignWeakSlotCraftCandidate(item, settings))
+            {
+                return true;
+            }
+
             // 3. Salvage Bench Fodder: Only 1x1 / 1x2 compact items (<= 2 cells) OR 2+ sockets with >= 10% Quality (skip when above Gold reserve in Endgame)
             int cellArea = Math.Max(1, item.Size.X) * Math.Max(1, item.Size.Y);
             bool skipEndgameSalvage = playerLevel >= 65 && !needsGold && playerGold >= Math.Max(100_000, effectiveGoldReserve);
@@ -1122,6 +1129,35 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             return true;
+        }
+
+        public static bool IsWeakSlotCandidateForCampaign(Item item, int playerLevel, out string slotName, out double equippedScore)
+        {
+            slotName = "Unknown";
+            equippedScore = 0.0;
+            if (item == null || !item.IsValid || !IsWitchEquipCandidate(item))
+                return false;
+
+            try
+            {
+                var ctrl = AutoIdentifyAndEquipTask.GetTargetEquipmentControl(item, out slotName);
+                if (ctrl == null || string.Equals(slotName, "Unknown", StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                var equipped = ctrl.Inventory?.Items?.FirstOrDefault();
+                if (equipped == null || !equipped.IsValid)
+                    return true;
+
+                equippedScore = ComputeWitchWeightedScore(equipped);
+                double weakThreshold = Math.Max(120.0, playerLevel * 5.5);
+                return equipped.Rarity < Rarity.Rare ||
+                       equipped.RequiredLevel + 14 <= playerLevel ||
+                       equippedScore < weakThreshold;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static bool IsWitchEquipCandidate(Item item)

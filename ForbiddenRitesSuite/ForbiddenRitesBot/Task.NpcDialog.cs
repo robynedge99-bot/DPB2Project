@@ -76,7 +76,13 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     return true;
                 }
-                return GetSelectableQuestChoices(npcTitle).Count > 0;
+                var choices = GetSelectableQuestChoices(npcTitle);
+                if (TownVendorAndStashTask.IsPendingVendorDialogForTitle(npcTitle) &&
+                    !choices.Any(c => c.IsYellow))
+                {
+                    return false;
+                }
+                return choices.Count > 0;
             }
 
             return false;
@@ -376,10 +382,16 @@ namespace ForbiddenRitesSuite.Bot
                     }
                 }
 
+                bool hasIdentifyTopic = LokiPoe.InGameState.NpcDialogUi.DialogEntries?.Any(d =>
+                    d != null && d.IsDialogChoice && d.Text != null &&
+                    d.Text.Contains("Identify", StringComparison.OrdinalIgnoreCase)) == true;
+                bool suppressForVendorHandoff = TownVendorAndStashTask.ShouldSuppressNpcGoodbyeForVendorHandoff(npcTitle, hasIdentifyTopic);
+
                 var scoredChoices = GetSelectableQuestChoices(npcTitle);
 
                 var bestChoice = scoredChoices != null && scoredChoices.Count > 0 ? scoredChoices[0] : default;
-                if (bestChoice.Entry != null)
+                if (bestChoice.Entry != null &&
+                    (bestChoice.IsYellow || !TownVendorAndStashTask.IsPendingVendorDialogForTitle(npcTitle)))
                 {
                     string topicKey = $"{npcTitle}:{bestChoice.Entry.Text.Trim()}";
                     if (bestChoice.IsYellow)
@@ -401,14 +413,9 @@ namespace ForbiddenRitesSuite.Bot
                 }
 
                 // If all quest choices are completed, yield to vendor or Hooded/Doryani Identify if needed
-                bool hasIdentifyTopic = LokiPoe.InGameState.NpcDialogUi.DialogEntries?.Any(d =>
-                    d != null && d.IsDialogChoice && d.Text != null &&
-                    d.Text.Contains("Identify", StringComparison.OrdinalIgnoreCase)) == true;
-                if (TownVendorAndStashTask.IsTownVendorNpcName(npcTitle) &&
-                    (TownVendorAndStashTask.NeedsVendorVisit ||
-                     (hasIdentifyTopic && TownVendorAndStashTask.HasUnidentifiedBackpackItems())))
+                if (suppressForVendorHandoff)
                 {
-                    Log.InfoFormat("[NpcDialogTask] '{0}' quest lore complete; yielding to TownVendorAndStashTask.", npcTitle);
+                    Log.InfoFormat("[NpcDialogTask] '{0}' quest lore complete (or pending vendor handoff); yielding to TownVendorAndStashTask.", npcTitle);
                     return false;
                 }
 
@@ -638,6 +645,7 @@ namespace ForbiddenRitesSuite.Bot
                 t.Contains("Salvage", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Reforge", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Manage", StringComparison.OrdinalIgnoreCase) ||
+                (!IsQuestDialogColor(e.Color) && t.Equals("Limited Supply", StringComparison.OrdinalIgnoreCase)) ||
                 (t.Equals("Mission Map", StringComparison.OrdinalIgnoreCase) && !IsQuestDialogColor(e.Color)) ||
                 (!IsQuestDialogColor(e.Color) && IsPureLoreFlavorTopic(t)))
             {

@@ -268,6 +268,9 @@ namespace ForbiddenRitesSuite.Bot
 
             string code = (areaCode ?? string.Empty).Trim();
 
+            if (label.Equals("Act56ForwardExit", StringComparison.OrdinalIgnoreCase))
+                return LandmarkCategory.ForwardExit;
+
             if (label.Equals("MapBossArena", StringComparison.OrdinalIgnoreCase))
                 return LandmarkCategory.QuestOrBossBonus;
 
@@ -768,6 +771,11 @@ namespace ForbiddenRitesSuite.Bot
                         {
                             label = TryMatchEndgameMapTile(path1) ?? TryMatchEndgameMapTile(path2);
                         }
+                        if (label == null && (areaCode.StartsWith("G5_", StringComparison.OrdinalIgnoreCase) ||
+                                              areaCode.StartsWith("G6_", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            label = TryMatchAct5Or6Tile(path1) ?? TryMatchAct5Or6Tile(path2);
+                        }
                         string matchedPath = label != null ? (path1 ?? path2 ?? string.Empty) : null;
 
                         if (label != null)
@@ -859,6 +867,38 @@ namespace ForbiddenRitesSuite.Bot
                 norm.Contains("Arena_", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("Citadel", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("Pinnacle", StringComparison.OrdinalIgnoreCase))
+            {
+                return "MapBossArena";
+            }
+
+            return null;
+        }
+
+        private static string TryMatchAct5Or6Tile(string rawPath)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath) || rawPath.EndsWith(".tgt", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            string norm = NormalizeTilePath(rawPath);
+            if ((norm.Contains("_Exit_Transition", StringComparison.OrdinalIgnoreCase) ||
+                 norm.Contains("ExitTransition", StringComparison.OrdinalIgnoreCase) ||
+                 norm.Contains("AreaTransition", StringComparison.OrdinalIgnoreCase) ||
+                 norm.Equals("area_transition", StringComparison.OrdinalIgnoreCase)) &&
+                !norm.Contains("Hideaway", StringComparison.OrdinalIgnoreCase) &&
+                !norm.Contains("Entrance", StringComparison.OrdinalIgnoreCase) &&
+                !norm.Contains("Intro", StringComparison.OrdinalIgnoreCase) &&
+                !norm.Contains("Town", StringComparison.OrdinalIgnoreCase) &&
+                !norm.Contains("Backward", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Act56ForwardExit";
+            }
+
+            if (norm.Contains("Bossroom", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("BossArena", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("Boss_Arena", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("BossEncounter", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("MiniBoss", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("ArenaFloor", StringComparison.OrdinalIgnoreCase))
             {
                 return "MapBossArena";
             }
@@ -996,7 +1036,8 @@ namespace ForbiddenRitesSuite.Bot
                 if (meta.Contains("MiniMonolith", StringComparison.OrdinalIgnoreCase) ||
                     meta.Contains("BurningMonolith", StringComparison.OrdinalIgnoreCase) ||
                     meta.Contains("PossesedDaemon", StringComparison.OrdinalIgnoreCase) ||
-                    meta.Contains("PossessedDaemon", StringComparison.OrdinalIgnoreCase))
+                    meta.Contains("PossessedDaemon", StringComparison.OrdinalIgnoreCase) ||
+                    meta.Contains("BossArenaBlocker", StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 bool matches = false;

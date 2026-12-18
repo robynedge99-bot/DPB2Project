@@ -44,6 +44,28 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly HashSet<string> _failedCharmNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private static readonly HashSet<int> _failedCharmSlotIndices = new HashSet<int>();
         private static readonly HashSet<string> _failedFieldFlaskKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> _failedFlaskEquipKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        public static string BuildFlaskEquipKey(string fullName, int requiredLevel, Rarity rarity) =>
+            $"{fullName ?? string.Empty}|{requiredLevel}|{(int)rarity}";
+
+        public static (int Col, int Row, bool UseCoords) ResolveFlaskPlaceCoordinates(
+            bool isCharm,
+            bool isLife,
+            int charmTargetSlotIndex,
+            bool hasDedicatedCharmControl,
+            int charmBeltColumnX)
+        {
+            if (isCharm)
+            {
+                if (charmTargetSlotIndex >= 3 && !hasDedicatedCharmControl)
+                    return (charmBeltColumnX, 0, true);
+                return (0, 0, false);
+            }
+            // Both InventoryControl_FlasksLife and InventoryControl_FlasksMana hold separate 1-column InventorySlotUiElement instances.
+            // Column 1 clicks +52px to the right of the Mana flask slot in empty space.
+            return (0, 0, true);
+        }
         public const int MaxCharmSlots = 6;
         public const int BeltCharmStartCol = 2;
 
@@ -357,6 +379,7 @@ namespace ForbiddenRitesSuite.Bot
         {
             _failedEquipItemIds.Clear();
             _failedFieldFlaskKeys.Clear();
+            _failedFlaskEquipKeys.Clear();
             _failedIdentifyItemIds.Clear();
             _failedFieldDropItemIds.Clear();
             _craftedBeltItemKeys.Clear();
@@ -423,11 +446,11 @@ namespace ForbiddenRitesSuite.Bot
                 _lastAreaHash = currentHash;
                 // Keep _failedEquipItemIds across area transitions so failed swaps aren't retried every zone;
                 // prune only LocalIds that are no longer present in [Main].
-                var bpLocalIds = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                var bpLocalIds = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items
                     ?.Where(i => i != null)
                     .Select(i => i.LocalId)
                     .ToHashSet();
-                if (bpLocalIds != null)
+                if (bpLocalIds != null && bpLocalIds.Count > 0)
                     _failedEquipItemIds.RemoveWhere(id => !bpLocalIds.Contains(id));
                 _failedFieldFlaskKeys.Clear();
                 _failedIdentifyItemIds.Clear();
@@ -630,6 +653,7 @@ namespace ForbiddenRitesSuite.Bot
                 i.IsValid &&
                 i.IsIdentified &&
                 !_failedEquipItemIds.Contains(i.LocalId) &&
+                !_failedFlaskEquipKeys.Contains(BuildFlaskEquipKey(i.FullName ?? i.Name, i.RequiredLevel, i.Rarity)) &&
                 i.Rarity != Rarity.Unique &&
                 ((i.Class ?? string.Empty).Contains("Flask", StringComparison.OrdinalIgnoreCase) ||
                  (i.Class ?? string.Empty).Contains("Charm", StringComparison.OrdinalIgnoreCase)));
@@ -706,6 +730,26 @@ namespace ForbiddenRitesSuite.Bot
                         mainControl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
                         if (mainControl == null || !LokiPoe.InGameState.InventoryUi.IsOpened)
                             return false;
+
+                        if (isCharm && charmPlan != null)
+                        {
+                            var refreshedCharmCtrls = GetCharmSlotControls();
+                            flaskCtrl = refreshedCharmCtrls[charmPlan.TargetSlotIndex];
+                            if (flaskCtrl == null && charmPlan.TargetSlotIndex >= 3)
+                            {
+                                var lifeCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksLife;
+                                if (lifeCtrl?.Inventory != null && lifeCtrl.Inventory.Cols > charmPlan.BeltColumnX)
+                                    flaskCtrl = lifeCtrl;
+                            }
+                        }
+                        else
+                        {
+                            flaskCtrl = isLife
+                                ? LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksLife
+                                : LokiPoe.InGameState.InventoryUi.InventoryControl_FlasksMana;
+                        }
+                        if (flaskCtrl == null)
+                            return false;
                     }
 
                     Log.InfoFormat("[AutoIdentifyAndEquipTask] Equipping upgrade {0} '{1}' (ReqLvl={2}, {3}{4})...",
@@ -715,14 +759,38 @@ namespace ForbiddenRitesSuite.Bot
                         flaskCandidate.Rarity,
                         charmPlan != null ? $", CharmSlot={charmPlan.TargetSlotIndex + 1}" : string.Empty);
                     int oldFlaskId = charmPlan != null ? charmPlan.ReplacedItemLocalId : (eqFlask?.LocalId ?? -1);
-                    mainControl.Pickup(flaskCandidate.LocalId);
+                    int candidateLocalId = flaskCandidate.LocalId;
+                    int candidateReqLvl = flaskCandidate.RequiredLevel;
+                    Rarity candidateRarity = flaskCandidate.Rarity;
+                    string candidateEquipKey = BuildFlaskEquipKey(fName, candidateReqLvl, candidateRarity);
+                    mainControl.Pickup(candidateLocalId);
                     await Humanizer.SleepRangeAsync(117, 188);
+                    PlaceCursorIntoResult placeRes = PlaceCursorIntoResult.None;
                     try
                     {
-                        if (charmPlan != null && charmPlan.TargetSlotIndex >= 3 && _charmControlProps[charmPlan.TargetSlotIndex] == null)
-                            flaskCtrl.PlaceCursorInto(charmPlan.BeltColumnX, 0, true, true);
-                        else
-                            flaskCtrl.PlaceCursorInto(true, true);
+                        bool hasDedicatedCharmCtrl = charmPlan != null &&
+                            charmPlan.TargetSlotIndex >= 0 &&
+                            charmPlan.TargetSlotIndex < _charmControlProps.Length &&
+                            _charmControlProps[charmPlan.TargetSlotIndex] != null;
+                        var placeCoords = ResolveFlaskPlaceCoordinates(
+                            isCharm,
+                            isLife,
+                            charmPlan?.TargetSlotIndex ?? -1,
+                            hasDedicatedCharmCtrl,
+                            charmPlan?.BeltColumnX ?? 0);
+                        placeRes = placeCoords.UseCoords
+                            ? flaskCtrl.PlaceCursorInto(placeCoords.Col, placeCoords.Row, true, true)
+                            : flaskCtrl.PlaceCursorInto(true, true);
+                        if (!isCharm && placeRes != PlaceCursorIntoResult.None)
+                        {
+                            placeRes = flaskCtrl.PlaceCursorInto(true, true);
+                        }
+
+                        if (placeRes != PlaceCursorIntoResult.None)
+                        {
+                            Log.WarnFormat("[AutoIdentifyAndEquipTask] PlaceCursorInto returned {0} for '{1}' (isCharm={2}, isLife={3}).",
+                                placeRes, fName, isCharm, isLife);
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -733,12 +801,58 @@ namespace ForbiddenRitesSuite.Bot
                     }
                     await Humanizer.SleepRangeAsync(156, 250);
                     var cursorAfter = LokiPoe.InGameState.CursorItemOverlay.Item;
-                    bool failedPlace = cursorAfter != null && string.Equals(cursorAfter.FullName ?? cursorAfter.Name, fName, StringComparison.OrdinalIgnoreCase);
+                    bool failedPlace;
+                    if (!isCharm)
+                    {
+                        var eqAfter = GetEquippedFlaskByType(isLife, !isLife);
+                        failedPlace = cursorAfter != null && (oldFlaskId > 0 ? eqAfter?.LocalId == oldFlaskId : eqAfter == null);
+                    }
+                    else
+                    {
+                        failedPlace = cursorAfter != null &&
+                            (cursorAfter.LocalId == candidateLocalId ||
+                             (oldFlaskId <= 0 && string.Equals(cursorAfter.FullName ?? cursorAfter.Name, fName, StringComparison.OrdinalIgnoreCase)));
+                    }
                     if (cursorAfter != null)
                     {
-                        int placedId = await ClearCursorItemWithPlacedIdAsync(mainControl);
-                        if (placedId > 0)
-                            _failedEquipItemIds.Add(placedId);
+                        if (failedPlace && isCharm && !isTown && LokiPoe.CurrentWorldArea != null && !LokiPoe.CurrentWorldArea.IsHideoutArea)
+                        {
+                            int logReqLvl = cursorAfter.RequiredLevel > 0 ? cursorAfter.RequiredLevel : candidateReqLvl;
+                            Rarity logRarity = cursorAfter.Rarity != Rarity.Normal || candidateRarity == Rarity.Normal
+                                ? cursorAfter.Rarity
+                                : candidateRarity;
+                            Log.InfoFormat("[AutoIdentifyAndEquipTask] Dropping un-equippable {0} '{1}' (ReqLvl={2}, {3}) in field.",
+                                "charm", fName, logReqLvl, logRarity);
+                            if (await TryDropCursorItemToGroundAsync(mainControl, candidateLocalId))
+                            {
+                                LootAndInteractTask.MarkFieldDroppedItem(fName, LokiPoe.MyPosition);
+                            }
+                        }
+                        else if (failedPlace && !isCharm && !fits && !isTown && LokiPoe.CurrentWorldArea != null && !LokiPoe.CurrentWorldArea.IsHideoutArea)
+                        {
+                            int logReqLvl = cursorAfter.RequiredLevel > 0 ? cursorAfter.RequiredLevel : candidateReqLvl;
+                            Rarity logRarity = cursorAfter.Rarity != Rarity.Normal || candidateRarity == Rarity.Normal
+                                ? cursorAfter.Rarity
+                                : candidateRarity;
+                            Log.InfoFormat("[AutoIdentifyAndEquipTask] Dropping un-equippable flask '{0}' (ReqLvl={1}, {2}) in field.",
+                                fName, logReqLvl, logRarity);
+                            if (await TryDropCursorItemToGroundAsync(mainControl, candidateLocalId))
+                            {
+                                LootAndInteractTask.MarkFieldDroppedItem(fName, LokiPoe.MyPosition);
+                            }
+                        }
+                        else
+                        {
+                            int placedId = await ClearCursorItemWithPlacedIdAsync(mainControl);
+                            if (placedId > 0)
+                                _failedEquipItemIds.Add(placedId);
+                            if (failedPlace && !isCharm)
+                            {
+                                _failedFlaskEquipKeys.Add(candidateEquipKey);
+                                Log.WarnFormat("[AutoIdentifyAndEquipTask] Failed to equip valid upgrade flask '{0}' (result={1}); blacklisting key '{2}' to prevent retry loop.",
+                                    fName, placeRes, candidateEquipKey);
+                            }
+                        }
                     }
                     if (failedPlace && isCharm)
                     {
@@ -749,7 +863,7 @@ namespace ForbiddenRitesSuite.Bot
                     }
                     if (oldFlaskId > 0)
                         _failedEquipItemIds.Add(oldFlaskId);
-                    _failedEquipItemIds.Add(flaskCandidate.LocalId);
+                    _failedEquipItemIds.Add(candidateLocalId);
                     if (LokiPoe.InGameState.InventoryUi.IsOpened && LokiPoe.InGameState.CursorItemOverlay.Item == null)
                     {
                         LokiPoe.Input.SimulateKeyEvent(LokiPoe.Input.Binding.open_inventory_panel, true, false, false);
@@ -989,6 +1103,18 @@ namespace ForbiddenRitesSuite.Bot
                     if (LokiPoe.InGameState.CursorItemOverlay.Item != null)
                     {
                         returnedFromSwapId = await ClearCursorItemWithPlacedIdAsync(mainControl);
+                        if (returnedFromSwapId == -1 && LokiPoe.InGameState.CursorItemOverlay.Item != null)
+                        {
+                            // Main inventory had no contiguous slot for the displaced item (e.g. 2x3 Body Armour);
+                            // immediately swap it back onto the gear slot so the original item returns to its own freed slot!
+                            Log.WarnFormat("[AutoIdentifyAndEquipTask] No contiguous Main slot for displaced '{0}'; swapping back onto {1} to avoid stranding cursor.",
+                                equipped.Name, slotName);
+                            targetControl.PlaceCursorInto(true, true);
+                            await Humanizer.SleepRangeAsync(195, 312);
+                            if (LokiPoe.InGameState.CursorItemOverlay.Item != null)
+                                await ClearCursorItemWithPlacedIdAsync(mainControl);
+                            _failedEquipItemIds.Add(item.LocalId);
+                        }
                     }
 
                     // Verify swap outcome to prevent infinite equip loops!
@@ -1055,6 +1181,56 @@ namespace ForbiddenRitesSuite.Bot
 
                 acted = true;
                 break;
+            }
+
+            // 2a-bis. Drop stale prior-act optional quest items (Act 1 Knight's Sword, Act 3 Red Mushroom / Glorious Idol) once in Act 4+ / Endgame
+            if (!acted && !isTown && !HasNearbyHostiles() &&
+                (LokiPoe.CurrentWorldArea?.Act >= 4 || LokiPoe.CurrentWorldArea?.IsMap == true || AtlasProgressionService.IsEndgameUnlocked()))
+            {
+                mainControl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
+                var questBpItems = mainControl?.Inventory?.Items;
+                if (questBpItems != null)
+                {
+                    var staleQuestItems = questBpItems
+                        .Where(i => i != null && i.IsValid && !_failedFieldDropItemIds.Contains(i.LocalId) &&
+                                    ((i.Metadata ?? string.Empty).Contains("KnightsSwordQuest", StringComparison.OrdinalIgnoreCase) ||
+                                     (i.Metadata ?? string.Empty).Contains("MushroomRed", StringComparison.OrdinalIgnoreCase) ||
+                                     (i.Metadata ?? string.Empty).Contains("GoldIdol3", StringComparison.OrdinalIgnoreCase)))
+                        .ToList();
+                    if (staleQuestItems.Count > 0)
+                    {
+                        if (!LokiPoe.InGameState.InventoryUi.IsOpened)
+                        {
+                            LokiPoe.Input.SimulateKeyEvent(LokiPoe.Input.Binding.open_inventory_panel, true, false, false);
+                            await Humanizer.SleepRangeAsync(172, 275);
+                            mainControl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
+                        }
+                        if (mainControl != null && LokiPoe.InGameState.InventoryUi.IsOpened)
+                        {
+                            foreach (var sq in staleQuestItems)
+                            {
+                                if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || HasNearbyHostiles())
+                                    break;
+                                int sqId = sq.LocalId;
+                                string sqName = sq.FullName ?? sq.Name ?? "QuestItem";
+                                if (await TryDropBackpackItemToGroundAsync(mainControl, sqId))
+                                {
+                                    Log.InfoFormat("[AutoIdentifyAndEquipTask] Field-dropped stale prior-act quest item '{0}'.", sqName);
+                                    acted = true;
+                                }
+                                else
+                                {
+                                    _failedFieldDropItemIds.Add(sqId);
+                                }
+                            }
+                            if (LokiPoe.InGameState.InventoryUi.IsOpened && LokiPoe.InGameState.CursorItemOverlay.Item == null)
+                            {
+                                LokiPoe.Input.SimulateKeyEvent(LokiPoe.Input.Binding.open_inventory_panel, true, false, false);
+                                await Humanizer.SleepRangeAsync(117, 188);
+                            }
+                        }
+                    }
+                }
             }
 
             // 2b. Batched Field-Drop of trash when backpack >= 80% full & safe (NearbyHostiles == 0)
@@ -1196,6 +1372,11 @@ namespace ForbiddenRitesSuite.Bot
 
             mainControl.Pickup(itemLocalId);
             await Humanizer.SleepRangeAsync(109, 175);
+            return await TryDropCursorItemToGroundAsync(mainControl, itemLocalId);
+        }
+
+        private async Task<bool> TryDropCursorItemToGroundAsync(InventoryControlWrapper mainControl, int itemLocalId)
+        {
             if (LokiPoe.InGameState.CursorItemOverlay.Item != null)
             {
                 Vector2i dropPos = new Vector2i(480, 340);
@@ -1352,14 +1533,21 @@ namespace ForbiddenRitesSuite.Bot
             return -1;
         }
 
-        internal static Item GetEquippedFlask(Item candidateFlask)
+        internal static bool IsStalePriorActQuestItem(Item item)
         {
-            if (candidateFlask == null) return null;
-            string cls = candidateFlask.Class ?? string.Empty;
-            bool isLife = cls.Contains("LifeFlask", StringComparison.OrdinalIgnoreCase) ||
-                          (candidateFlask.Name ?? string.Empty).Contains("Life Flask", StringComparison.OrdinalIgnoreCase);
-            bool isMana = cls.Contains("ManaFlask", StringComparison.OrdinalIgnoreCase) ||
-                          (candidateFlask.Name ?? string.Empty).Contains("Mana Flask", StringComparison.OrdinalIgnoreCase);
+            if (item == null) return false;
+            bool inAct4OrBeyond = (LokiPoe.CurrentWorldArea?.Act ?? 0) >= 4 ||
+                                  LokiPoe.CurrentWorldArea?.IsMap == true ||
+                                  AtlasProgressionService.IsEndgameUnlocked();
+            if (!inAct4OrBeyond) return false;
+            string meta = item.Metadata ?? string.Empty;
+            return meta.Contains("KnightsSwordQuest", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("MushroomRed", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("GoldIdol3", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static Item GetEquippedFlaskByType(bool isLife, bool isMana)
+        {
             if (!isLife && !isMana) return null;
 
             var flasksInv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Flasks);
@@ -1368,6 +1556,17 @@ namespace ForbiddenRitesSuite.Bot
                              (f.Name ?? string.Empty).Contains("Life Flask", StringComparison.OrdinalIgnoreCase))) ||
                  (isMana && ((f.Class ?? string.Empty).Contains("ManaFlask", StringComparison.OrdinalIgnoreCase) ||
                              (f.Name ?? string.Empty).Contains("Mana Flask", StringComparison.OrdinalIgnoreCase)))));
+        }
+
+        internal static Item GetEquippedFlask(Item candidateFlask)
+        {
+            if (candidateFlask == null) return null;
+            string cls = candidateFlask.Class ?? string.Empty;
+            bool isLife = cls.Contains("LifeFlask", StringComparison.OrdinalIgnoreCase) ||
+                          (candidateFlask.Name ?? string.Empty).Contains("Life Flask", StringComparison.OrdinalIgnoreCase);
+            bool isMana = cls.Contains("ManaFlask", StringComparison.OrdinalIgnoreCase) ||
+                          (candidateFlask.Name ?? string.Empty).Contains("Mana Flask", StringComparison.OrdinalIgnoreCase);
+            return GetEquippedFlaskByType(isLife, isMana);
         }
 
         internal static bool IsPermanentQuestConsumable(Item item)

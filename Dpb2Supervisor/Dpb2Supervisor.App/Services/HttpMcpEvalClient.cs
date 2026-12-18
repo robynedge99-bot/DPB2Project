@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text;
@@ -7,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Dpb2Supervisor.Core.Lifecycle;
 using Dpb2Supervisor.Core.Models;
+using Microsoft.Extensions.Logging;
 
 namespace Dpb2Supervisor.App.Services;
 
@@ -19,11 +21,15 @@ public sealed class HttpMcpEvalClient : IMcpEvalClient
 
     private readonly HttpClient _http;
     private readonly string _baseUrl;
+    private readonly ILogger<HttpMcpEvalClient>? _logger;
 
-    public HttpMcpEvalClient(HttpClient http, SupervisorConfig config)
+    public string? LastError { get; private set; }
+
+    public HttpMcpEvalClient(HttpClient http, SupervisorConfig config, ILogger<HttpMcpEvalClient>? logger = null)
     {
         _http = http;
         _baseUrl = config.McpEvalBaseUrl.TrimEnd('/');
+        _logger = logger;
     }
 
     public async Task<HealthSnapshot?> GetHealthAsync(CancellationToken ct = default)
@@ -100,10 +106,98 @@ public sealed class HttpMcpEvalClient : IMcpEvalClient
             string json = JsonSerializer.Serialize(payload);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
             using var res = await _http.PostAsync($"{_baseUrl}/mcp", content, timeoutCts.Token).ConfigureAwait(false);
-            return res.IsSuccessStatusCode;
+            if (!res.IsSuccessStatusCode)
+            {
+                LastError = $"HTTP {(int)res.StatusCode} ({res.ReasonPhrase})";
+                _logger?.LogWarning("DPBMcpEval /mcp returned {Status}", LastError);
+                return false;
+            }
+
+            string responseBody = await res.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(responseBody))
+            {
+                LastError = "Empty JSON-RPC response from DPBMcpEval /mcp.";
+                _logger?.LogWarning("{Error}", LastError);
+                return false;
+            }
+
+            using var doc = JsonDocument.Parse(responseBody);
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("error", out var errorProp) &&
+                errorProp.ValueKind != JsonValueKind.Null &&
+                errorProp.ValueKind != JsonValueKind.Undefined)
+            {
+                string errorMsg = errorProp.ValueKind == JsonValueKind.Object &&
+                                  errorProp.TryGetProperty("message", out var msgProp) &&
+                                  msgProp.ValueKind == JsonValueKind.String
+                    ? msgProp.GetString() ?? errorProp.GetRawText()
+                    : errorProp.GetRawText();
+
+                LastError = $"JSON-RPC error: {errorMsg}";
+                _logger?.LogWarning("DPBMcpEval JSON-RPC error: {Error}", LastError);
+                return false;
+            }
+
+            if (root.TryGetProperty("result", out var resultProp) &&
+                resultProp.ValueKind == JsonValueKind.Object)
+            {
+                var textParts = new List<string>();
+                if (resultProp.TryGetProperty("content", out var contentProp) &&
+                    contentProp.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in contentProp.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.Object &&
+                            item.TryGetProperty("text", out var textProp) &&
+                            textProp.ValueKind == JsonValueKind.String)
+                        {
+                            string? text = textProp.GetString();
+                            if (!string.IsNullOrEmpty(text))
+                            {
+                                textParts.Add(text);
+                            }
+                        }
+                    }
+                }
+
+                string combinedText = string.Join("\n", textParts);
+                bool isError = resultProp.TryGetProperty("isError", out var isErrorProp) &&
+                               isErrorProp.ValueKind == JsonValueKind.True;
+                bool hasFailureText = !string.IsNullOrEmpty(combinedText) &&
+                                      (combinedText.Contains("Execution failed:", StringComparison.OrdinalIgnoreCase) ||
+                                       combinedText.Contains("Compilation failed:", StringComparison.OrdinalIgnoreCase));
+
+                if (isError || hasFailureText)
+                {
+                    LastError = string.IsNullOrWhiteSpace(combinedText)
+                        ? "DPBMcpEval tool call returned isError=true."
+                        : combinedText;
+                    _logger?.LogWarning("DPBMcpEval execute failed: {Error}", LastError);
+                    return false;
+                }
+            }
+            else if (responseBody.Contains("Execution failed:", StringComparison.OrdinalIgnoreCase) ||
+                     responseBody.Contains("Compilation failed:", StringComparison.OrdinalIgnoreCase))
+            {
+                LastError = responseBody;
+                _logger?.LogWarning("DPBMcpEval execute failed: {Error}", LastError);
+                return false;
+            }
+
+            LastError = null;
+            return true;
         }
-        catch
+        catch (JsonException ex)
         {
+            LastError = $"Invalid JSON-RPC response from DPBMcpEval: {ex.Message}";
+            _logger?.LogWarning(ex, "DPBMcpEval /mcp returned invalid JSON.");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.Message;
+            _logger?.LogWarning(ex, "DPBMcpEval /mcp request failed.");
             return false;
         }
     }

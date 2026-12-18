@@ -64,7 +64,7 @@ namespace ForbiddenRitesSuite.Bot
 
                     byte packed = rawLayer0[rawIdx];
                     byte nibble = (byte)((x & 1) == 0 ? (packed & 0x0F) : ((packed >> 4) & 0x0F));
-                    if (nibble > 0)
+                    if (nibble >= 3)
                     {
                         int bitIdx = rowCellOffset + x;
                         walkable[bitIdx >> 3] |= (byte)(1 << (bitIdx & 7));

@@ -380,6 +380,8 @@ namespace ForbiddenRitesSuite.Routine
         public long NowMs { get; set; }
         public long LastCrossbowAmmoSwapMs { get; set; } = -10000;
         public long LastWeaponSwapMs { get; set; } = -10000;
+        public int PlayerMana { get; set; } = int.MaxValue;
+        public bool HasLineOfSight { get; set; } = true;
         public IReadOnlyDictionary<string, long> LastSkillCastMs { get; set; }
         public IReadOnlyCollection<string> ActivePlayerBuffs { get; set; }
         public string ActiveCrossbowAmmoSkill { get; set; } = string.Empty;
@@ -395,7 +397,8 @@ namespace ForbiddenRitesSuite.Routine
         CastSingleTarget = 4,
         CastAoE = 5,
         CastPrimary = 6,
-        FallbackOffensive = 7
+        FallbackOffensive = 7,
+        WalkThenStrike = 8
     }
 
     public sealed class GenericRotationDecision
@@ -490,10 +493,33 @@ namespace ForbiddenRitesSuite.Routine
         }
         private static readonly Stopwatch _weaponReturnSw = Stopwatch.StartNew();
         private static long _lastWeaponReturnMs = -2000;
+        private static bool _pendingWeaponSet2Return;
         private static readonly Stopwatch _viperPhalanxDodgeLogSw = new Stopwatch();
         private long _lastPackCurseMs;
         private long _lastUnearthMs;
+        private long _lastHostileSeenMs = -60000;
         private Vector2i _lastPostUnearthPos;
+
+        public static bool ShouldCastPostPackUnearth(
+            int boneMinions,
+            int corpseClusterCount,
+            long msSinceLastUnearth,
+            long msSinceLastHostile,
+            float distFromLastPostUnearth)
+        {
+            if (boneMinions >= 6 || corpseClusterCount < 1)
+                return false;
+
+            if (msSinceLastHostile <= 8000)
+                return msSinceLastUnearth >= 3000 &&
+                       (corpseClusterCount >= 2 || boneMinions < 2) &&
+                       (distFromLastPostUnearth > 12f || msSinceLastUnearth >= 8000);
+
+            return boneMinions == 0 &&
+                   corpseClusterCount >= 3 &&
+                   msSinceLastUnearth >= 10000 &&
+                   distFromLastPostUnearth > 12f;
+        }
         private long _lastSparkMs;
         private long _lastChaosBoltMs;
         private long _lastFrostBombMs;
@@ -697,6 +723,14 @@ namespace ForbiddenRitesSuite.Routine
                    role.Equals("Utility", StringComparison.OrdinalIgnoreCase);
         }
 
+        private static bool IsRoleMobilityOrGapClose(string role)
+        {
+            if (string.IsNullOrWhiteSpace(role))
+                return false;
+            return role.Equals("Mobility", StringComparison.OrdinalIgnoreCase) ||
+                   role.Equals("GapClose", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsRoleCrossbowReload(SkillPriorityEntry entry, BoundSkillSnapshot skill)
         {
             if (entry != null)
@@ -758,6 +792,9 @@ namespace ForbiddenRitesSuite.Routine
             if (entry.MinManaPercent > 0f && ctx.PlayerManaPercent < entry.MinManaPercent)
                 return false;
 
+            if (skill.ManaCost > 0 && ctx.PlayerMana < skill.ManaCost)
+                return false;
+
             if (!string.IsNullOrWhiteSpace(entry.RequiredBuffAbsent) &&
                 HasActiveBuffSubstring(ctx.ActivePlayerBuffs, entry.RequiredBuffAbsent))
                 return false;
@@ -795,6 +832,116 @@ namespace ForbiddenRitesSuite.Routine
             return true;
         }
 
+        private static GenericRotationDecision FindBestReadyOffensiveSkillForWalkThenStrike(
+            IReadOnlyList<SkillPriorityEntry> orderedEntries,
+            IReadOnlyList<BoundSkillSnapshot> boundSkills,
+            GenericRotationContext ctx,
+            float effectiveEngageRange,
+            int crossbowGuardMs,
+            int weaponSwapGuardMs)
+        {
+            if (boundSkills == null || boundSkills.Count == 0)
+                return null;
+
+            bool preferAoE = !ctx.TargetIsRareOrUnique && ctx.HostileCount >= 3;
+            bool preferSingleTarget = ctx.TargetIsRareOrUnique || ctx.HostileCount <= 2;
+
+            var offensiveEntries = orderedEntries
+                .Where(e => !IsRoleBuffOrGuard(e.Role) &&
+                            !IsRoleCrossbowReload(e, null) &&
+                            !IsRoleMobilityOrGapClose(e.Role))
+                .ToList();
+
+            bool PassesWalkThenStrikeConditions(SkillPriorityEntry entry, BoundSkillSnapshot skill)
+            {
+                if (entry == null || skill == null || !skill.CanUse)
+                    return false;
+                if (entry.RareOrUniqueOnly && !ctx.TargetIsRareOrUnique)
+                    return false;
+                if (entry.DensePackOnly && ctx.HostileCount < 3)
+                    return false;
+                if (entry.MinHostiles > 0 && ctx.HostileCount < entry.MinHostiles)
+                    return false;
+                if (entry.MinManaPercent > 0f && ctx.PlayerManaPercent < entry.MinManaPercent)
+                    return false;
+                if (skill.ManaCost > 0 && ctx.PlayerMana < skill.ManaCost)
+                    return false;
+                if (!string.IsNullOrWhiteSpace(entry.RequiredBuffAbsent) &&
+                    HasActiveBuffSubstring(ctx.ActivePlayerBuffs, entry.RequiredBuffAbsent))
+                    return false;
+                if (IsEntryOnCooldown(entry, skill, ctx))
+                    return false;
+                bool needsWeaponSwap = entry.RequiresWeaponSwap || skill.RequiresWeaponSwap;
+                if (needsWeaponSwap && ctx.NowMs - ctx.LastWeaponSwapMs < weaponSwapGuardMs)
+                    return false;
+                if (IsRoleCrossbowReload(entry, skill) && ctx.NowMs - ctx.LastCrossbowAmmoSwapMs < crossbowGuardMs)
+                    return false;
+                return true;
+            }
+
+            for (int pass = 0; pass < 2; pass++)
+            {
+                foreach (var entry in offensiveEntries)
+                {
+                    if (pass == 0)
+                    {
+                        string role = entry.Role ?? "Primary";
+                        bool isAoERole = role.Equals("AoE", StringComparison.OrdinalIgnoreCase);
+                        bool isSingleRole = role.Equals("SingleTarget", StringComparison.OrdinalIgnoreCase);
+                        if (preferAoE && isSingleRole)
+                            continue;
+                        if (preferSingleTarget && isAoERole && entry.DensePackOnly)
+                            continue;
+                    }
+
+                    var match = boundSkills.FirstOrDefault(s => MatchesPriorityEntry(s, entry));
+                    if (match == null || !PassesWalkThenStrikeConditions(entry, match))
+                        continue;
+
+                    return new GenericRotationDecision
+                    {
+                        ActionKind = GenericRotationActionKind.WalkThenStrike,
+                        Slot = match.Slot,
+                        SkillName = match.Name,
+                        MatchedEntrySkillName = entry.SkillName,
+                        MoveCloser = true,
+                        DesiredRange = effectiveEngageRange,
+                        RequiresWeaponSwapDelay = entry.RequiresWeaponSwap || match.RequiresWeaponSwap,
+                        RequiresCrossbowReloadDelay = match.IsCrossbowAmmo
+                    };
+                }
+            }
+
+            var fallbackSkill = boundSkills
+                .Where(s => s != null && s.CanUse && s.IsOffensive &&
+                            (s.ManaCost <= 0 || ctx.PlayerMana >= s.ManaCost) &&
+                            (!s.RequiresWeaponSwap || ctx.NowMs - ctx.LastWeaponSwapMs >= weaponSwapGuardMs) &&
+                            (!s.IsCrossbowAmmo || ctx.NowMs - ctx.LastCrossbowAmmoSwapMs >= crossbowGuardMs) &&
+                            !orderedEntries.Any(e => MatchesPriorityEntry(s, e) &&
+                                                     (IsRoleBuffOrGuard(e.Role) ||
+                                                      IsRoleMobilityOrGapClose(e.Role) ||
+                                                      IsEntryOnCooldown(e, s, ctx))))
+                .OrderBy(s => (s.Name.Equals("Attack", StringComparison.OrdinalIgnoreCase) ||
+                               s.Name.Equals("Default Attack", StringComparison.OrdinalIgnoreCase) ||
+                               s.Name.Equals("Punch", StringComparison.OrdinalIgnoreCase)) ? 1 : 0)
+                .ThenBy(s => s.Slot)
+                .FirstOrDefault();
+
+            if (fallbackSkill == null)
+                return null;
+
+            return new GenericRotationDecision
+            {
+                ActionKind = GenericRotationActionKind.WalkThenStrike,
+                Slot = fallbackSkill.Slot,
+                SkillName = fallbackSkill.Name,
+                MoveCloser = true,
+                DesiredRange = effectiveEngageRange,
+                RequiresWeaponSwapDelay = fallbackSkill.RequiresWeaponSwap,
+                RequiresCrossbowReloadDelay = fallbackSkill.IsCrossbowAmmo
+            };
+        }
+
         public static GenericRotationDecision SelectGenericRotationAction(
             GenericBuildRotationPlan plan,
             GenericRotationContext ctx)
@@ -816,8 +963,11 @@ namespace ForbiddenRitesSuite.Routine
                 ? plan.MeleeGapCloseRange
                 : (ctx.MeleeGapCloseRange > 0f ? ctx.MeleeGapCloseRange : 16f);
 
+            bool isRangedMartialStyle = style == CombatStyle.Bow || style == CombatStyle.Crossbow;
             float rangedMax = plan != null && plan.PreferredEngageRange > 0f
-                ? Math.Min(Math.Max(16f, ctx.MaxCastRange), plan.PreferredEngageRange)
+                ? (isRangedMartialStyle
+                    ? plan.PreferredEngageRange
+                    : Math.Min(Math.Max(16f, ctx.MaxCastRange), plan.PreferredEngageRange))
                 : Math.Max(16f, ctx.MaxCastRange);
 
             bool isMeleeStyle = style == CombatStyle.Melee || style == CombatStyle.Quarterstaff;
@@ -836,7 +986,7 @@ namespace ForbiddenRitesSuite.Routine
                 .Select(x => x.Entry)
                 .ToList();
 
-            // 1. Defensive Guard / Banner / Buff triggers (can fire even while closing gap if no enemy distance limit fails)
+            // 1. Defensive Guard / Banner / Buff triggers (can fire even while closing gap or without target LoS)
             foreach (var entry in orderedEntries)
             {
                 if (!IsRoleBuffOrGuard(entry.Role))
@@ -861,13 +1011,39 @@ namespace ForbiddenRitesSuite.Routine
                 };
             }
 
-            // 2. Mobility / Gap-close skills if out of melee reach (e.g. Leap Slam / Shattering Palm)
+            // 2. Melee / Quarterstaff LoS & Gap-Close:
+            //    - When !HasLineOfSight, walk around obstacle and immediately strike (WalkThenStrike) rather than leaping into walls or stalling behind caster LoS gates.
+            //    - When HasLineOfSight && TargetDistance > effectiveEngageRange, fire Mobility gap-closer (Leap Slam / Shattering Palm) or MoveIntoRange.
+            if (isMeleeStyle && !ctx.HasLineOfSight)
+            {
+                var strikeDecision = FindBestReadyOffensiveSkillForWalkThenStrike(
+                    orderedEntries,
+                    boundSkills,
+                    ctx,
+                    effectiveEngageRange,
+                    crossbowGuardMs,
+                    weaponSwapGuardMs);
+
+                if (strikeDecision != null)
+                {
+                    strikeDecision.Reason = $"Melee WalkThenStrike (no LoS, dist={ctx.TargetDistance:F1})";
+                    return strikeDecision;
+                }
+
+                return new GenericRotationDecision
+                {
+                    ActionKind = GenericRotationActionKind.WalkThenStrike,
+                    MoveCloser = true,
+                    DesiredRange = effectiveEngageRange,
+                    Reason = $"Melee WalkThenStrike (no LoS, dist={ctx.TargetDistance:F1})"
+                };
+            }
+
             if (isMeleeStyle && ctx.TargetDistance > effectiveEngageRange)
             {
                 foreach (var entry in orderedEntries)
                 {
-                    if (!string.Equals(entry.Role, "Mobility", StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(entry.Role, "GapClose", StringComparison.OrdinalIgnoreCase))
+                    if (!IsRoleMobilityOrGapClose(entry.Role))
                         continue;
 
                     var match = boundSkills.FirstOrDefault(s => MatchesPriorityEntry(s, entry));
@@ -898,14 +1074,16 @@ namespace ForbiddenRitesSuite.Routine
                 };
             }
 
-            if (!isMeleeStyle && ctx.TargetDistance > effectiveEngageRange)
+            if (!isMeleeStyle && (!ctx.HasLineOfSight || ctx.TargetDistance > effectiveEngageRange))
             {
                 return new GenericRotationDecision
                 {
                     ActionKind = GenericRotationActionKind.MoveIntoRange,
                     MoveCloser = true,
                     DesiredRange = effectiveEngageRange,
-                    Reason = $"Ranged target out of range (dist={ctx.TargetDistance:F1} > {effectiveEngageRange:F1})"
+                    Reason = !ctx.HasLineOfSight
+                        ? $"Ranged reposition into LoS (dist={ctx.TargetDistance:F1})"
+                        : $"Ranged target out of range (dist={ctx.TargetDistance:F1} > {effectiveEngageRange:F1})"
                 };
             }
 
@@ -958,7 +1136,9 @@ namespace ForbiddenRitesSuite.Routine
             bool preferSingleTarget = ctx.TargetIsRareOrUnique || ctx.HostileCount <= 2;
 
             var offensiveEntries = orderedEntries
-                .Where(e => !IsRoleBuffOrGuard(e.Role) && !IsRoleCrossbowReload(e, null))
+                .Where(e => !IsRoleBuffOrGuard(e.Role) &&
+                            !IsRoleCrossbowReload(e, null) &&
+                            !IsRoleMobilityOrGapClose(e.Role))
                 .ToList();
 
             // First pass: role-matched high-priority skills
@@ -1027,12 +1207,16 @@ namespace ForbiddenRitesSuite.Routine
                 };
             }
 
-            // 5. Fallback to bound offensive skill slots (exclude any skill blocked by SkillPriority cooldown)
+            // 5. Fallback to bound offensive skill slots (exclude any skill blocked by SkillPriority cooldown or mana)
             var fallbackSkill = boundSkills
                 .Where(s => s != null && s.CanUse && s.IsOffensive &&
+                            (s.ManaCost <= 0 || ctx.PlayerMana >= s.ManaCost) &&
                             (!s.RequiresWeaponSwap || ctx.NowMs - ctx.LastWeaponSwapMs >= weaponSwapGuardMs) &&
                             (!s.IsCrossbowAmmo || ctx.NowMs - ctx.LastCrossbowAmmoSwapMs >= crossbowGuardMs) &&
-                            !orderedEntries.Any(e => MatchesPriorityEntry(s, e) && IsEntryOnCooldown(e, s, ctx)))
+                            !orderedEntries.Any(e => MatchesPriorityEntry(s, e) &&
+                                                     (IsRoleBuffOrGuard(e.Role) ||
+                                                      IsRoleMobilityOrGapClose(e.Role) ||
+                                                      IsEntryOnCooldown(e, s, ctx))))
                 .OrderBy(s => (s.Name.Equals("Attack", StringComparison.OrdinalIgnoreCase) ||
                                s.Name.Equals("Default Attack", StringComparison.OrdinalIgnoreCase) ||
                                s.Name.Equals("Punch", StringComparison.OrdinalIgnoreCase)) ? 1 : 0)
@@ -1101,11 +1285,13 @@ namespace ForbiddenRitesSuite.Routine
             _lastSigilMs = 0;
             _lastSigilPos = Vector2i.Zero;
             _lastSigilAreaHash = 0;
+            _pendingWeaponSet2Return = false;
             _lastProfaneRitualMs = 0;
             _soulExtractionBurstSw.Reset();
             _genericSkillLastCastMs.Clear();
             _lastCrossbowAmmoSwapMs = -10000;
             _lastWeaponSwapMs = -10000;
+            _lastHostileSeenMs = -60000;
             _activeCrossbowAmmoSkill = string.Empty;
         }
 
@@ -1135,6 +1321,7 @@ namespace ForbiddenRitesSuite.Routine
 
         public void Stop()
         {
+            _lastHostileSeenMs = -60000;
         }
 
         public MessageResult Message(Message message)
@@ -1784,6 +1971,11 @@ namespace ForbiddenRitesSuite.Routine
                 catch (InvalidDataException) { return double.MinValue; }
             }).ToList();
 
+            if (hostiles.Count > 0)
+            {
+                _lastHostileSeenMs = nowMs;
+            }
+
             if (hostiles.Count == 0)
             {
                 if (TryGetSioraShiningMegalithSpot(myPos, out Vector2i sioraSafeSpot))
@@ -1822,8 +2014,12 @@ namespace ForbiddenRitesSuite.Routine
                         int boneMinions = CountFriendlyBoneMinions();
                         if (boneMinions < 6 &&
                             TryGetBestUnearthCorpseCluster(myPos, 42f, out Vector2i corpseClusterPos, out int corpseClusterCount) &&
-                            corpseClusterCount >= 1 &&
-                            (corpseClusterPos.Distance(_lastPostUnearthPos) > 12f || nowMs - _lastUnearthMs >= 8000))
+                            ShouldCastPostPackUnearth(
+                                boneMinions,
+                                corpseClusterCount,
+                                nowMs - _lastUnearthMs,
+                                nowMs - _lastHostileSeenMs,
+                                corpseClusterPos.Distance(_lastPostUnearthPos)))
                         {
                             if (await CastSkillAt(postUnearthSlot, corpseClusterPos, true))
                             {
@@ -2649,6 +2845,7 @@ namespace ForbiddenRitesSuite.Routine
                         bool canReKite = _castsSinceLastKite > 0 || ((criticalHpImminent || esBlinkOrDodgeTrigger) && closestHostile.Distance <= 12f && _consecutiveEscapes < 2);
                         bool hasActiveSigil = IsSigilOfPowerActiveNear(myPos, nowMs, out Vector2i activeSigilPos);
                         Vector2i? sigilAnchor = hasActiveSigil ? activeSigilPos : (Vector2i?)null;
+                        bool didAdaptiveEscapeMove = false;
                         if (canReKite &&
                             shouldEscapePack &&
                             nowMs - _lastKiteMs >= 1500 &&
@@ -2682,7 +2879,8 @@ namespace ForbiddenRitesSuite.Routine
 
                             if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(kiteSpot))
                             {
-                                // Brief stutter-step retreat, then clear move keys and fall through to cast rotation!
+                                didAdaptiveEscapeMove = true;
+                                // Brief stutter-step retreat, then clear move keys and fall through to cast rotation (mutually exclusive with Lateral Wiggle in this tick).
                                 await Coroutine.Sleep(130);
                                 if (!IsInputSafe())
                                     return LogicResult.Unprovided;
@@ -2700,10 +2898,17 @@ namespace ForbiddenRitesSuite.Routine
                             }
                         }
 
-                        // 3c. Lateral Wiggle Mode: dodge projectile volleys when taking >=3 hits in 2000ms or fighting >=2 enemies
+                        // 3c. Lateral Wiggle Mode: dodge projectile volleys when taking >=3 hits in 2000ms or fighting >=2 enemies.
+                        // Mutually exclusive with Adaptive Escape in the same tick so we never stack 130ms + 75ms movement sleeps.
                         // When standing inside an active Sigil of Power, stay inside the Sigil radius unless taking burst hits.
-                        if (canReKite && (tookBurstHits || hostiles.Count >= 2) && !forceAdaptiveEscape &&
-                            nowMs - _lastWiggleMs >= 2400 &&
+                        if (ShouldAllowLateralWiggleInTick(
+                                didAdaptiveEscapeMove,
+                                canReKite,
+                                tookBurstHits,
+                                hostiles.Count,
+                                forceAdaptiveEscape,
+                                nowMs,
+                                _lastWiggleMs) &&
                             TryGetWigglePosition(myPos, primaryTarget.Position, 16, out Vector2i wiggleSpot, sigilAnchor) &&
                             (!hasActiveSigil || tookBurstHits || wiggleSpot.Distance(activeSigilPos) <= 24f))
                         {
@@ -2853,6 +3058,16 @@ namespace ForbiddenRitesSuite.Routine
                     primaryTarget = uniqueBossTarget;
             }
 
+            bool isExplicitNonCasterStyle = activeGenericPlan != null &&
+                (activeGenericPlan.CombatStyle == CombatStyle.Melee ||
+                 activeGenericPlan.CombatStyle == CombatStyle.Bow ||
+                 activeGenericPlan.CombatStyle == CombatStyle.Crossbow ||
+                 activeGenericPlan.CombatStyle == CombatStyle.Quarterstaff);
+            bool isRangedMartialBuild = activeGenericPlan != null &&
+                (activeGenericPlan.CombatStyle == CombatStyle.Bow ||
+                 activeGenericPlan.CombatStyle == CombatStyle.Crossbow);
+            bool useRangedLosMap = !isMeleeMartialBuild;
+
             bool isTitanBoss = false;
             bool isTorGulBoss = false;
             bool isOffNavmeshBoss = false;
@@ -2886,17 +3101,19 @@ namespace ForbiddenRitesSuite.Routine
                     ? (activeGenericPlan.PreferredEngageRange > 0f
                         ? activeGenericPlan.PreferredEngageRange
                         : (activeGenericPlan.CombatStyle == CombatStyle.Quarterstaff ? Math.Max(activeGenericPlan.MeleeGapCloseRange, 18f) : activeGenericPlan.MeleeGapCloseRange))
-                    : (sigilRangeBoostActive
-                        ? Math.Max(settings.MaxCastRange, 60f)
-                        : (activeGenericPlan != null && activeGenericPlan.PreferredEngageRange > 0f
-                            ? Math.Min(settings.MaxCastRange, activeGenericPlan.PreferredEngageRange)
-                            : settings.MaxCastRange));
+                    : (isRangedMartialBuild && activeGenericPlan.PreferredEngageRange > 0f
+                        ? activeGenericPlan.PreferredEngageRange
+                        : (sigilRangeBoostActive
+                            ? Math.Max(settings.MaxCastRange, 60f)
+                            : (activeGenericPlan != null && activeGenericPlan.PreferredEngageRange > 0f
+                                ? Math.Min(settings.MaxCastRange, activeGenericPlan.PreferredEngageRange)
+                                : settings.MaxCastRange)));
                 effectiveCastRange = isMeleeMartialBuild
-                    ? baseCastRange
+                    ? (isOffNavmeshBoss ? Math.Max(baseCastRange, 28f) : baseCastRange)
                     : (isTitanBoss ? 48f : (isOffNavmeshBoss ? Math.Max(baseCastRange, 110f) : (primaryTarget.Rarity == Rarity.Unique ? Math.Max(baseCastRange, 65f) : baseCastRange)));
                 hasLos = isOffNavmeshBoss ||
                     (!SegmentIntersectsAnyBlockage(myPos, primaryTarget.Position, blockingDoors) &&
-                     SafeCanObjectSee(LokiPoe.Me, primaryTarget, true));
+                     SafeCanObjectSee(LokiPoe.Me, primaryTarget, useRangedLosMap));
 
                 if (!hasLos || primaryTarget.Distance > effectiveCastRange)
                 {
@@ -2907,10 +3124,10 @@ namespace ForbiddenRitesSuite.Routine
                         try
                         {
                             if (m.Id == primaryTarget.Id) continue;
-                            float mRange = m.Rarity == Rarity.Unique ? Math.Max(baseCastRange, 65f) : baseCastRange;
+                            float mRange = (!isMeleeMartialBuild && m.Rarity == Rarity.Unique) ? Math.Max(baseCastRange, 65f) : baseCastRange;
                             if (m.Distance <= mRange &&
                                 !SegmentIntersectsAnyBlockage(myPos, m.Position, blockingDoors) &&
-                                SafeCanObjectSee(LokiPoe.Me, m, true))
+                                SafeCanObjectSee(LokiPoe.Me, m, useRangedLosMap))
                             {
                                 losFallback = m;
                                 break;
@@ -2921,7 +3138,7 @@ namespace ForbiddenRitesSuite.Routine
                     if (losFallback != null)
                     {
                         primaryTarget = losFallback;
-                        effectiveCastRange = losFallback.Rarity == Rarity.Unique ? Math.Max(baseCastRange, 65f) : baseCastRange;
+                        effectiveCastRange = (!isMeleeMartialBuild && losFallback.Rarity == Rarity.Unique) ? Math.Max(baseCastRange, 65f) : baseCastRange;
                         hasLos = true;
                     }
                 }
@@ -2931,16 +3148,10 @@ namespace ForbiddenRitesSuite.Routine
                 return LogicResult.Unprovided;
             }
 
-            bool isExplicitNonCasterStyle = activeGenericPlan != null &&
-                (activeGenericPlan.CombatStyle == CombatStyle.Melee ||
-                 activeGenericPlan.CombatStyle == CombatStyle.Bow ||
-                 activeGenericPlan.CombatStyle == CombatStyle.Crossbow ||
-                 activeGenericPlan.CombatStyle == CombatStyle.Quarterstaff);
-
             if (primaryTarget.Distance > effectiveCastRange || !hasLos)
             {
-                // Before walking into range, allow non-caster Buffs/Guards and Melee/Quarterstaff Mobility gap-closers to fire
-                if (isExplicitNonCasterStyle && hasLos)
+                // Before walking into range, allow non-caster Buffs/Guards (even when !hasLos) and Mobility gap-closers (when hasLos) to fire
+                if (isExplicitNonCasterStyle)
                 {
                     var gapCloseResult = await ExecuteGenericBuildRotationAsync(
                         activeGenericPlan,
@@ -2950,17 +3161,19 @@ namespace ForbiddenRitesSuite.Routine
                         nowMs,
                         settings,
                         isOffNavmeshBoss,
-                        allowMoveCloser: false);
+                        allowMoveCloser: false,
+                        hasLineOfSight: hasLos);
                     if (gapCloseResult == LogicResult.Provided)
                         return gapCloseResult;
                 }
-                // When surrounded (close >= 4) and an enemy is already within effectiveCastRange, cast at closestHostile instead of walking into melee!
-                if (closeHostileCount >= 4 && closestHostile != null && closestHostile.Distance <= settings.MaxCastRange &&
+                // When surrounded (close >= 4) and an enemy is already within effectiveCastRange, cast at closestHostile instead of walking into melee (ranged/caster only)!
+                if (!isMeleeMartialBuild &&
+                    closeHostileCount >= 4 && closestHostile != null && closestHostile.Distance <= effectiveCastRange &&
                     !SegmentIntersectsAnyBlockage(myPos, closestHostile.Position, blockingDoors) &&
-                    SafeCanObjectSee(LokiPoe.Me, closestHostile, true))
+                    SafeCanObjectSee(LokiPoe.Me, closestHostile, useRangedLosMap))
                 {
                     primaryTarget = closestHostile;
-                    effectiveCastRange = closestHostile.Rarity == Rarity.Unique ? Math.Max(settings.MaxCastRange, 65f) : settings.MaxCastRange;
+                    effectiveCastRange = closestHostile.Rarity == Rarity.Unique ? Math.Max(effectiveCastRange, 65f) : effectiveCastRange;
                     hasLos = true;
                 }
                 else
@@ -2995,7 +3208,7 @@ namespace ForbiddenRitesSuite.Routine
 
                     Vector2i moveGoal = Vector2i.Zero;
                     Vector2i? sigilLosAnchor = IsSigilOfPowerActiveNear(myPos, nowMs, out Vector2i activeSigilLosPos) ? activeSigilLosPos : (Vector2i?)null;
-                    if (curTargetDist <= effectiveCastRange && !hasLos)
+                    if (!isMeleeMartialBuild && curTargetDist <= effectiveCastRange && !hasLos)
                     {
                         if (!TryGetWigglePosition(myPos, primaryTarget.Position, 16, out moveGoal, sigilLosAnchor))
                             moveGoal = ExilePather.FastWalkablePositionFor(primaryTarget.Position, 15, true);
@@ -3004,10 +3217,12 @@ namespace ForbiddenRitesSuite.Routine
                     {
                         moveGoal = isOffNavmeshBoss
                             ? ExilePather.FastWalkablePositionFor(primaryTarget, 25)
-                            : ExilePather.FastWalkablePositionFor(primaryTarget.Position, 15, true);
+                            : ExilePather.FastWalkablePositionFor(primaryTarget.Position, isMeleeMartialBuild ? 12 : 15, true);
+                        if (isMeleeMartialBuild && moveGoal == Vector2i.Zero && ExilePather.PathExistsBetween(myPos, primaryTarget.Position))
+                            moveGoal = primaryTarget.Position;
                         // If standing inside an active Sigil of Power and stepping to the Sigil edge brings the target into range,
                         // stay inside the Sigil instead of running straight into the pack!
-                        if (sigilLosAnchor.HasValue && moveGoal != Vector2i.Zero)
+                        if (!isMeleeMartialBuild && sigilLosAnchor.HasValue && moveGoal != Vector2i.Zero)
                         {
                             Vector2i toTarget = primaryTarget.Position - sigilLosAnchor.Value;
                             double len = Math.Sqrt(toTarget.X * toTarget.X + toTarget.Y * toTarget.Y);
@@ -3128,7 +3343,9 @@ namespace ForbiddenRitesSuite.Routine
                     myPos,
                     nowMs,
                     settings,
-                    isOffNavmeshBoss);
+                    isOffNavmeshBoss,
+                    allowMoveCloser: true,
+                    hasLineOfSight: hasLos);
                 if (genericExecResult == LogicResult.Provided || isExplicitNonCasterStyle)
                     return genericExecResult;
             }
@@ -4043,7 +4260,6 @@ namespace ForbiddenRitesSuite.Routine
                 n.Contains("Draven", StringComparison.OrdinalIgnoreCase) ||
                 n.Contains("Praetor", StringComparison.OrdinalIgnoreCase) ||
                 n.Contains("Arbiter of Ash", StringComparison.OrdinalIgnoreCase) ||
-                n.Contains("Arbiter of Divinity", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("GuillotineExecutioner", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("ArbiterOfAsh", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("PraetorBoss", StringComparison.OrdinalIgnoreCase) ||
@@ -4078,9 +4294,21 @@ namespace ForbiddenRitesSuite.Routine
                 n.Contains("Phyx", StringComparison.OrdinalIgnoreCase) ||
                 n.Contains("Phya", StringComparison.OrdinalIgnoreCase) ||
                 n.Contains("Vruun", StringComparison.OrdinalIgnoreCase) ||
-                n.Contains("Queen in the Mists", StringComparison.OrdinalIgnoreCase))
+                n.Contains("Queen in the Mists", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("Raven Trickster", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("RavenTrickster", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("Shackled Horror", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("ShackledHorror", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("Sevira", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("Sevira", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("Conqueror", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("Conqueror", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("CastleBoss", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("StrongholdBoss", StringComparison.OrdinalIgnoreCase) ||
+                n.Contains("Commander", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("Commander", StringComparison.OrdinalIgnoreCase))
             {
-                // Endgame Atlas / Pinnacle / Expedition / Abyss / Temple bosses:
+                // Endgame Atlas / Pinnacle / Expedition / Abyss / Temple / 1.0 Conquerors bosses:
                 // Keep 34f ranged ContinuousOrbit + lateral-only dodge to stay clear of linear beams, slams & ground AoEs.
                 return new BossTacticalProfile(34, true, false, true);
             }
@@ -4875,6 +5103,78 @@ namespace ForbiddenRitesSuite.Routine
             return -1;
         }
 
+        public static bool ShouldAllowLateralWiggleInTick(
+            bool didAdaptiveEscapeMove,
+            bool canReKite,
+            bool tookBurstHits,
+            int hostileCount,
+            bool forceAdaptiveEscape,
+            long nowMs,
+            long lastWiggleMs,
+            long wiggleCooldownMs = 2400)
+        {
+            if (didAdaptiveEscapeMove)
+                return false;
+            if (!canReKite || forceAdaptiveEscape)
+                return false;
+            if (!tookBurstHits && hostileCount < 2)
+                return false;
+            return nowMs - lastWiggleMs >= wiggleCooldownMs;
+        }
+
+        public static bool ShouldPerformWeaponSet2Return(
+            bool autoReturnToWeaponSet1,
+            int preCastWeaponSet,
+            int postCastWeaponSet,
+            long elapsedSinceLastReturnMs,
+            long cooldownMs = 1000,
+            bool hasPendingReturn = false)
+        {
+            if (!autoReturnToWeaponSet1 || postCastWeaponSet != 2)
+                return false;
+            // Only wait/return when this cast swapped 1 -> 2 OR a previous 1 -> 2 swap had its return deferred by cooldown.
+            if (preCastWeaponSet == 2 && !hasPendingReturn)
+                return false;
+            return elapsedSinceLastReturnMs >= cooldownMs;
+        }
+
+        public static int ComputeWeaponSet2PostCastDelayMs(double castTimeMs, float healthPercent)
+        {
+            if (healthPercent < 65f)
+                return 0;
+            int set2SwapWaitMs = (castTimeMs > 0 && castTimeMs < 5000)
+                ? Math.Max(55, (int)Math.Ceiling(castTimeMs) + 35)
+                : 285;
+            return set2SwapWaitMs > 55 ? Math.Min(set2SwapWaitMs - 55, 140) : 0;
+        }
+
+        private static bool CanUseSkillSlotWithManaCheck(int slot)
+        {
+            if (slot < 1 || slot > 13 || !IsInputSafe())
+                return false;
+            try
+            {
+                Skill sk = LokiPoe.InGameState.SkillBarHud.Slot(slot);
+                if (sk == null || !sk.CanUse())
+                    return false;
+                if (sk.Cost > 0 &&
+                    sk.CostType.ToString().Equals("Mana", StringComparison.OrdinalIgnoreCase) &&
+                    LokiPoe.Me.Mana < sk.Cost)
+                {
+                    return false;
+                }
+                return true;
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private async Task<LogicResult> ExecuteGenericBuildRotationAsync(
             GenericBuildRotationPlan plan,
             Monster primaryTarget,
@@ -4883,7 +5183,8 @@ namespace ForbiddenRitesSuite.Routine
             long nowMs,
             ForbiddenRitesRoutineSettings settings,
             bool isOffNavmeshBoss,
-            bool allowMoveCloser = true)
+            bool allowMoveCloser = true,
+            bool hasLineOfSight = true)
         {
             if (primaryTarget == null || !IsInputSafe())
                 return LogicResult.Unprovided;
@@ -4922,6 +5223,14 @@ namespace ForbiddenRitesSuite.Routine
                                   name.Contains("Reload", StringComparison.OrdinalIgnoreCase) ||
                                   internalName.Contains("CrossbowReload", StringComparison.OrdinalIgnoreCase);
 
+                    int manaCost = 0;
+                    try
+                    {
+                        if (sk.Cost > 0 && sk.CostType.ToString().Equals("Mana", StringComparison.OrdinalIgnoreCase))
+                            manaCost = sk.Cost;
+                    }
+                    catch { }
+
                     boundSnapshots.Add(new BoundSkillSnapshot
                     {
                         Slot = slot,
@@ -4929,7 +5238,9 @@ namespace ForbiddenRitesSuite.Routine
                         InternalName = internalName,
                         CanUse = true,
                         IsOffensive = !nonOffensive && slot <= 8,
-                        IsCrossbowAmmo = isAmmo
+                        IsCrossbowAmmo = isAmmo,
+                        RequiresWeaponSwap = sk.WeaponSet == 2,
+                        ManaCost = manaCost
                     });
                 }
                 catch (InvalidDataException) { }
@@ -4963,6 +5274,8 @@ namespace ForbiddenRitesSuite.Routine
                 PlayerHpPercent = LokiPoe.Me.HealthPercent,
                 PlayerEsPercent = esPct,
                 PlayerManaPercent = LokiPoe.Me.ManaPercent,
+                PlayerMana = LokiPoe.Me.Mana,
+                HasLineOfSight = hasLineOfSight,
                 MaxCastRange = settings.MaxCastRange,
                 MeleeGapCloseRange = plan?.MeleeGapCloseRange > 0f ? plan.MeleeGapCloseRange : 16f,
                 NowMs = nowMs,
@@ -4978,7 +5291,7 @@ namespace ForbiddenRitesSuite.Routine
             if (decision.ActionKind == GenericRotationActionKind.None)
                 return LogicResult.Unprovided;
 
-            if (decision.MoveCloser)
+            if (decision.MoveCloser || decision.ActionKind == GenericRotationActionKind.WalkThenStrike)
             {
                 if (!allowMoveCloser)
                     return LogicResult.Unprovided;
@@ -4988,12 +5301,42 @@ namespace ForbiddenRitesSuite.Routine
                 if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(moveGoal))
                 {
                     await Coroutine.Sleep(45);
+                    if (decision.ActionKind == GenericRotationActionKind.WalkThenStrike &&
+                        decision.Slot >= 1 &&
+                        decision.Slot <= 13 &&
+                        IsInputSafe())
+                    {
+                        try
+                        {
+                            if (primaryTarget.IsValid && !primaryTarget.IsDead &&
+                                primaryTarget.Distance <= Math.Max(decision.DesiredRange, 16f) &&
+                                CanUseSkillSlotWithManaCheck(decision.Slot) &&
+                                SafeCanObjectSee(LokiPoe.Me, primaryTarget, false))
+                            {
+                                bool struck = isOffNavmeshBoss
+                                    ? await CastSkillOn(decision.Slot, primaryTarget, true)
+                                    : await CastSkillAt(decision.Slot, primaryTarget.Position, true);
+                                if (struck)
+                                {
+                                    RecordOffensiveCast();
+                                    if (!string.IsNullOrWhiteSpace(decision.SkillName))
+                                        _genericSkillLastCastMs[decision.SkillName] = nowMs;
+                                    if (!string.IsNullOrWhiteSpace(decision.MatchedEntrySkillName))
+                                        _genericSkillLastCastMs[decision.MatchedEntrySkillName] = nowMs;
+                                }
+                            }
+                        }
+                        catch (InvalidDataException) { }
+                    }
                     return LogicResult.Provided;
                 }
                 return LogicResult.Unprovided;
             }
 
             if (decision.Slot < 1 || decision.Slot > 13)
+                return LogicResult.Unprovided;
+
+            if (!CanUseSkillSlotWithManaCheck(decision.Slot))
                 return LogicResult.Unprovided;
 
             bool executed;
@@ -5006,12 +5349,16 @@ namespace ForbiddenRitesSuite.Routine
                 if (executed)
                 {
                     await Coroutine.Sleep(55);
+                    if (!IsInputSafe())
+                        return LogicResult.Unprovided;
                     if (decision.RequiresCrossbowReloadDelay)
                     {
                         _lastCrossbowAmmoSwapMs = nowMs;
                         _activeCrossbowAmmoSkill = decision.SkillName;
                         int reloadDelay = Math.Max(250, plan?.CrossbowAmmoSwapGuardMs ?? 300);
                         await Coroutine.Sleep(reloadDelay);
+                        if (!IsInputSafe())
+                            return LogicResult.Unprovided;
                     }
                 }
             }
@@ -5020,6 +5367,30 @@ namespace ForbiddenRitesSuite.Routine
                 executed = isOffNavmeshBoss
                     ? await CastSkillOn(decision.Slot, primaryTarget, true)
                     : await CastSkillAt(decision.Slot, primaryTarget.Position, true);
+                if (!executed && IsInputSafe())
+                {
+                    int fallbackBasicSlot = FindUsableSkillSlot("Mace Strike", "Quarterstaff Strike", "Bow Shot", "Crossbow Shot", "Default Attack", "Attack", "Punch");
+                    if (fallbackBasicSlot != -1 &&
+                        fallbackBasicSlot != decision.Slot &&
+                        CanUseSkillSlotWithManaCheck(fallbackBasicSlot))
+                    {
+                        executed = isOffNavmeshBoss
+                            ? await CastSkillOn(fallbackBasicSlot, primaryTarget, true)
+                            : await CastSkillAt(fallbackBasicSlot, primaryTarget.Position, true);
+                    }
+                    else if (allowMoveCloser &&
+                             (ctx.CombatStyle == CombatStyle.Melee || ctx.CombatStyle == CombatStyle.Quarterstaff))
+                    {
+                        Vector2i stepGoal = ExilePather.FastWalkablePositionFor(primaryTarget.Position, 12, true);
+                        if (stepGoal == Vector2i.Zero)
+                            stepGoal = primaryTarget.Position;
+                        if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(stepGoal))
+                        {
+                            await Coroutine.Sleep(45);
+                            return LogicResult.Provided;
+                        }
+                    }
+                }
                 if (executed)
                     RecordOffensiveCast();
             }
@@ -5037,6 +5408,8 @@ namespace ForbiddenRitesSuite.Routine
                 _lastWeaponSwapMs = nowMs;
                 int swapDelay = Math.Max(250, plan?.WeaponSwapGuardMs ?? 250);
                 await Coroutine.Sleep(swapDelay);
+                if (!IsInputSafe())
+                    return LogicResult.Unprovided;
             }
 
             return LogicResult.Provided;
@@ -5173,10 +5546,18 @@ namespace ForbiddenRitesSuite.Routine
                 return false;
             try
             {
+                int currentSet = LokiPoe.InstanceInfo.WeaponSet;
+                if (currentSet != 2)
+                {
+                    _pendingWeaponSet2Return = false;
+                    return false;
+                }
+
                 long nowWeaponMs = _weaponReturnSw.ElapsedMilliseconds;
-                if (LokiPoe.InstanceInfo.WeaponSet == 2 && nowWeaponMs - _lastWeaponReturnMs >= 1000)
+                if (nowWeaponMs - _lastWeaponReturnMs >= 1000)
                 {
                     _lastWeaponReturnMs = nowWeaponMs;
+                    _pendingWeaponSet2Return = false;
                     Log.Debug("[ForbiddenRitesRoutine] Weapon Set 2 active without Set 2 cast; returning to Weapon Set 1 (Key X)...");
                     LokiPoe.ProcessHookManager.ClearAllKeyStates();
                     LokiPoe.Input.SimulateKeyEvent(Keys.X, true, false, false);
@@ -5188,24 +5569,77 @@ namespace ForbiddenRitesSuite.Routine
             return false;
         }
 
+        private static async Task TryHandlePostCastWeaponSet2ReturnAsync(double castTimeMs, int preCastWeaponSet)
+        {
+            if (!ForbiddenRitesRoutineSettings.Instance.AutoReturnToWeaponSet1)
+            {
+                _pendingWeaponSet2Return = false;
+                return;
+            }
+
+            try
+            {
+                if (!IsInputSafe())
+                    return;
+
+                int postCastWeaponSet = LokiPoe.InstanceInfo.WeaponSet;
+                if (postCastWeaponSet != 2)
+                {
+                    _pendingWeaponSet2Return = false;
+                    return;
+                }
+
+                if (preCastWeaponSet == 1)
+                    _pendingWeaponSet2Return = true;
+
+                long nowWeaponMs = _weaponReturnSw.ElapsedMilliseconds;
+                if (!ShouldPerformWeaponSet2Return(
+                        ForbiddenRitesRoutineSettings.Instance.AutoReturnToWeaponSet1,
+                        preCastWeaponSet,
+                        postCastWeaponSet,
+                        nowWeaponMs - _lastWeaponReturnMs,
+                        1000,
+                        _pendingWeaponSet2Return))
+                {
+                    return;
+                }
+
+                int postCastDelayMs = ComputeWeaponSet2PostCastDelayMs(castTimeMs, LokiPoe.Me.HealthPercent);
+                if (postCastDelayMs > 0)
+                    await Coroutine.Sleep(postCastDelayMs);
+
+                nowWeaponMs = _weaponReturnSw.ElapsedMilliseconds;
+                if (IsInputSafe() && LokiPoe.InstanceInfo.WeaponSet == 2 && nowWeaponMs - _lastWeaponReturnMs >= 1000)
+                {
+                    _lastWeaponReturnMs = nowWeaponMs;
+                    _pendingWeaponSet2Return = false;
+                    Log.DebugFormat("[ForbiddenRitesRoutine] Active weapon set swapped 1->2 after skill cast (wait={0}ms). Returning to Weapon Set 1 (Key X)...", postCastDelayMs);
+                    LokiPoe.Input.SimulateKeyEvent(Keys.X, true, false, false);
+                    await Coroutine.Sleep(80);
+                }
+            }
+            catch { }
+        }
+
         private static async Task<bool> CastSkillAt(int slot, Vector2i targetPosition, bool inPlace)
         {
             if (!IsInputSafe())
                 return false;
             if (!PassesMomCiManaFloor(slot))
                 return false;
+            if (!CanUseSkillSlotWithManaCheck(slot))
+                return false;
 
             double castTimeMs = 0;
+            int preCastWeaponSet = 1;
             try
             {
                 Skill castSkill = LokiPoe.InGameState.SkillBarHud.Slot(slot);
                 if (castSkill != null)
                     castTimeMs = castSkill.CastTime.TotalMilliseconds;
+                preCastWeaponSet = LokiPoe.InstanceInfo.WeaponSet;
             }
             catch { }
-            int set2SwapWaitMs = (castTimeMs > 0 && castTimeMs < 5000)
-                ? Math.Max(55, (int)Math.Ceiling(castTimeMs) + 35)
-                : 285;
 
             LokiPoe.ProcessHookManager.ClearAllKeyStates();
             var useResult = LokiPoe.InGameState.SkillBarHud.UseAt(slot, inPlace, targetPosition);
@@ -5218,30 +5652,7 @@ namespace ForbiddenRitesSuite.Routine
             }
 
             await Coroutine.Sleep(25);
-
-            // Weapon Set Return Guard: wait full castTimeMs + 35ms before Keys.X swap-back so Weapon Set 2 casts never cancel mid-animation
-            if (ForbiddenRitesRoutineSettings.Instance.AutoReturnToWeaponSet1)
-            {
-                try
-                {
-                    if (IsInputSafe() && LokiPoe.InstanceInfo.WeaponSet == 2)
-                    {
-                        if (LokiPoe.Me.HealthPercent >= 65f && set2SwapWaitMs > 55)
-                            await Coroutine.Sleep(Math.Min(set2SwapWaitMs - 55, 140));
-
-                        long nowWeaponMs = _weaponReturnSw.ElapsedMilliseconds;
-                        if (IsInputSafe() && LokiPoe.InstanceInfo.WeaponSet == 2 && nowWeaponMs - _lastWeaponReturnMs >= 1000)
-                        {
-                            _lastWeaponReturnMs = nowWeaponMs;
-                            Log.DebugFormat("[ForbiddenRitesRoutine] Active weapon set is 2 after skill cast (wait={0}ms). Returning to Weapon Set 1 (Key X)...", set2SwapWaitMs);
-                            LokiPoe.Input.SimulateKeyEvent(Keys.X, true, false, false);
-                            await Coroutine.Sleep(80);
-                        }
-                    }
-                }
-                catch { }
-            }
-
+            await TryHandlePostCastWeaponSet2ReturnAsync(castTimeMs, preCastWeaponSet);
             return true;
         }
 
@@ -5253,18 +5664,19 @@ namespace ForbiddenRitesSuite.Routine
                 return false;
             if (!PassesMomCiManaFloor(slot))
                 return false;
+            if (!CanUseSkillSlotWithManaCheck(slot))
+                return false;
 
             double castTimeMs = 0;
+            int preCastWeaponSet = 1;
             try
             {
                 Skill castSkill = LokiPoe.InGameState.SkillBarHud.Slot(slot);
                 if (castSkill != null)
                     castTimeMs = castSkill.CastTime.TotalMilliseconds;
+                preCastWeaponSet = LokiPoe.InstanceInfo.WeaponSet;
             }
             catch { }
-            int set2SwapWaitMs = (castTimeMs > 0 && castTimeMs < 5000)
-                ? Math.Max(55, (int)Math.Ceiling(castTimeMs) + 35)
-                : 285;
 
             LokiPoe.ProcessHookManager.ClearAllKeyStates();
             var useResult = LokiPoe.InGameState.SkillBarHud.UseOn(slot, inPlace, target);
@@ -5277,29 +5689,7 @@ namespace ForbiddenRitesSuite.Routine
             }
 
             await Coroutine.Sleep(25);
-
-            if (ForbiddenRitesRoutineSettings.Instance.AutoReturnToWeaponSet1)
-            {
-                try
-                {
-                    if (IsInputSafe() && LokiPoe.InstanceInfo.WeaponSet == 2)
-                    {
-                        if (LokiPoe.Me.HealthPercent >= 65f && set2SwapWaitMs > 55)
-                            await Coroutine.Sleep(Math.Min(set2SwapWaitMs - 55, 140));
-
-                        long nowWeaponMs = _weaponReturnSw.ElapsedMilliseconds;
-                        if (IsInputSafe() && LokiPoe.InstanceInfo.WeaponSet == 2 && nowWeaponMs - _lastWeaponReturnMs >= 1000)
-                        {
-                            _lastWeaponReturnMs = nowWeaponMs;
-                            Log.DebugFormat("[ForbiddenRitesRoutine] Active weapon set is 2 after skill cast (wait={0}ms). Returning to Weapon Set 1 (Key X)...", set2SwapWaitMs);
-                            LokiPoe.Input.SimulateKeyEvent(Keys.X, true, false, false);
-                            await Coroutine.Sleep(80);
-                        }
-                    }
-                }
-                catch { }
-            }
-
+            await TryHandlePostCastWeaponSet2ReturnAsync(castTimeMs, preCastWeaponSet);
             return true;
         }
 
@@ -5847,12 +6237,16 @@ namespace ForbiddenRitesSuite.Routine
             "twilightsorceror_fire_beam_damage"
         };
 
-        public static bool IsIgnoredDaemonEntity(NetworkObject obj)
+        public static bool IsIgnoredDaemonNameOrMetadata(string name, string metadata)
         {
-            if (obj == null) return true;
-            if (!string.IsNullOrEmpty(obj.Name) && obj.Name.Equals("Daemon", StringComparison.OrdinalIgnoreCase))
-                return true;
-            string meta = obj.Metadata ?? string.Empty;
+            if (!string.IsNullOrEmpty(name))
+            {
+                if (name.Equals("Daemon", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (name.Contains("[DNT", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            string meta = metadata ?? string.Empty;
             if (string.IsNullOrEmpty(meta)) return false;
             if (meta.Contains("MonsterMod", StringComparison.OrdinalIgnoreCase))
                 return true;
@@ -5863,6 +6257,12 @@ namespace ForbiddenRitesSuite.Routine
                     return true;
             }
             return false;
+        }
+
+        public static bool IsIgnoredDaemonEntity(NetworkObject obj)
+        {
+            if (obj == null) return true;
+            return IsIgnoredDaemonNameOrMetadata(obj.Name, obj.Metadata);
         }
 
         private static int CountFriendlyBoneMinions()
@@ -6521,6 +6921,162 @@ namespace ForbiddenRitesSuite.Routine
             return false;
         }
 
+        public delegate bool HazardSpotFinder(Vector2i myPos, Vector2i threatPos, int distance, out Vector2i spot);
+
+        public static bool TryResolveHazardEscapeWithWallFallback(
+            Vector2i myPos,
+            Vector2i hazardPos,
+            int kiteDistance,
+            int wiggleDistance,
+            bool isUrgentHazard,
+            HazardSpotFinder tryKite,
+            HazardSpotFinder tryWiggle,
+            out Vector2i safeSpot,
+            out bool urgentExplosion)
+        {
+            safeSpot = Vector2i.Zero;
+            urgentExplosion = false;
+
+            if (tryKite != null && tryKite(myPos, hazardPos, kiteDistance, out safeSpot) && safeSpot != Vector2i.Zero)
+            {
+                urgentExplosion = isUrgentHazard;
+                return true;
+            }
+
+            if (tryWiggle != null)
+            {
+                if (tryWiggle(myPos, hazardPos, wiggleDistance, out safeSpot) && safeSpot != Vector2i.Zero)
+                {
+                    urgentExplosion = isUrgentHazard;
+                    return true;
+                }
+
+                int tighterWiggle = Math.Min(12, wiggleDistance);
+                if (tighterWiggle < wiggleDistance &&
+                    tryWiggle(myPos, hazardPos, tighterWiggle, out safeSpot) &&
+                    safeSpot != Vector2i.Zero)
+                {
+                    urgentExplosion = isUrgentHazard;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool TryEvaluateSectionAHazardEscape(
+            Vector2i myPos,
+            Vector2i hazardPos,
+            float distance,
+            string metadata,
+            string name,
+            bool isMonster,
+            float explosionCheckRadius,
+            float urgentExplosionRadius,
+            float groundDotRadius,
+            HazardSpotFinder tryKite,
+            HazardSpotFinder tryWiggle,
+            out Vector2i safeSpot,
+            out bool urgentExplosion)
+        {
+            safeSpot = Vector2i.Zero;
+            urgentExplosion = false;
+
+            string meta = metadata ?? string.Empty;
+            string objName = name ?? string.Empty;
+            if (string.IsNullOrEmpty(meta) && string.IsNullOrEmpty(objName))
+                return false;
+
+            if (distance <= explosionCheckRadius)
+            {
+                for (int i = 0; i < ThreatSenseExplosionSubstrings.Length; i++)
+                {
+                    string token = ThreatSenseExplosionSubstrings[i];
+                    if (meta.Contains(token, StringComparison.OrdinalIgnoreCase) ||
+                        objName.Contains(token, StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool isUrgentHazard = distance <= urgentExplosionRadius;
+                        if (TryResolveHazardEscapeWithWallFallback(
+                                myPos,
+                                hazardPos,
+                                24,
+                                20,
+                                isUrgentHazard,
+                                tryKite,
+                                tryWiggle,
+                                out safeSpot,
+                                out urgentExplosion))
+                        {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if (!isMonster && distance <= groundDotRadius)
+            {
+                for (int i = 0; i < StandaloneGroundEffectSubstrings.Length; i++)
+                {
+                    if (meta.Contains(StandaloneGroundEffectSubstrings[i], StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (TryResolveHazardEscapeWithWallFallback(
+                                myPos,
+                                hazardPos,
+                                20,
+                                18,
+                                false,
+                                tryKite,
+                                tryWiggle,
+                                out safeSpot,
+                                out _))
+                        {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        public static bool TryEvaluateSectionBDeployedEffectEscape(
+            Vector2i myPos,
+            Vector2i effectCenter,
+            float radius,
+            bool isActive,
+            HazardSpotFinder tryKite,
+            HazardSpotFinder tryWiggle,
+            out Vector2i safeSpot,
+            out bool urgentExplosion)
+        {
+            safeSpot = Vector2i.Zero;
+            urgentExplosion = false;
+
+            if (!isActive || radius <= 0f || radius > 80f)
+                return false;
+
+            float safeRadius = radius + 7f;
+            float distToCenter = myPos.Distance(effectCenter);
+            if (distToCenter > safeRadius)
+                return false;
+
+            bool isUrgentDeployed = distToCenter <= Math.Max(16f, radius * 0.65f);
+            int kiteDist = (int)Math.Ceiling(safeRadius + 8f);
+            int wiggleDist = Math.Clamp((int)Math.Ceiling(safeRadius + 4f), 12, 24);
+            return TryResolveHazardEscapeWithWallFallback(
+                myPos,
+                effectCenter,
+                kiteDist,
+                wiggleDist,
+                isUrgentDeployed,
+                tryKite,
+                tryWiggle,
+                out safeSpot,
+                out urgentExplosion);
+        }
+
         public static bool TryFindGroundHazardEscape(Vector2i myPos, out Vector2i safeSpot, out bool urgentExplosion)
         {
             safeSpot = Vector2i.Zero;
@@ -6547,9 +7103,17 @@ namespace ForbiddenRitesSuite.Routine
                         .OrderBy(o => o.Distance)
                         .FirstOrDefault();
                     Vector2i awayFrom = threatSource != null ? threatSource.Position : myPos + new Vector2i(10, 0);
-                    if (TryGetKitePosition(myPos, awayFrom, 32, out safeSpot))
+                    if (TryResolveHazardEscapeWithWallFallback(
+                            myPos,
+                            awayFrom,
+                            32,
+                            20,
+                            true,
+                            (Vector2i p, Vector2i t, int d, out Vector2i s) => TryGetKitePosition(p, t, d, out s),
+                            (Vector2i p, Vector2i t, int d, out Vector2i s) => TryGetWigglePosition(p, t, d, out s),
+                            out safeSpot,
+                            out urgentExplosion))
                     {
-                        urgentExplosion = true;
                         return true;
                     }
                 }
@@ -6560,7 +7124,6 @@ namespace ForbiddenRitesSuite.Routine
             float nearestHostileDist = float.MaxValue;
             Vector2i nearestElitePos = Vector2i.Zero;
             float nearestEliteDist = float.MaxValue;
-            bool hasUniqueThreat = false;
             Vector2i closeGenericEffectPos = Vector2i.Zero;
             float closeGenericEffectDist = float.MaxValue;
 
@@ -6588,8 +7151,6 @@ namespace ForbiddenRitesSuite.Routine
                     }
                     if (mon.IsAliveHostile && mon.Rarity >= Rarity.Rare && mon.Distance <= 95f)
                     {
-                        if (mon.Rarity == Rarity.Unique)
-                            hasUniqueThreat = true;
                         if (mon.Distance < nearestEliteDist)
                         {
                             nearestEliteDist = mon.Distance;
@@ -6629,33 +7190,24 @@ namespace ForbiddenRitesSuite.Routine
                 if (!skipEntityPathCheck && (!string.IsNullOrEmpty(meta) || !string.IsNullOrEmpty(objName)))
                 {
                     float explosionCheckDist = 22f + (float)(LokiPoe.Random.NextDouble() * 5.0 - 2.5);
-                    if (obj.Distance <= explosionCheckDist)
-                    {
-                        for (int i = 0; i < ThreatSenseExplosionSubstrings.Length; i++)
-                        {
-                            string token = ThreatSenseExplosionSubstrings[i];
-                            if (meta.Contains(token, StringComparison.OrdinalIgnoreCase) ||
-                                objName.Contains(token, StringComparison.OrdinalIgnoreCase))
-                            {
-                                float urgentExplosionDist = 16f + (float)(LokiPoe.Random.NextDouble() * 5.0 - 2.5);
-                                urgentExplosion = obj.Distance <= urgentExplosionDist;
-                                if (TryGetKitePosition(myPos, obj.Position, 24, out safeSpot))
-                                    return true;
-                            }
-                        }
-                    }
-
+                    float urgentExplosionDist = 16f + (float)(LokiPoe.Random.NextDouble() * 5.0 - 2.5);
                     float groundDotDist = 14f + (float)(LokiPoe.Random.NextDouble() * 5.0 - 2.5);
-                    if (!(obj is Monster) && obj.Distance <= groundDotDist)
+                    if (TryEvaluateSectionAHazardEscape(
+                            myPos,
+                            obj.Position,
+                            obj.Distance,
+                            meta,
+                            objName,
+                            obj is Monster,
+                            explosionCheckDist,
+                            urgentExplosionDist,
+                            groundDotDist,
+                            (Vector2i p, Vector2i t, int d, out Vector2i s) => TryGetKitePosition(p, t, d, out s),
+                            (Vector2i p, Vector2i t, int d, out Vector2i s) => TryGetWigglePosition(p, t, d, out s),
+                            out safeSpot,
+                            out urgentExplosion))
                     {
-                        for (int i = 0; i < StandaloneGroundEffectSubstrings.Length; i++)
-                        {
-                            if (meta.Contains(StandaloneGroundEffectSubstrings[i], StringComparison.OrdinalIgnoreCase))
-                            {
-                                if (TryGetKitePosition(myPos, obj.Position, 20, out safeSpot))
-                                    return true;
-                            }
-                        }
+                        return true;
                     }
                 }
 
@@ -6674,15 +7226,17 @@ namespace ForbiddenRitesSuite.Routine
                         if (geom == null)
                             continue;
                         float radius = geom.Radius ?? geom.BaseRadius ?? 0f;
-                        if (!geom.IsActive || radius <= 0f || radius > 80f)
-                            continue;
-
-                        Vector2i center = fx.Destination;
-                        float safeRadius = radius + 7f;
-                        if (myPos.Distance(center) <= safeRadius)
+                        if (TryEvaluateSectionBDeployedEffectEscape(
+                                myPos,
+                                fx.Destination,
+                                radius,
+                                geom.IsActive,
+                                (Vector2i p, Vector2i t, int d, out Vector2i s) => TryGetKitePosition(p, t, d, out s),
+                                (Vector2i p, Vector2i t, int d, out Vector2i s) => TryGetWigglePosition(p, t, d, out s),
+                                out safeSpot,
+                                out urgentExplosion))
                         {
-                            urgentExplosion = myPos.Distance(center) <= radius * 0.65f;
-                            return TryGetKitePosition(myPos, center, (int)Math.Ceiling(safeRadius + 8f), out safeSpot);
+                            return true;
                         }
                     }
                 }

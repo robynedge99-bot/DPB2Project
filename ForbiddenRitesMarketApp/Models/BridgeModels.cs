@@ -81,6 +81,7 @@ namespace ForbiddenRitesMarketApp.Models
         public int EffectiveGoldReserveFloor { get; set; } = 2000;
         public string ActiveBuildProfile { get; set; } = string.Empty;
         public string ActiveBuildStage { get; set; } = string.Empty;
+        public string PreferredArmourDefense { get; set; } = string.Empty;
         public bool EternalLifeAllocated { get; set; }
         public bool ChaosInoculationAllocated { get; set; }
         public Dictionary<string, Dictionary<string, double>> ActiveSlotMinGates { get; set; } = new(StringComparer.OrdinalIgnoreCase);

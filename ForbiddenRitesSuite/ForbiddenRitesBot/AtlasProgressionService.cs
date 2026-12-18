@@ -96,6 +96,69 @@ namespace ForbiddenRitesSuite.Bot
             LastKnownCoreAtlasPointsAllocated = Math.Clamp(allocatedPoints, 0, CoreAtlasMaxPoints);
         }
 
+        private static readonly PropertyInfo AtlasNodeIsAccessRequirementMetProp =
+            typeof(AtlasPanel2.AtlasNode).GetProperty("IsAccessRequirementMet", BindingFlags.Public | BindingFlags.Instance);
+        private static readonly PropertyInfo AtlasNodeMinWaystoneExplicitModsRequiredProp =
+            typeof(AtlasPanel2.AtlasNode).GetProperty("MinWaystoneExplicitModsRequired", BindingFlags.Public | BindingFlags.Instance);
+
+        public static bool? TryGetIsAccessRequirementMet(AtlasPanel2.AtlasNode node)
+        {
+            if (node == null || AtlasNodeIsAccessRequirementMetProp == null)
+                return null;
+            try
+            {
+                object val = AtlasNodeIsAccessRequirementMetProp.GetValue(node);
+                return val is bool b ? b : (bool?)null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static int GetMinWaystoneExplicitModsRequired(AtlasPanel2.AtlasNode node)
+        {
+            if (node == null)
+                return 0;
+
+            int required = 0;
+            if (AtlasNodeMinWaystoneExplicitModsRequiredProp != null)
+            {
+                try
+                {
+                    object val = AtlasNodeMinWaystoneExplicitModsRequiredProp.GetValue(node);
+                    if (val != null)
+                        required = Convert.ToInt32(val);
+                }
+                catch { }
+            }
+
+            try
+            {
+                if (node.IsCorruptedNexus && required < 4)
+                    required = 4;
+            }
+            catch { }
+
+            return Math.Max(0, required);
+        }
+
+        public static bool IsFailableOnFirstDeathMap(string areaName)
+        {
+            if (string.IsNullOrWhiteSpace(areaName))
+                return false;
+
+            return areaName.Contains("Jade Isles", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Sacred Reservoir", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Derelict Mansion", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Sealed Vault", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Patriarch Halls", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Matriarch Halls", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Reliquary Vault", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Arbiter of Ash", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Arbiter of Divinity", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static int GetLeaguePinnacleAtlasPointsReward(string leagueName)
         {
             if (!string.IsNullOrWhiteSpace(leagueName) &&
@@ -359,6 +422,8 @@ namespace ForbiddenRitesSuite.Bot
                    name.Contains("Well of Souls", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Monastery of the Keepers", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Withered Willow", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Withered Hollow", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Reliquary Vault", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Caer Tarth", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Ruins of Kingsmarch", StringComparison.OrdinalIgnoreCase);
         }
@@ -1471,6 +1536,7 @@ namespace ForbiddenRitesSuite.Bot
             string aName = n.Area?.Name ?? string.Empty;
             string aId = n.Area?.Id ?? string.Empty;
             return aId.StartsWith("MapUniqueReactor", StringComparison.OrdinalIgnoreCase) ||
+                   aId.Equals("MapUberBoss_Divinity", StringComparison.OrdinalIgnoreCase) ||
                    aName.Contains("Ancient Gateway", StringComparison.OrdinalIgnoreCase) ||
                    aName.Contains("Western Gateway", StringComparison.OrdinalIgnoreCase) ||
                    aName.Contains("Eastern Gateway", StringComparison.OrdinalIgnoreCase) ||
@@ -1557,6 +1623,8 @@ namespace ForbiddenRitesSuite.Bot
             // and never conflate "The Withered Willow" Delirium League Hub with Pinnacle boss arenas.
             if (aName.Contains("Enigma Chamber", StringComparison.OrdinalIgnoreCase) ||
                 aName.Contains("Withered Willow", StringComparison.OrdinalIgnoreCase) ||
+                aName.Contains("Withered Hollow", StringComparison.OrdinalIgnoreCase) ||
+                aName.Contains("Caer Tarth", StringComparison.OrdinalIgnoreCase) ||
                 aId.EndsWith("_Quest", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
@@ -1710,8 +1778,9 @@ namespace ForbiddenRitesSuite.Bot
             catch { }
 
             bool prioritizeDelirium = ForbiddenRitesSettings.Instance.PrioritizeDeliriumDecanterUnlock;
+            int effectiveExtraPassive = RemainingCoreAtlasPointsToCap > 0 ? n.ExtraAtlasPassiveGranted : 0;
             double baseScore = ScoreAtlasNodeAttributes(
-                n.ExtraAtlasPassiveGranted,
+                effectiveExtraPassive,
                 n.IsCorruptedNexus,
                 n.IsTower && !n.IsCompleted,
                 hasBoss,
@@ -1875,6 +1944,7 @@ namespace ForbiddenRitesSuite.Bot
             var usable = allList
                 .Where(n => !n.IsCompleted &&
                             n.CanBeUsed &&
+                            TryGetIsAccessRequirementMet(n) != false &&
                             n.MinWaystoneTierRequired <= effectiveCap &&
                             (ignoredCoordinates == null || !ignoredCoordinates.Contains(n.Coordinate)))
                 .ToList();
@@ -1886,6 +1956,7 @@ namespace ForbiddenRitesSuite.Bot
                 usable = allList
                     .Where(n => !n.IsCompleted &&
                                 n.CanBeUsed &&
+                                TryGetIsAccessRequirementMet(n) != false &&
                                 n.MinWaystoneTierRequired <= Math.Max(1, maxAvailableWaystoneTier) &&
                                 (ignoredCoordinates == null || !ignoredCoordinates.Contains(n.Coordinate)))
                     .ToList();
@@ -1907,6 +1978,14 @@ namespace ForbiddenRitesSuite.Bot
                 .ToList();
             if (safeUsable.Count > 0)
                 usable = safeUsable;
+
+            // Defer 1.0.0 failable-on-first-death maps while death tier step-down recovery is active
+            if (DeathTierStepDownMapsRemaining > 0)
+            {
+                var nonFailable = usable.Where(n => !IsFailableOnFirstDeathMap(n.Area?.Name)).ToList();
+                if (nonFailable.Count > 0)
+                    usable = nonFailable;
+            }
 
             Vector2i anchorCoord = Vector2i.Zero;
             try
@@ -1948,6 +2027,10 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     if (IsPinnacleOrKeyedAtlasArea(n))
                         continue;
+                    if (TryGetIsAccessRequirementMet(n) == false)
+                        continue;
+                    if (DeathTierStepDownMapsRemaining > 0 && IsFailableOnFirstDeathMap(n.Area?.Name))
+                        continue;
 
                     bool isQuestTarget =
                         IsPrecursorFortressProgressionNode(n) ||
@@ -1961,7 +2044,7 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         tier1QuestNodes.Add(n);
                     }
-                    else if (n.ExtraAtlasPassiveGranted > 0)
+                    else if (n.ExtraAtlasPassiveGranted > 0 && RemainingCoreAtlasPointsToCap > 0)
                     {
                         tier1SkillPtNodes.Add(n);
                     }

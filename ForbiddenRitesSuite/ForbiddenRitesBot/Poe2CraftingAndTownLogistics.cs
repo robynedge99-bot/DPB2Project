@@ -442,6 +442,21 @@ namespace ForbiddenRitesSuite.Bot
             return null;
         }
 
+        public static bool IsReforgingCategoryActiveInCurrentLeague(ReforgingCategory category, string leagueName)
+        {
+            if (category == ReforgingCategory.AldursLegacy)
+            {
+                if (string.IsNullOrWhiteSpace(leagueName) ||
+                    leagueName.Contains("Conquerors", StringComparison.OrdinalIgnoreCase) ||
+                    leagueName.Contains("Wraeclast", StringComparison.OrdinalIgnoreCase) ||
+                    leagueName.Contains("1.0", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         /// <summary>
         /// Executes the deterministic ReforgingBench recipe engine when ReforgingBenchUi is open.
         /// Iterates through registered recipes, loads slots via (ReforgeSlotType)slotIdx,
@@ -458,9 +473,13 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
 
             var inventoryItems = inv.Items.Where(i => i != null && i.IsValid).ToList();
+            string activeLeague = ForbiddenRitesSettings.Instance?.ActiveTrade2League ?? "Conquerors of Wraeclast";
 
             foreach (var recipe in RegisteredRecipes)
             {
+                if (!IsReforgingCategoryActiveInCurrentLeague(recipe.Category, activeLeague))
+                    continue;
+
                 var ingredients = recipe.MatchIngredients(inventoryItems);
                 if (ingredients == null)
                     continue;

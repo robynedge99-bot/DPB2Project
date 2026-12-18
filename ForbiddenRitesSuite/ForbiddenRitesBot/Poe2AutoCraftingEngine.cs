@@ -1173,6 +1173,9 @@ namespace ForbiddenRitesSuite.Bot
             if (item.Rarity == Rarity.Unique)
                 return false;
 
+            if (IsCampaignWeakSlotCraftCandidate(item, s))
+                return true;
+
             // 1. Compact iLvl 80+ Chase Bases & Normal/Magic Jewels
             if (IsHighIlvlChaseCraftingBase(item, s))
                 return true;
@@ -1734,6 +1737,49 @@ namespace ForbiddenRitesSuite.Bot
             return upgradedAny;
         }
 
+        private static bool IsEndgameCraftingContext()
+        {
+            int playerLvl = 1;
+            try { if (LokiPoe.IsInGame && LokiPoe.Me != null) playerLvl = LokiPoe.Me.Level; } catch { }
+            if (playerLvl >= 60)
+                return true;
+            try
+            {
+                return LokiPoe.CurrentWorldArea?.IsHideoutArea == true ||
+                       AtlasProgressionService.IsEndgameUnlocked();
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool IsCampaignWeakSlotCraftCandidate(Item item, ForbiddenRitesSettings settings)
+        {
+            if (item == null || !item.IsValid || item.IsCorrupted || item.IsMirrored)
+                return false;
+
+            var s = settings ?? ForbiddenRitesSettings.Instance;
+            if (s != null && !s.EnableAutoCrafting)
+                return false;
+
+            if (item.Rarity > Rarity.Magic)
+                return false;
+
+            int playerLvl = 1;
+            try { if (LokiPoe.IsInGame && LokiPoe.Me != null) playerLvl = LokiPoe.Me.Level; } catch { }
+            if (playerLvl < 12 || IsEndgameCraftingContext())
+                return false;
+
+            if (item.ItemLevel > 0 && item.ItemLevel < Math.Max(1, playerLvl - 8))
+                return false;
+
+            if (item.RequiredLevel > playerLvl)
+                return false;
+
+            return Poe2LootTriageEngine.IsWeakSlotCandidateForCampaign(item, playerLvl, out _, out _);
+        }
+
         public static bool ShouldRunBatchedCraftingPassNow(ForbiddenRitesSettings settings, out string triggerReason)
         {
             triggerReason = string.Empty;
@@ -1747,6 +1793,22 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
 
+            if (LokiPoe.IsInGame && !IsEndgameCraftingContext())
+            {
+                try
+                {
+                    var bpItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items;
+                    if (bpItems != null && bpItems.Any(i => i != null && i.IsValid &&
+                        !ProcessedBatchItemIds.Contains(i.LocalId) &&
+                        IsCampaignWeakSlotCraftCandidate(i, s)))
+                    {
+                        triggerReason = "Campaign weak-slot self-upgrade candidate in backpack";
+                        return true;
+                    }
+                }
+                catch { }
+            }
+
             if (LokiPoe.IsInGame && LokiPoe.InGameState.StashUi.IsOpened)
             {
                 try
@@ -1754,10 +1816,18 @@ namespace ForbiddenRitesSuite.Bot
                     var tab = LokiPoe.InGameState.StashUi.StashTabInfo;
                     if (tab != null && (tab.DisplayName ?? string.Empty).IndexOf("CRAFT", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
-                        int count = LokiPoe.InGameState.StashUi.InventoryControl?.Inventory?.Items?.Count(i => i != null && i.IsValid) ?? 0;
+                        var tabItems = LokiPoe.InGameState.StashUi.InventoryControl?.Inventory?.Items;
+                        int count = tabItems?.Count(i => i != null && i.IsValid) ?? 0;
                         if (count >= Math.Max(2, s.CraftingBatchMinCandidates))
                         {
                             triggerReason = $"CRAFT tab holds {count} >= {s.CraftingBatchMinCandidates} candidates";
+                            return true;
+                        }
+                        if (!IsEndgameCraftingContext() && tabItems != null && tabItems.Any(i => i != null && i.IsValid &&
+                            !ProcessedBatchItemIds.Contains(i.LocalId) &&
+                            IsCampaignWeakSlotCraftCandidate(i, s)))
+                        {
+                            triggerReason = "Campaign weak-slot self-upgrade candidate in CRAFT tab";
                             return true;
                         }
                     }
@@ -1822,14 +1892,31 @@ namespace ForbiddenRitesSuite.Bot
                     return false;
 
                 var bankroll = Poe2MarketAndMerchantEngine.AuditBankroll(s);
-                var candidates = stashCtrl.Inventory.Items
+                bool campaignMode = !IsEndgameCraftingContext();
+                var workItems = new List<(Item Item, bool FromStash)>();
+
+                if (campaignMode)
+                {
+                    foreach (var bpCand in mainCtrl.Inventory.Items
+                        .Where(i => i != null && i.IsValid && !i.IsCorrupted && !i.IsMirrored &&
+                                    !ProcessedBatchItemIds.Contains(i.LocalId) &&
+                                    IsCampaignWeakSlotCraftCandidate(i, s))
+                        .Take(3)
+                        .ToList())
+                    {
+                        ProcessedBatchItemIds.Add(bpCand.LocalId);
+                        workItems.Add((bpCand, false));
+                    }
+                }
+
+                var stashCandidates = stashCtrl.Inventory.Items
                     .Where(i => i != null && i.IsValid && !i.IsCorrupted && !i.IsMirrored &&
                                 !ProcessedBatchItemIds.Contains(i.LocalId) &&
                                 IsWorthKeepingForCraft(i, s))
-                    .Take(4)
+                    .Take(Math.Max(0, 4 - workItems.Count))
                     .ToList();
 
-                foreach (var stashCand in candidates)
+                foreach (var stashCand in stashCandidates)
                 {
                     ProcessedBatchItemIds.Add(stashCand.LocalId);
 
@@ -1837,15 +1924,21 @@ namespace ForbiddenRitesSuite.Bot
                     if (!mainCtrl.Inventory.CanFitItem(stashCand.Size, out _, out _))
                         break;
 
-                    Vector2i preWithdrawCount = new Vector2i(mainCtrl.Inventory.Items.Count, 0);
                     stashCtrl.FastMove(stashCand.LocalId);
                     await Coroutine.Sleep(220);
 
-                    var bpItem = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                    var withdrawn = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
                         ?.OrderByDescending(x => x.LocalId)
                         .FirstOrDefault(x => x != null && x.IsValid && !x.IsCorrupted &&
                                              string.Equals(x.Name, stashCand.Name, StringComparison.OrdinalIgnoreCase));
-                    if (bpItem == null)
+                    if (withdrawn != null)
+                        workItems.Add((withdrawn, true));
+                }
+
+                foreach (var entry in workItems)
+                {
+                    var bpItem = entry.Item;
+                    if (bpItem == null || !bpItem.IsValid)
                         continue;
 
                     Vector2i anchorPos = bpItem.LocationTopLeft;
@@ -1898,7 +1991,8 @@ namespace ForbiddenRitesSuite.Bot
                     if (bpItem != null && bpItem.Rarity == Rarity.Magic)
                     {
                         double magicScore = Poe2LootTriageEngine.ComputeWitchWeightedScore(bpItem);
-                        if (magicScore >= 80.0 || (isJewel && magicScore >= 55.0))
+                        double magicPromoteFloor = campaignMode ? 35.0 : 80.0;
+                        if (magicScore >= magicPromoteFloor || (isJewel && magicScore >= 55.0))
                         {
                             string essenceOrRegal = SelectPreferredPromotionCurrency(bpItem);
                             InventoryTabType tabHint = essenceOrRegal.Contains("Essence", StringComparison.OrdinalIgnoreCase)

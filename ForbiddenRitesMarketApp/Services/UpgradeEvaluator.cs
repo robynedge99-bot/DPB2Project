@@ -12,8 +12,9 @@ namespace ForbiddenRitesMarketApp.Services
     public sealed class UpgradeEvaluator
     {
         private static readonly Regex NumberRegex = new(@"([+-]?\d+(?:\.\d+)?)", RegexOptions.Compiled);
+        private static readonly Regex AddsRangeRegex = new(@"adds\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-        private sealed class ParsedItemMetrics
+        public sealed class ParsedItemMetrics
         {
             public double Score { get; set; }
             public int Spirit { get; set; }
@@ -23,8 +24,15 @@ namespace ForbiddenRitesMarketApp.Services
             public int ChaosRes { get; set; }
             public double MoveSpeed { get; set; }
             public double EnergyShield { get; set; }
+            public double Armour { get; set; }
+            public double Evasion { get; set; }
             public double AllSpell { get; set; }
             public double ChaosSpell { get; set; }
+            public double AllAttack { get; set; }
+            public double PhysicalDamage { get; set; }
+            public double ElementalDamage { get; set; }
+            public double AttackSpeed { get; set; }
+            public double CriticalStrikeChance { get; set; }
             public double Life { get; set; }
         }
 
@@ -74,6 +82,18 @@ namespace ForbiddenRitesMarketApp.Services
             weights["ColdResist"] = coldDef > 0 ? Math.Max(weights.GetValueOrDefault("ColdResist", 2.5), 2.5 + Math.Min(2.0, coldDef / 30.0)) : 0.25;
             weights["LightningResist"] = lightDef > 0 ? Math.Max(weights.GetValueOrDefault("LightningResist", 3.5), 3.5 + Math.Min(2.0, lightDef / 30.0)) : 0.25;
 
+            double baseAllFallback = baseWeights.TryGetValue("AllResist", out double baw) ? baw / 3.0 : 0.0;
+            double baseFireW = baseWeights.TryGetValue("FireResist", out double bfw) ? bfw : baseAllFallback;
+            double baseColdW = baseWeights.TryGetValue("ColdResist", out double bcw) ? bcw : baseAllFallback;
+            double baseLightW = baseWeights.TryGetValue("LightningResist", out double blw) ? blw : baseAllFallback;
+            double effectiveEquippedScore = slot.EquippedScore
+                + (weights["FireResist"] - baseFireW) * slot.GrantedFireRes
+                + (weights["ColdResist"] - baseColdW) * slot.GrantedColdRes
+                + (weights["LightningResist"] - baseLightW) * slot.GrantedLightningRes;
+            string defenseOverride = string.IsNullOrWhiteSpace(character.PreferredArmourDefense)
+                ? null
+                : character.PreferredArmourDefense;
+
             var targetUniques = character.TargetUniques ?? new List<string>();
             var results = new List<CandidateUpgradeResult>();
 
@@ -89,12 +109,12 @@ namespace ForbiddenRitesMarketApp.Services
                 bool isTargetUnique = !string.IsNullOrWhiteSpace(item.Name) &&
                     targetUniques.Any(u => string.Equals(u, item.Name.Trim(), StringComparison.OrdinalIgnoreCase));
 
-                var metrics = ScoreTrade2ItemMetrics(item, slot.TradeCategory, weights);
+                var metrics = ScoreTrade2ItemMetrics(item, slot.TradeCategory, weights, defenseOverride);
                 double score = metrics.Score;
                 if (isTargetUnique)
-                    score += 150.0;
+                    score += 180.0;
 
-                double delta = Math.Round(score - slot.EquippedScore, 1);
+                double delta = Math.Round(score - effectiveEquippedScore, 1);
 
                 var failures = new List<string>();
                 if (item.ReqLevel > character.Level) failures.Add($"Lv {item.ReqLevel}>{character.Level}");
@@ -163,7 +183,7 @@ namespace ForbiddenRitesMarketApp.Services
                     Listing = item,
                     SlotName = slot.SlotName,
                     NormalizedPriceEx = Math.Round(priceEx, 2),
-                    EquippedScore = slot.EquippedScore,
+                    EquippedScore = Math.Round(effectiveEquippedScore, 1),
                     CandidateScore = Math.Round(score, 1),
                     ScoreDelta = delta,
                     RoiPerExalt = Math.Round(roi, 2),
@@ -318,6 +338,52 @@ namespace ForbiddenRitesMarketApp.Services
                 keys.Add("Helmet");
             else if (cat == "armour.focus" || (slotName.Equals("PrimaryOffHand", StringComparison.OrdinalIgnoreCase) && itemType.Contains("focus")))
                 keys.Add("Focus");
+            else if (cat == "armour.shield" || (slotName.Equals("PrimaryOffHand", StringComparison.OrdinalIgnoreCase) && itemType.Contains("shield")))
+                keys.Add("Shield");
+            else if (cat == "armour.quiver" || (slotName.Equals("PrimaryOffHand", StringComparison.OrdinalIgnoreCase) && itemType.Contains("quiver")))
+                keys.Add("Quiver");
+            else if (cat == "weapon.bow")
+                keys.Add("Bow");
+            else if (cat == "weapon.crossbow")
+                keys.Add("Crossbow");
+            else if (cat == "weapon.warstaff")
+                keys.Add("Quarterstaff");
+            else if (cat == "weapon.staff")
+                keys.Add("Staff");
+            else if (cat == "weapon.twomace")
+            {
+                keys.Add("TwoHandMace");
+                keys.Add("Mace");
+            }
+            else if (cat == "weapon.onemace")
+            {
+                keys.Add("OneHandMace");
+                keys.Add("Mace");
+            }
+            else if (cat == "weapon.twosword")
+            {
+                keys.Add("TwoHandSword");
+                keys.Add("Sword");
+            }
+            else if (cat == "weapon.onesword")
+            {
+                keys.Add("OneHandSword");
+                keys.Add("Sword");
+            }
+            else if (cat == "weapon.twoaxe")
+            {
+                keys.Add("TwoHandAxe");
+                keys.Add("Axe");
+            }
+            else if (cat == "weapon.oneaxe")
+            {
+                keys.Add("OneHandAxe");
+                keys.Add("Axe");
+            }
+            else if (cat == "weapon.spear")
+                keys.Add("Spear");
+            else if (cat == "weapon.sceptre")
+                keys.Add("Sceptre");
             else if (cat == "weapon.wand" || slotName.Equals("PrimaryMainHand", StringComparison.OrdinalIgnoreCase))
                 keys.Add("Wand");
             else if (cat == "accessory.amulet" || slotName.Equals("Neck", StringComparison.OrdinalIgnoreCase))
@@ -341,11 +407,27 @@ namespace ForbiddenRitesMarketApp.Services
                 return m.MoveSpeed;
             if (k.Equals("EnergyShield", StringComparison.OrdinalIgnoreCase))
                 return m.EnergyShield;
+            if (k.Equals("Armour", StringComparison.OrdinalIgnoreCase))
+                return m.Armour;
+            if (k.Equals("Evasion", StringComparison.OrdinalIgnoreCase))
+                return m.Evasion;
             if (k.Equals("AllSpell", StringComparison.OrdinalIgnoreCase) ||
                 k.Equals("GemLevel", StringComparison.OrdinalIgnoreCase))
                 return m.AllSpell + m.ChaosSpell;
             if (k.Equals("ChaosSpell", StringComparison.OrdinalIgnoreCase))
                 return m.ChaosSpell;
+            if (k.Equals("AllAttack", StringComparison.OrdinalIgnoreCase) ||
+                k.Equals("ProjectileSkills", StringComparison.OrdinalIgnoreCase) ||
+                k.Equals("MeleeSkills", StringComparison.OrdinalIgnoreCase))
+                return m.AllAttack;
+            if (k.Equals("PhysicalDamage", StringComparison.OrdinalIgnoreCase))
+                return m.PhysicalDamage;
+            if (k.Equals("ElementalDamage", StringComparison.OrdinalIgnoreCase))
+                return m.ElementalDamage;
+            if (k.Equals("AttackSpeed", StringComparison.OrdinalIgnoreCase))
+                return m.AttackSpeed;
+            if (k.Equals("CriticalStrikeChance", StringComparison.OrdinalIgnoreCase))
+                return m.CriticalStrikeChance;
             if (k.Equals("Spirit", StringComparison.OrdinalIgnoreCase))
                 return m.Spirit;
             if (k.Equals("Life", StringComparison.OrdinalIgnoreCase))
@@ -384,26 +466,131 @@ namespace ForbiddenRitesMarketApp.Services
         private static double GetWeight(Dictionary<string, double> weights, string key, double fallback)
             => weights != null && weights.TryGetValue(key, out double w) ? w : fallback;
 
-        private static ParsedItemMetrics ScoreTrade2ItemMetrics(
+        private static double GetProfileOrFallbackWeight(Dictionary<string, double> weights, bool strictProfileMode, double fallback, params string[] keys)
+        {
+            if (weights != null)
+            {
+                double best = 0.0;
+                bool found = false;
+                foreach (string key in keys)
+                {
+                    if (weights.TryGetValue(key, out double w))
+                    {
+                        if (!found || Math.Abs(w) > Math.Abs(best))
+                        {
+                            best = w;
+                            found = true;
+                        }
+                    }
+                }
+                if (found)
+                    return best;
+            }
+            return strictProfileMode ? 0.0 : fallback;
+        }
+
+        private static string InferPreferredArmourDefense(Dictionary<string, double> weights)
+        {
+            if (weights == null || weights.Count == 0)
+                return "EnergyShield";
+
+            bool hasAr = weights.TryGetValue("Armour", out double wAr) && wAr > 0;
+            bool hasEv = weights.TryGetValue("Evasion", out double wEv) && wEv > 0;
+            bool hasEs = weights.TryGetValue("EnergyShield", out double wEs) && wEs > 0;
+
+            if (hasEv && hasEs && !hasAr) return "Evasion/EnergyShield";
+            if (hasAr && hasEv && !hasEs) return "Armour/Evasion";
+            if (hasAr && hasEs && !hasEv) return "Armour/EnergyShield";
+            if (hasEv && !hasAr && !hasEs) return "Evasion";
+            if (hasAr && !hasEv && !hasEs) return "Armour";
+            return "EnergyShield";
+        }
+
+        private static double ScoreArmourDefenseAligned(string preferredArmourDefense, double armour, double evasion, double energyShield)
+        {
+            string pref = (preferredArmourDefense ?? string.Empty).Trim();
+            if (pref.Equals("Evasion/EnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("EvasionAndEnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("EV/ES", StringComparison.OrdinalIgnoreCase))
+            {
+                return evasion * 0.35 + energyShield * 0.35 + armour * 0.08;
+            }
+            if (pref.Equals("Armour/Evasion", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("ArmourAndEvasion", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("AR/EV", StringComparison.OrdinalIgnoreCase))
+            {
+                return armour * 0.35 + evasion * 0.35 + energyShield * 0.08;
+            }
+            if (pref.Equals("Armour/EnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("ArmourAndEnergyShield", StringComparison.OrdinalIgnoreCase) ||
+                pref.Equals("AR/ES", StringComparison.OrdinalIgnoreCase))
+            {
+                return armour * 0.35 + energyShield * 0.35 + evasion * 0.08;
+            }
+            if (pref.Equals("Evasion", StringComparison.OrdinalIgnoreCase))
+            {
+                return evasion * 0.45 + energyShield * 0.20 + armour * 0.10;
+            }
+            if (pref.Equals("Armour", StringComparison.OrdinalIgnoreCase))
+            {
+                return armour * 0.45 + energyShield * 0.15 + evasion * 0.10;
+            }
+
+            return energyShield * 0.45 + armour * 0.12 + evasion * 0.10;
+        }
+
+        private static double ExtractModValue(string mod)
+        {
+            var range = AddsRangeRegex.Match(mod);
+            if (range.Success &&
+                double.TryParse(range.Groups[1].Value, out double minVal) &&
+                double.TryParse(range.Groups[2].Value, out double maxVal))
+            {
+                return (Math.Abs(minVal) + Math.Abs(maxVal)) * 0.5;
+            }
+
+            var m = NumberRegex.Match(mod);
+            return m.Success && double.TryParse(m.Groups[1].Value, out double n) ? Math.Abs(n) : 0;
+        }
+
+        public static ParsedItemMetrics ScoreTrade2ItemMetrics(
             Trade2ListingItem item,
             string tradeCategory,
-            Dictionary<string, double> weights)
+            Dictionary<string, double> weights,
+            string preferredArmourDefenseOverride = null)
         {
+            item ??= new Trade2ListingItem();
+            tradeCategory ??= string.Empty;
+            weights ??= new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+
+            // Strict profile alignment when full BuildProfile weights are provided (>= 5 entries)
+            bool strictProfileMode = weights.Count >= 5;
+
             int rarityMult = item.Rarity.Equals("Unique", StringComparison.OrdinalIgnoreCase) ? 3 :
-                             item.Rarity.Equals("Rare", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+                             item.Rarity.Equals("Rare", StringComparison.OrdinalIgnoreCase) ? 2 :
+                             item.Rarity.Equals("Magic", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
 
             double score = (rarityMult * 12.0) + (item.ItemLevel * 1.5) + item.ReqLevel;
-            if (tradeCategory.Contains("sceptre", StringComparison.OrdinalIgnoreCase))
-                score += 120.0;
 
-            double wEs = GetWeight(weights, "EnergyShield", 1.8);
-            score += item.BaseEnergyShield * (wEs * 0.25);
-            score += item.BaseArmour * 0.12;
-            score += item.BaseEvasion * 0.10;
+            string catLow = tradeCategory.Trim().ToLowerInvariant();
+            if (catLow.StartsWith("weapon.", StringComparison.Ordinal) ||
+                catLow == "armour.focus" ||
+                catLow == "armour.shield" ||
+                catLow == "armour.quiver")
+            {
+                score += rarityMult >= 1 ? 90.0 : 30.0;
+            }
 
-            int spirit = tradeCategory.Contains("sceptre", StringComparison.OrdinalIgnoreCase) ? 100 : 0;
+            string defensePref = string.IsNullOrWhiteSpace(preferredArmourDefenseOverride)
+                ? InferPreferredArmourDefense(weights)
+                : preferredArmourDefenseOverride;
+            score += ScoreArmourDefenseAligned(defensePref, item.BaseArmour, item.BaseEvasion, item.BaseEnergyShield);
+
+            int spirit = catLow == "weapon.sceptre" ? 100 : 0;
             int fireRes = 0, coldRes = 0, lightRes = 0, chaosRes = 0;
-            double moveSpeed = 0, flatModEs = 0, allSpell = 0, chaosSpell = 0, life = 0;
+            double moveSpeed = 0, flatModEs = 0, flatModArmour = 0, flatModEvasion = 0;
+            double allSpell = 0, chaosSpell = 0, allAttack = 0, life = 0;
+            double physDmg = 0, elemDmg = 0, attackSpeed = 0, critChance = 0;
 
             if (item.AllMods != null)
             {
@@ -411,52 +598,76 @@ namespace ForbiddenRitesMarketApp.Services
                 {
                     if (string.IsNullOrWhiteSpace(mod)) continue;
                     string low = mod.ToLowerInvariant();
-                    var m = NumberRegex.Match(mod);
-                    double val = m.Success && double.TryParse(m.Groups[1].Value, out double n) ? Math.Abs(n) : 0;
+                    double val = ExtractModValue(mod);
                     if (val <= 0) continue;
 
                     if (low.Contains("level of all") && low.Contains("chaos"))
                     {
                         chaosSpell += val;
-                        score += val * GetWeight(weights, "ChaosSpell", 45.0);
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 45.0, "ChaosSpell", "GemLevel");
                     }
                     else if (low.Contains("level of all") && low.Contains("minion"))
                     {
-                        score += val * GetWeight(weights, "MinionSkill", 45.0);
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 45.0, "MinionSkill", "GemLevel");
+                    }
+                    else if (low.Contains("level of all") && low.Contains("projectile"))
+                    {
+                        allAttack += val;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 45.0, "ProjectileSkillGemLevel", "AllAttack", "GemLevel");
+                    }
+                    else if (low.Contains("level of all") && low.Contains("melee"))
+                    {
+                        allAttack += val;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 45.0, "MeleeSkillGemLevel", "AllAttack", "GemLevel");
+                    }
+                    else if (low.Contains("level of all") && low.Contains("attack"))
+                    {
+                        allAttack += val;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 45.0, "AllAttack", "GemLevel");
                     }
                     else if (low.Contains("level of all") && low.Contains("spell"))
                     {
                         allSpell += val;
-                        score += val * GetWeight(weights, "AllSpell", 45.0);
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 45.0, "AllSpell", "GemLevel");
+                    }
+                    else if (low.Contains("level of all") && low.Contains("skill"))
+                    {
+                        allSpell += val;
+                        allAttack += val;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 45.0, "AllSpell", "AllAttack", "GemLevel");
                     }
                     else if (low.Contains("allies in your presence deal") && low.Contains("damage"))
                     {
-                        score += val * 2.5;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 2.5, "AlliesInPresenceDamage", "PresenceDamage");
                     }
                     else if (low.Contains("allies in your presence regenerate"))
                     {
-                        score += val * 15.0;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 15.0, "AlliesInPresenceLifeRegeneration", "LifeRegeneration");
                     }
                     else if (low.Contains("minion") || low.Contains("allies"))
                     {
-                        score += val * 1.5;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.5, "Minion");
                     }
                     else if (low.Contains("spirit"))
                     {
                         spirit += (int)val;
-                        score += val * GetWeight(weights, "Spirit", 4.5);
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 4.5, "Spirit");
                     }
                     else if (low.Contains("movement speed"))
                     {
                         moveSpeed += val;
-                        score += val * GetWeight(weights, "MovementSpeed", 3.5);
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 3.5, "MovementSpeed", "MovementVelocity");
                     }
                     else if (low.Contains("to all elemental resistances"))
                     {
                         fireRes += (int)val;
                         coldRes += (int)val;
                         lightRes += (int)val;
-                        score += val * GetWeight(weights, "AllResist", 7.5);
+                        double wAllFallback = weights.TryGetValue("AllResist", out double wAll) ? wAll / 3.0 : 2.5;
+                        double wf = weights.TryGetValue("FireResist", out double vF) ? vF : wAllFallback;
+                        double wc = weights.TryGetValue("ColdResist", out double vC) ? vC : wAllFallback;
+                        double wl = weights.TryGetValue("LightningResist", out double vL) ? vL : wAllFallback;
+                        score += val * (wf + wc + wl);
                     }
                     else if (low.Contains("resistance"))
                     {
@@ -464,64 +675,158 @@ namespace ForbiddenRitesMarketApp.Services
                         if (low.Contains("fire"))
                         {
                             fireRes += (int)val;
-                            score += val * GetWeight(weights, "FireResist", 2.5);
+                            score += val * GetProfileOrFallbackWeight(weights, strictProfileMode: false, 2.5, "FireResist");
                             matchedEle = true;
                         }
                         if (low.Contains("cold"))
                         {
                             coldRes += (int)val;
-                            score += val * GetWeight(weights, "ColdResist", 2.5);
+                            score += val * GetProfileOrFallbackWeight(weights, strictProfileMode: false, 2.5, "ColdResist");
                             matchedEle = true;
                         }
                         if (low.Contains("lightning"))
                         {
                             lightRes += (int)val;
-                            score += val * GetWeight(weights, "LightningResist", 2.5);
+                            score += val * GetProfileOrFallbackWeight(weights, strictProfileMode: false, 2.5, "LightningResist");
                             matchedEle = true;
                         }
                         if (low.Contains("chaos"))
                         {
                             chaosRes += (int)val;
-                            score += val * GetWeight(weights, "ChaosResist", 2.0);
+                            score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 2.0, "ChaosResist");
                             matchedEle = true;
                         }
-                        if (!matchedEle)
+                        if (!matchedEle && !strictProfileMode)
                             score += val * 2.5;
                     }
-                    else if (low.Contains("energy shield"))
+                    else if (low.Contains("energy shield") &&
+                             !low.Contains("recharge") &&
+                             !low.Contains("delay") &&
+                             !low.Contains("recovery") &&
+                             !low.Contains("bypass") &&
+                             !low.Contains("faster"))
                     {
                         if (!low.Contains("%"))
                             flatModEs += val;
-                        score += val * wEs;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.8, "EnergyShield");
+                    }
+                    else if (low.Contains("armour") || low.Contains("evasion"))
+                    {
+                        if (low.Contains("armour") && !low.Contains("%"))
+                            flatModArmour += val;
+                        if (low.Contains("evasion") && !low.Contains("%"))
+                            flatModEvasion += val;
+
+                        if (low.Contains("armour") && low.Contains("evasion"))
+                        {
+                            score += val * Math.Max(
+                                GetProfileOrFallbackWeight(weights, strictProfileMode, 0.8, "Armour"),
+                                GetProfileOrFallbackWeight(weights, strictProfileMode, 0.8, "Evasion"));
+                        }
+                        else if (low.Contains("armour"))
+                        {
+                            score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.0, "Armour");
+                        }
+                        else
+                        {
+                            score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.0, "Evasion");
+                        }
                     }
                     else if (low.Contains("maximum life"))
                     {
                         life += val;
-                        score += val * GetWeight(weights, "Life", 1.4);
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.4, "Life");
+                    }
+                    else if (low.Contains("regenerate") && low.Contains("life"))
+                    {
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.5, "LifeRegeneration");
+                    }
+                    else if (low.Contains("mana regeneration"))
+                    {
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.5, "ManaRegeneration");
+                    }
+                    else if (low.Contains("attack speed"))
+                    {
+                        attackSpeed += val;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 2.0, "AttackSpeed");
+                    }
+                    else if (low.Contains("reload speed"))
+                    {
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.8, "ReloadSpeed");
+                    }
+                    else if (low.Contains("physical damage"))
+                    {
+                        physDmg += val;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 2.0, "PhysicalDamage");
+                    }
+                    else if (low.Contains("lightning damage"))
+                    {
+                        elemDmg += val;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.8, "LightningDamage", "ElementalDamage");
+                    }
+                    else if (low.Contains("cold damage"))
+                    {
+                        elemDmg += val;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.8, "ColdDamage", "ElementalDamage");
+                    }
+                    else if (low.Contains("fire damage"))
+                    {
+                        elemDmg += val;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.8, "FireDamage", "ElementalDamage");
+                    }
+                    else if (low.Contains("elemental damage"))
+                    {
+                        elemDmg += val;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.8, "ElementalDamage");
+                    }
+                    else if (low.Contains("area damage"))
+                    {
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.5, "AreaDamage");
+                    }
+                    else if (low.Contains("stun buildup"))
+                    {
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.5, "StunBuildup");
+                    }
+                    else if (low.Contains("critical damage bonus") || low.Contains("critical strike multiplier"))
+                    {
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.8, "CriticalStrikeMultiplier", "CriticalMultiplier");
+                    }
+                    else if (low.Contains("critical hit chance") || low.Contains("critical strike chance"))
+                    {
+                        critChance += val;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.8, "CriticalStrikeChance");
                     }
                     else if (low.Contains("chaos damage"))
                     {
-                        score += val * GetWeight(weights, "ChaosDamage", 1.8);
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.8, "ChaosDamage");
                     }
                     else if (low.Contains("damage over time"))
                     {
-                        score += val * GetWeight(weights, "DamageOverTime", 2.0);
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 2.0, "DamageOverTime");
                     }
                     else if (low.Contains("cast speed"))
                     {
-                        score += val * GetWeight(weights, "CastSpeed", 1.8);
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.8, "CastSpeed");
                     }
-                    else if (low.Contains("spell damage") || low.Contains("critical"))
+                    else if (low.Contains("spell damage"))
                     {
-                        score += val * GetWeight(weights, "SpellDamage", 1.5);
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.5, "SpellDamage");
                     }
                     else if (low.Contains("intelligence"))
                     {
-                        score += val * GetWeight(weights, "Intelligence", 1.2);
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.2, "Intelligence");
                     }
-                    else if (low.Contains("strength") || low.Contains("dexterity") || low.Contains("maximum mana"))
+                    else if (low.Contains("strength"))
                     {
-                        score += val * 0.8;
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 0.8, "Strength");
+                    }
+                    else if (low.Contains("dexterity"))
+                    {
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 0.8, "Dexterity");
+                    }
+                    else if (low.Contains("maximum mana"))
+                    {
+                        score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 0.8, "Mana");
                     }
                 }
             }
@@ -536,8 +841,15 @@ namespace ForbiddenRitesMarketApp.Services
                 ChaosRes = chaosRes,
                 MoveSpeed = moveSpeed,
                 EnergyShield = Math.Max(item.BaseEnergyShield, flatModEs),
+                Armour = Math.Max(item.BaseArmour, flatModArmour),
+                Evasion = Math.Max(item.BaseEvasion, flatModEvasion),
                 AllSpell = allSpell,
                 ChaosSpell = chaosSpell,
+                AllAttack = allAttack,
+                PhysicalDamage = physDmg,
+                ElementalDamage = elemDmg,
+                AttackSpeed = attackSpeed,
+                CriticalStrikeChance = critChance,
                 Life = life
             };
         }

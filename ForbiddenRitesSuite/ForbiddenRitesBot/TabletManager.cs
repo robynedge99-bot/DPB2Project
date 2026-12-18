@@ -118,10 +118,15 @@ namespace ForbiddenRitesSuite.Bot
         }
 
         /// <summary>
-        /// Scores a Precursor Tablet by its 0.5.5h affix/stat quality (Rarity, Pack Size, Rare/Magic Monsters,
-        /// Omens, Desecrated Currency, Abyssal Depths, Logbooks/Duplicate Runic, Splinters, Azmeri/Exile/Essence).
+        /// Scores a Precursor Tablet by its PoE2 1.0 affix/stat quality (Boss, Rarity, Quantity, Pack Size,
+        /// Tablets, Omens, Desecrated Currency, Abyssal Depths, Logbooks/Duplicate Runic, Splinters, Azmeri/Exile).
+        /// In PoE2 1.0, Boss Fragments no longer scale with Tablet "increased Waystones found", so raw Waystone
+        /// drop modifiers are weighted lower than farm/boss/rarity/quantity modifiers outside early FortressRush.
         /// </summary>
         public static double ScoreTablet(Item item)
+            => ScoreTablet(item, AtlasProgressionService.CurrentPhase);
+
+        public static double ScoreTablet(Item item, AtlasProgressionPhase phase)
         {
             if (!IsTablet(item))
                 return 0.0;
@@ -137,15 +142,19 @@ namespace ForbiddenRitesSuite.Bot
                         string text = (af.DisplayName ?? string.Empty) + " " + (af.InternalName ?? string.Empty);
                         int val = af.Values != null && af.Values.Count > 0 ? af.Values[0] : 1;
 
-                        if (text.Contains("Rarity", StringComparison.OrdinalIgnoreCase)) score += 25.0 + val * 0.8;
-                        else if (text.Contains("PackSize", StringComparison.OrdinalIgnoreCase) || text.Contains("Pack Size", StringComparison.OrdinalIgnoreCase)) score += 25.0 + val * 1.5;
-                        else if (text.Contains("Omen", StringComparison.OrdinalIgnoreCase)) score += 35.0;
+                        if (text.Contains("Omen", StringComparison.OrdinalIgnoreCase)) score += 35.0;
+                        else if (text.Contains("Boss", StringComparison.OrdinalIgnoreCase) || text.Contains("Overseer", StringComparison.OrdinalIgnoreCase)) score += 32.0 + val * 0.6;
                         else if (text.Contains("Desecrated", StringComparison.OrdinalIgnoreCase) || text.Contains("AbyssalDepths", StringComparison.OrdinalIgnoreCase) || text.Contains("Abyssal Depths", StringComparison.OrdinalIgnoreCase)) score += 30.0;
                         else if (text.Contains("Duplicate", StringComparison.OrdinalIgnoreCase) || text.Contains("Logbook", StringComparison.OrdinalIgnoreCase)) score += 30.0;
+                        else if (text.Contains("Tablet", StringComparison.OrdinalIgnoreCase) || text.Contains("Precursor", StringComparison.OrdinalIgnoreCase)) score += 28.0 + val * 0.5;
+                        else if (text.Contains("Rarity", StringComparison.OrdinalIgnoreCase)) score += 26.0 + val * 0.8;
+                        else if (text.Contains("PackSize", StringComparison.OrdinalIgnoreCase) || text.Contains("Pack Size", StringComparison.OrdinalIgnoreCase)) score += 25.0 + val * 1.5;
                         else if (text.Contains("RareMonster", StringComparison.OrdinalIgnoreCase) || text.Contains("Rare Monster", StringComparison.OrdinalIgnoreCase)) score += 22.0 + val * 0.5;
-                        else if (text.Contains("Effectiveness", StringComparison.OrdinalIgnoreCase) || text.Contains("Quantity", StringComparison.OrdinalIgnoreCase)) score += 20.0 + val * 0.5;
+                        else if (text.Contains("Effectiveness", StringComparison.OrdinalIgnoreCase) || text.Contains("Quantity", StringComparison.OrdinalIgnoreCase)) score += 22.0 + val * 0.5;
                         else if (text.Contains("Splinter", StringComparison.OrdinalIgnoreCase) || text.Contains("Azmeri", StringComparison.OrdinalIgnoreCase) || text.Contains("Rogue", StringComparison.OrdinalIgnoreCase)) score += 18.0;
                         else if (text.Contains("Experience", StringComparison.OrdinalIgnoreCase) || text.Contains("Magic", StringComparison.OrdinalIgnoreCase)) score += 12.0;
+                        else if (text.Contains("Waystone", StringComparison.OrdinalIgnoreCase) || text.Contains("MapDrop", StringComparison.OrdinalIgnoreCase))
+                            score += phase == AtlasProgressionPhase.FortressRush ? 16.0 : 6.0;
                         else score += 5.0;
                     }
                 }
@@ -175,7 +184,7 @@ namespace ForbiddenRitesSuite.Bot
                                        (t.FullName ?? t.Name ?? string.Empty).Contains("Overseer", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
                 .ThenBy(GetRemainingUses)
                 .ThenByDescending(t => (int)t.Rarity)
-                .ThenByDescending(ScoreTablet)
+                .ThenByDescending(t => ScoreTablet(t, phase))
                 .ToList();
 
             var usedTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

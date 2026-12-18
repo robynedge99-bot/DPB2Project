@@ -186,8 +186,8 @@ function New-SentinelTrackerState {
         PosHistory               = (New-Object System.Collections.Generic.List[object])
         LastOpenWatchedUis       = (New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase))
         UiTransitions            = @{}
-        WatchedUis               = @("InventoryUi", "StashUi", "WorldUi", "RewardUi", "SkillGemcuttingUi", "NPCBuyWindowUi", "NpcDialogUi", "CheckPointUi", "SkillGemPanelUi", "AtlasUi", "AtlasMapDeviceUi", "AtlasSkillsUi", "AtlasWarningDialog", "DisenchantUi")
-        ActiveTownWorkUis        = @("StashUi", "MerchantUI", "CurrencyExchangeUi", "ReforgingBenchUi", "InstillingUi", "NPCBuyWindowUi", "SkillGemcuttingUi", "SupportGemcuttingUi", "TheGenesisTreeUi", "NpcDialogUi", "RewardUi", "WorldUi", "AtlasUi", "AtlasMapDeviceUi", "AtlasSkillsUi", "DisenchantUi")
+        WatchedUis               = @("InventoryUi", "StashUi", "WorldUi", "RewardUi", "SkillGemcuttingUi", "NPCBuyWindowUi", "NpcDialogUi", "CheckPointUi", "SkillGemPanelUi", "AtlasUi", "AtlasMapDeviceUi", "AtlasSkillsUi", "AtlasWarningDialog", "DisenchantUi", "BattlefieldUi", "MissionsUi", "ItemContainerUi")
+        ActiveTownWorkUis        = @("StashUi", "MerchantUI", "CurrencyExchangeUi", "ReforgingBenchUi", "InstillingUi", "NPCBuyWindowUi", "SkillGemcuttingUi", "SupportGemcuttingUi", "TheGenesisTreeUi", "NpcDialogUi", "RewardUi", "WorldUi", "AtlasUi", "AtlasMapDeviceUi", "AtlasSkillsUi", "DisenchantUi", "BattlefieldUi", "MissionsUi", "ItemContainerUi")
     }
 }
 
@@ -551,7 +551,7 @@ function Step-StateEvaluation {
 
     # Position Stuck, Town Idle-Stall (60s), Combat Stall (90s), & Ping-Pong / Orbit Stuck
     if ($inGame -and $posStr -ne "None") {
-        $inDialog = ($openUis -contains "NpcDialogUi" -or $openUis -contains "RewardUi")
+        $inDialog = ($openUis -contains "NpcDialogUi" -or $openUis -contains "RewardUi" -or $openUis -contains "BattlefieldUi" -or $openUis -contains "MissionsUi" -or $openUis -contains "ItemContainerUi")
         $posXVal = Get-StateProp $State "PosX" $null
         $posYVal = Get-StateProp $State "PosY" $null
         $hasCoords = ($null -ne $posXVal -and $null -ne $posYVal)
@@ -896,6 +896,32 @@ public class Script
             try { if (LokiPoe.InGameState.AtlasSkillsUi.IsOpened) openUis.Add("AtlasSkillsUi"); } catch {}
             try { if (LokiPoe.InGameState.AtlasWarningDialog.IsOpened) openUis.Add("AtlasWarningDialog"); } catch {}
             try { if (LokiPoe.InGameState.DisenchantUi.IsOpened) openUis.Add("DisenchantUi"); } catch {}
+            foreach (string uiName in new[] { "BattlefieldUi", "MissionsUi", "ItemContainerUi" })
+            {
+                try
+                {
+                    var igsType = typeof(LokiPoe.InGameState);
+                    var uiType = igsType.GetNestedType(uiName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                    if (uiType != null)
+                    {
+                        var isOpenedProp = uiType.GetProperty("IsOpened", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                        if (isOpenedProp != null && (isOpenedProp.GetValue(null) as bool?) == true)
+                        {
+                            openUis.Add(uiName);
+                            continue;
+                        }
+                    }
+                    var uiProp = igsType.GetProperty(uiName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                    var uiObj = uiProp != null ? uiProp.GetValue(null) : null;
+                    if (uiObj != null)
+                    {
+                        var isOpenedProp = uiObj.GetType().GetProperty("IsOpened", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                        if (isOpenedProp != null && (isOpenedProp.GetValue(uiObj) as bool?) == true)
+                            openUis.Add(uiName);
+                    }
+                }
+                catch {}
+            }
             // Omit DeliriumUi from OpenUIs (HUD overlay whose IsDeliriumActive false-positives true in 0.4.5.106)
             if (LokiPoe.InGameState.CursorItemOverlay.IsOpened)
             {

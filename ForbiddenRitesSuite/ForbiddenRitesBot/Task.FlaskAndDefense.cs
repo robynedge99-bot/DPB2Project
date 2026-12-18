@@ -41,7 +41,25 @@ namespace ForbiddenRitesSuite.Bot
         private long _lastLifeFlaskMs;
         private long _lastManaFlaskMs;
         private long _lastConvalescenceMs;
+        private long _lastConvalescenceAttemptEsPct = -1;
+        private bool _lastConvalescenceNoEsGain;
         private long _lastHazardEscapeMs;
+
+        public static long ComputeConvalescenceCooldownMs(
+            bool emergencyConv,
+            bool degenEsConv,
+            bool lastAttemptProducedNoEsGain,
+            bool esIsRisingOrStable = false,
+            bool criticalEsDrop = false)
+        {
+            if (lastAttemptProducedNoEsGain)
+                return 6000;
+            if (criticalEsDrop)
+                return 1500;
+            if (esIsRisingOrStable)
+                return 6000;
+            return emergencyConv ? 1500 : (degenEsConv ? 3000 : 5000);
+        }
         private long _lastOmenCheckMs;
         private bool _wasEsPositive;
         private bool _esZeroTriggeredLifeFlask;
@@ -359,11 +377,35 @@ namespace ForbiddenRitesSuite.Bot
                 decayConfig);
             float configuredEsPct = Math.Max(s.EnergyShieldSkillPercent, decayConfig.EnergyShieldEscapePercent);
             float jitteredEsThreshold = Math.Clamp(Humanizer.JitterFloat(configuredEsPct, 4f), 1f, 99f);
+            float currentEsPct = LokiPoe.Me.EnergyShieldPercent;
+            if (_lastConvalescenceAttemptEsPct >= 0 && nowMs - _lastConvalescenceMs >= 1400 && nowMs - _lastConvalescenceMs <= 6500)
+            {
+                if (currentEsPct <= _lastConvalescenceAttemptEsPct + 1f)
+                    _lastConvalescenceNoEsGain = true;
+                else
+                    _lastConvalescenceNoEsGain = false;
+            }
+            else if (nowMs - _lastConvalescenceMs > 6500)
+            {
+                _lastConvalescenceNoEsGain = false;
+            }
+            bool esIsRisingOrStable = _lastConvalescenceAttemptEsPct >= 0 &&
+                                      nowMs - _lastConvalescenceMs <= 6500 &&
+                                      currentEsPct >= _lastConvalescenceAttemptEsPct - 5f;
+            bool criticalEsDrop = emergencyConv &&
+                                  currentEsPct <= 15f &&
+                                  (_lastConvalescenceAttemptEsPct < 0 || currentEsPct <= _lastConvalescenceAttemptEsPct - 10f);
+            long convCooldownMs = ComputeConvalescenceCooldownMs(
+                emergencyConv,
+                degenEsConv,
+                _lastConvalescenceNoEsGain,
+                esIsRisingOrStable,
+                criticalEsDrop);
             if (!convalescenceActive &&
-                ForbiddenRitesRoutine.CanActivateConvalescenceCooldown(emergencyConv ? 1500 : (degenEsConv ? 3000 : 5000)) &&
+                ForbiddenRitesRoutine.CanActivateConvalescenceCooldown(convCooldownMs) &&
                 LokiPoe.Me.EnergyShieldMax > 20 &&
                 (emergencyConv || degenEsConv || (hasNearbyThreat45 && LokiPoe.Me.EnergyShieldPercent <= jitteredEsThreshold)) &&
-                nowMs - _lastConvalescenceMs >= (emergencyConv ? 1500 : (degenEsConv ? 3000 : 5000)))
+                nowMs - _lastConvalescenceMs >= convCooldownMs)
             {
                 int convSlot = -1;
                 try
@@ -403,16 +445,28 @@ namespace ForbiddenRitesSuite.Bot
 
                 if (convSlot != -1)
                 {
+                    bool usedOk = false;
                     try
                     {
-                        LokiPoe.InGameState.SkillBarHud.Use(convSlot, false);
+                        var useRes = LokiPoe.InGameState.SkillBarHud.Use(convSlot, false);
                         _lastConvalescenceMs = nowMs;
-                        ForbiddenRitesRoutine.NotifyConvalescenceActivated();
-                        Log.InfoFormat("[FlaskAndDefenseTask] Activated Convalescence (ES={0:F0}%, Threshold={1:F0}%, Degen={2}).",
-                            LokiPoe.Me.EnergyShieldPercent, decayConfig.EnergyShieldEscapePercent, degenName ?? "None");
+                        if (useRes == LokiPoe.InGameState.UseResult.None)
+                        {
+                            usedOk = true;
+                            _lastConvalescenceAttemptEsPct = (long)Math.Round(LokiPoe.Me.EnergyShieldPercent);
+                            ForbiddenRitesRoutine.NotifyConvalescenceActivated();
+                            Log.InfoFormat("[FlaskAndDefenseTask] Activated Convalescence (ES={0:F0}%, Threshold={1:F0}%, Degen={2}).",
+                                LokiPoe.Me.EnergyShieldPercent, decayConfig.EnergyShieldEscapePercent, degenName ?? "None");
+                        }
+                        else
+                        {
+                            _lastConvalescenceNoEsGain = true;
+                            Log.DebugFormat("[FlaskAndDefenseTask] Convalescence Use() returned {0}; throttling retry to 5000ms.", useRes);
+                        }
                     }
                     catch (InvalidDataException) { }
-                    await Coroutine.Sleep(60);
+                    if (usedOk)
+                        await Coroutine.Sleep(60);
                 }
             }
 

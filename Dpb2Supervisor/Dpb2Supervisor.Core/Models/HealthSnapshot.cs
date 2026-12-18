@@ -48,4 +48,5 @@ public sealed class HealthSnapshot
     public bool DeliriumActive { get; set; }
     public bool DeliriumBossRushActive { get; set; }
     public string MapPoiSummary { get; set; } = "None";
+    public int CoreAtlasPointsAllocated { get; set; }
 }

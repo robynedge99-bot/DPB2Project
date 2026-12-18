@@ -260,6 +260,7 @@ public sealed class SupervisorHostedService : BackgroundService
                     _policy.Reset();
                     _consecutiveFailures = 0;
                     _consecutiveMcpFailures = 0;
+                    _wasDead = false;
                     _lastSnapshot = null;
                     _evaluator.ResetTimers();
                     await _lifecycle.RestartDpb2Async(ct).ConfigureAwait(false);
@@ -269,6 +270,7 @@ public sealed class SupervisorHostedService : BackgroundService
                     _policy.Reset();
                     _consecutiveFailures = 0;
                     _consecutiveMcpFailures = 0;
+                    _wasDead = false;
                     _lastSnapshot = null;
                     _evaluator.ResetTimers();
                     await _lifecycle.RestartAllAsync(ct).ConfigureAwait(false);
@@ -362,7 +364,7 @@ public sealed class SupervisorHostedService : BackgroundService
         return sched.State == PlayScheduleState.Playing;
     }
 
-    private async Task PollOnceAsync(CancellationToken ct)
+    public async Task PollOnceAsync(CancellationToken ct = default)
     {
         _lastPollUtc = DateTime.UtcNow;
 
@@ -432,9 +434,14 @@ public sealed class SupervisorHostedService : BackgroundService
         // 2. Sample health from DPBMcpEval & session stats from MarketBridgeService
         bool poeRunning = _lifecycle.IsPoeRunning();
         bool dpbRunning = _lifecycle.IsDpbRunning();
+        bool transitionInFlight = _controlLock.CurrentCount == 0;
         var sampledSnapshot = dpbRunning ? await _mcp.GetHealthAsync(ct).ConfigureAwait(false) : null;
         if (sampledSnapshot != null)
         {
+            sampledSnapshot.OpenUIs ??= new List<string>();
+            sampledSnapshot.ActiveEndgameQuests ??= new List<string>();
+            sampledSnapshot.Position ??= "None";
+            sampledSnapshot.AreaName ??= "Not In Game";
             _consecutiveMcpFailures = 0;
             sampledSnapshot.RecentNoTasksRan = (DateTime.UtcNow - _lastNoTasksRanUtc).TotalSeconds <= 15.0;
             _lastSnapshot = sampledSnapshot;
@@ -444,7 +451,7 @@ public sealed class SupervisorHostedService : BackgroundService
             _consecutiveMcpFailures = 0;
             _lastSnapshot = null;
         }
-        else
+        else if (!transitionInFlight)
         {
             _consecutiveMcpFailures++;
             if (_consecutiveMcpFailures >= 3)
@@ -489,13 +496,13 @@ public sealed class SupervisorHostedService : BackgroundService
 
         await _hub.Clients.All.SendAsync("StatusUpdated", GetStatus(), ct).ConfigureAwait(false);
 
-        if (_manualPause || _policy.IsLoopBreakerTripped || DateTime.UtcNow < _cooldownUntilUtc)
+        if (_manualPause || _policy.IsLoopBreakerTripped || DateTime.UtcNow < _cooldownUntilUtc || transitionInFlight || _controlLock.CurrentCount == 0)
         {
             return;
         }
 
-        // 3. Death edge-trigger tracking
-        if (_lastSnapshot?.IsDead == true && !_wasDead)
+        // 3. Death edge-trigger tracking (only on fresh non-null snapshot)
+        if (sampledSnapshot?.IsDead == true && !_wasDead)
         {
             _wasDead = true;
             if (_policy.RecordDeath(DateTime.UtcNow))
@@ -509,7 +516,7 @@ public sealed class SupervisorHostedService : BackgroundService
                 return;
             }
         }
-        else if (_lastSnapshot?.IsDead == false)
+        else if (sampledSnapshot?.IsDead == false)
         {
             _wasDead = false;
         }
@@ -540,7 +547,7 @@ public sealed class SupervisorHostedService : BackgroundService
         {
             await ApplyRecoveryAsync(decision.Action, decision.IncidentKind, decision.Reason, ct).ConfigureAwait(false);
         }
-        else if (decision.Action == RecoveryAction.None && _lastSnapshot?.BotRunning == true)
+        else if (decision.Action == RecoveryAction.None && sampledSnapshot?.BotRunning == true)
         {
             _consecutiveFailures = 0;
         }
@@ -552,29 +559,34 @@ public sealed class SupervisorHostedService : BackgroundService
         string reason,
         CancellationToken ct)
     {
-        if (action is RecoveryAction.RestartDpb2 or RecoveryAction.RestartAll)
-        {
-            if (_policy.RecordCrash(DateTime.UtcNow))
-            {
-                await RecordAndEscalateAsync(
-                    IncidentKind.LoopBreakerTripped,
-                    IncidentSeverity.Critical,
-                    _policy.TripReason ?? "Crash loop detected.",
-                    "Paused auto-healing",
-                    ct).ConfigureAwait(false);
-                return;
-            }
-        }
-
-        _consecutiveFailures++;
-        var delay = _policy.GetBackoffDelay(_consecutiveFailures);
-        _cooldownUntilUtc = DateTime.UtcNow.Add(delay);
-
-        await RecordAndEscalateAsync(kind, IncidentSeverity.Error, reason, action.ToString(), ct).ConfigureAwait(false);
-
         await _controlLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (_manualPause || _policy.IsLoopBreakerTripped || DateTime.UtcNow < _cooldownUntilUtc)
+            {
+                return;
+            }
+
+            if (action is RecoveryAction.RestartDpb2 or RecoveryAction.RestartAll)
+            {
+                if (_policy.RecordCrash(DateTime.UtcNow))
+                {
+                    await RecordAndEscalateAsync(
+                        IncidentKind.LoopBreakerTripped,
+                        IncidentSeverity.Critical,
+                        _policy.TripReason ?? "Crash loop detected.",
+                        "Paused auto-healing",
+                        ct).ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            _consecutiveFailures++;
+            var delay = _policy.GetBackoffDelay(_consecutiveFailures);
+            _cooldownUntilUtc = DateTime.UtcNow.Add(delay);
+
+            await RecordAndEscalateAsync(kind, IncidentSeverity.Error, reason, action.ToString(), ct).ConfigureAwait(false);
+
             switch (action)
             {
                 case RecoveryAction.SoftRestartBot:
@@ -583,12 +595,14 @@ public sealed class SupervisorHostedService : BackgroundService
                     break;
                 case RecoveryAction.RestartDpb2:
                     _evaluator.ResetTimers();
+                    _wasDead = false;
                     _lastSnapshot = null;
                     _consecutiveMcpFailures = 0;
                     await _lifecycle.RestartDpb2Async(ct).ConfigureAwait(false);
                     break;
                 case RecoveryAction.RestartAll:
                     _evaluator.ResetTimers();
+                    _wasDead = false;
                     _lastSnapshot = null;
                     _consecutiveMcpFailures = 0;
                     await _lifecycle.RestartAllAsync(ct).ConfigureAwait(false);

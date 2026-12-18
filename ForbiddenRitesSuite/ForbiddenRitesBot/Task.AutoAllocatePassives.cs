@@ -833,6 +833,11 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly Dictionary<AtlasSubtreePool, int> _cappedAtlasPoolPoints =
             new Dictionary<AtlasSubtreePool, int>();
 
+        internal static int ComputeCoreAtlasPointsTotal(int initialCoreAllocatedCount, int allocatedGenericThisPass)
+        {
+            return Math.Max(0, initialCoreAllocatedCount) + Math.Max(0, allocatedGenericThisPass);
+        }
+
         private async Task<bool> TryAllocateAtlasPassivesInHubAsync()
         {
             var area = LokiPoe.CurrentWorldArea;
@@ -927,11 +932,15 @@ namespace ForbiddenRitesSuite.Bot
                 ForbiddenRitesSettings.Instance.PrioritizeDeliriumDecanterUnlock);
 
             int allocated = 0;
+            int allocatedGeneric = 0;
+            int initialCoreAllocatedCount = -1;
+            int atlasLoopGuard = 0;
             bool anyConfirmed = false;
             var suppressedPoolsThisPass = new HashSet<AtlasSubtreePool>();
 
-            while (allocated < 20)
+            while (allocated < 20 && atlasLoopGuard < 40)
             {
+                atlasLoopGuard++;
                 if (!LokiPoe.InGameState.AtlasSkillsUi.IsOpened)
                     break;
 
@@ -1045,6 +1054,12 @@ namespace ForbiddenRitesSuite.Bot
                     });
                 }
 
+                int coreAllocatedCount = allCandidates.Count(c =>
+                    c.IsAllocated && ClassifyAtlasSubtree(c.DatId, c.NodeId) == AtlasSubtreePool.Generic);
+                if (initialCoreAllocatedCount < 0)
+                    initialCoreAllocatedCount = coreAllocatedCount;
+                AtlasProgressionService.UpdateCoreAtlasPointsAllocated(coreAllocatedCount);
+
                 AtlasAllocationPick nextPick = null;
                 foreach (var poolKvp in livePools)
                 {
@@ -1106,7 +1121,17 @@ namespace ForbiddenRitesSuite.Bot
                         await Coroutine.Sleep(260);
                     }
                     allocated++;
+                    if (nextPick.Pool == AtlasSubtreePool.Generic)
+                        allocatedGeneric++;
                     anyConfirmed = true;
+                }
+                else if (chErr == LokiPoe.InGameState.ChoosePassiveError.AlreadySelected ||
+                         chErr == LokiPoe.InGameState.ChoosePassiveError.AllMasteryAlreadyAssigned)
+                {
+                    Log.InfoFormat("[AutoAllocatePassivesTask] Atlas ChoosePassive({0}, variant={1}) returned {2}; marking satisfied for this session.",
+                        nextPick.NodeId, nextPick.VariantMasteryId, chErr);
+                    _failedAtlasNodeIds.Add(nextPick.NodeId);
+                    continue;
                 }
                 else
                 {
@@ -1114,6 +1139,12 @@ namespace ForbiddenRitesSuite.Bot
                         nextPick.NodeId, nextPick.VariantMasteryId, chErr);
                     _failedAtlasNodeIds.Add(nextPick.NodeId);
                 }
+            }
+
+            if (initialCoreAllocatedCount >= 0 && allocatedGeneric > 0)
+            {
+                AtlasProgressionService.UpdateCoreAtlasPointsAllocated(
+                    ComputeCoreAtlasPointsTotal(initialCoreAllocatedCount, allocatedGeneric));
             }
 
             if (!anyConfirmed && (LokiPoe.InGameState.AtlasSkillsUi.IsApplyEnabled || LokiPoe.InGameState.AtlasSkillsUi.IsApplyVisible))
@@ -1533,7 +1564,8 @@ namespace ForbiddenRitesSuite.Bot
         private static ushort FindNextNodeTowardTargetNotables(
             System.Collections.Generic.IReadOnlyList<string> targetNotables,
             int minEsForCi,
-            out string matchedTargetName)
+            out string matchedTargetName,
+            System.Collections.Generic.ISet<ushort> skippedAlreadySelected = null)
         {
             matchedTargetName = string.Empty;
             var graph = LokiPoe.InstanceInfo.PassiveSkillGraph;
@@ -1548,7 +1580,8 @@ namespace ForbiddenRitesSuite.Bot
                 var node = kvp.Value;
                 if (node == null) continue;
                 ushort id = node.PassiveSkillGraphId;
-                if (SafeIsNodeAllocated(id, serverIds))
+                if (SafeIsNodeAllocated(id, serverIds) ||
+                    (skippedAlreadySelected != null && skippedAlreadySelected.Contains(id)))
                 {
                     allocatedNodes.Add(node);
                     allocatedIds.Add(id);
@@ -1651,7 +1684,8 @@ namespace ForbiddenRitesSuite.Bot
                     step = prev;
                 }
 
-                if (LokiPoe.InGameState.SkillsUi.CanBeAllocate(step) &&
+                if ((skippedAlreadySelected == null || !skippedAlreadySelected.Contains(step)) &&
+                    LokiPoe.InGameState.SkillsUi.CanBeAllocate(step) &&
                     (!graph.TryGetValue(step, out var stepNode) || !IsExcludedPassiveGraphNode(stepNode)))
                 {
                     matchedTargetName = targetName;
@@ -2313,34 +2347,37 @@ namespace ForbiddenRitesSuite.Bot
             int allocatedThisPass = 0;
             int activeWeaponSetMode = 0; // 0 = Main, 1 = Weapon Set 1, 2 = Weapon Set 2
             ushort lastTargetNode = 0;
+            var skippedAlreadySelected = new System.Collections.Generic.HashSet<ushort>();
+            int skillsLoopGuard = 0;
             try
             {
-            while (SafeGetPassiveSkillPointsAvailable() > 0 && allocatedThisPass < 25)
+            while (SafeGetPassiveSkillPointsAvailable() > 0 && allocatedThisPass < 25 && skillsLoopGuard < 50)
             {
+                skillsLoopGuard++;
                 if (!LokiPoe.InGameState.SkillsUi.IsOpened || LokiPoe.InGameState.SkillsUi.IsRefundPassivesEnabled)
                     break;
 
                 int desiredMode = 0;
                 string targetNotableName = string.Empty;
-                ushort targetNode = FindNextNodeTowardTargetNotables(targetNotables, minEsForCi, out targetNotableName);
+                ushort targetNode = FindNextNodeTowardTargetNotables(targetNotables, minEsForCi, out targetNotableName, skippedAlreadySelected);
                 if (targetNode == 0 && TryGetUiSkillPoints(out int uiSkillPts, out int set1Pts, out int set2Pts) && uiSkillPts > 0)
                 {
                     bool trySet1First = set1Pts >= set2Pts;
                     if (trySet1First && set1Pts > 0 && set1Notables.Count > 0)
                     {
-                        targetNode = FindNextNodeTowardTargetNotables(set1Notables, minEsForCi, out targetNotableName);
+                        targetNode = FindNextNodeTowardTargetNotables(set1Notables, minEsForCi, out targetNotableName, skippedAlreadySelected);
                         if (targetNode != 0)
                             desiredMode = 1;
                     }
                     if (targetNode == 0 && set2Pts > 0 && set2Notables.Count > 0)
                     {
-                        targetNode = FindNextNodeTowardTargetNotables(set2Notables, minEsForCi, out targetNotableName);
+                        targetNode = FindNextNodeTowardTargetNotables(set2Notables, minEsForCi, out targetNotableName, skippedAlreadySelected);
                         if (targetNode != 0)
                             desiredMode = 2;
                     }
                     if (targetNode == 0 && !trySet1First && set1Pts > 0 && set1Notables.Count > 0)
                     {
-                        targetNode = FindNextNodeTowardTargetNotables(set1Notables, minEsForCi, out targetNotableName);
+                        targetNode = FindNextNodeTowardTargetNotables(set1Notables, minEsForCi, out targetNotableName, skippedAlreadySelected);
                         if (targetNode != 0)
                             desiredMode = 1;
                     }
@@ -2410,6 +2447,12 @@ namespace ForbiddenRitesSuite.Bot
                     }
                     await Coroutine.Sleep(220);
                     allocatedThisPass++;
+                }
+                else if (err == LokiPoe.InGameState.ChoosePassiveError.AlreadySelected)
+                {
+                    Log.InfoFormat("[AutoAllocatePassivesTask] ChoosePassive({0}) returned AlreadySelected; adding to local skip set and continuing.", targetNode);
+                    skippedAlreadySelected.Add(targetNode);
+                    continue;
                 }
                 else
                 {

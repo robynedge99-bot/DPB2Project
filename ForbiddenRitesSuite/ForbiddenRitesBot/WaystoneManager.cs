@@ -61,7 +61,7 @@ namespace ForbiddenRitesSuite.Bot
             "immune to curses",
             "hexproof",
             "deal no damage",
-            "mana siphoning",
+            "mana siphon",
             "marked for death",
             "grasping vine",
             "less movement and skill speed",
@@ -425,6 +425,87 @@ namespace ForbiddenRitesSuite.Bot
             return false;
         }
 
+        public static bool IsLethalModifierText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            if (WaystoneDangerThresholds.EvaluateModText(text) == WaystoneDangerLevel.Dangerous)
+                return true;
+
+            foreach (string lethalSub in LethalModSubstrings)
+            {
+                if (text.Contains(lethalSub, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            return false;
+        }
+
+        public static bool HasLethalModifierSnapshot(
+            bool isIdentified,
+            bool isCorrupted,
+            Rarity rarity,
+            IEnumerable<KeyValuePair<StatTypeGGG, int>> stats,
+            IEnumerable<(string DisplayName, string InternalName)> affixes,
+            bool enableLethalGuard = true)
+        {
+            // Corrupted unidentified non-Normal Waystones can never be identified or used
+            if (!isIdentified && isCorrupted && rarity != Rarity.Normal)
+                return true;
+
+            if (!enableLethalGuard)
+            {
+                if (stats != null)
+                {
+                    foreach (var kvp in stats)
+                    {
+                        if (kvp.Value != 0 &&
+                            IsSignedStatDangerousAtValue(kvp.Key, kvp.Value) &&
+                            BotLearnerService.IsModStatProvenDangerous(kvp.Key.ToString()))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            HashSet<StatTypeGGG> blacklisted;
+            lock (BlacklistLock)
+            {
+                EnsureHydratedFromLearnerLocked();
+                blacklisted = new HashSet<StatTypeGGG>(RuntimeBlacklistedMapStats);
+            }
+
+            if (stats != null)
+            {
+                foreach (var kvp in stats)
+                {
+                    if (kvp.Value == 0)
+                        continue;
+
+                    if (IsInherentLethalStat(kvp.Key, kvp.Value))
+                        return true;
+
+                    if (blacklisted.Contains(kvp.Key) && IsSignedStatDangerousAtValue(kvp.Key, kvp.Value))
+                        return true;
+                }
+            }
+
+            if (affixes != null)
+            {
+                foreach (var affix in affixes)
+                {
+                    string text = $"{affix.DisplayName} {affix.InternalName}".Trim();
+                    if (IsLethalModifierText(text))
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
         public static bool HasLethalModifier(Item item)
             => HasLethalModifier(item, IsLethalWaystoneModGuardEnabled());
 
@@ -433,68 +514,25 @@ namespace ForbiddenRitesSuite.Bot
             if (item == null || !item.IsValid) return true;
             try
             {
-                if (!item.IsIdentified)
+                if (HasLethalModifierSnapshot(
+                    item.IsIdentified,
+                    item.IsCorrupted,
+                    item.Rarity,
+                    item.Stats,
+                    null,
+                    enableLethalGuard))
                 {
-                    // Corrupted unidentified non-Normal Waystones can never be identified or used
-                    if (item.IsCorrupted && item.Rarity != Rarity.Normal)
-                        return true;
+                    return true;
                 }
 
-                if (!enableLethalGuard)
-                {
-                    if (item.Stats != null)
-                    {
-                        foreach (var kvp in item.Stats)
-                        {
-                            if (kvp.Value != 0 &&
-                                IsSignedStatDangerousAtValue(kvp.Key, kvp.Value) &&
-                                BotLearnerService.IsModStatProvenDangerous(kvp.Key.ToString()))
-                            {
-                                return true;
-                            }
-                        }
-                    }
-                    return false;
-                }
-
-                HashSet<StatTypeGGG> blacklisted;
-                lock (BlacklistLock)
-                {
-                    EnsureHydratedFromLearnerLocked();
-                    blacklisted = new HashSet<StatTypeGGG>(RuntimeBlacklistedMapStats);
-                }
-
-                if (item.Stats != null)
-                {
-                    foreach (var kvp in item.Stats)
-                    {
-                        if (kvp.Value == 0)
-                            continue;
-
-                        if (IsInherentLethalStat(kvp.Key, kvp.Value))
-                            return true;
-
-                        if (blacklisted.Contains(kvp.Key) && IsSignedStatDangerousAtValue(kvp.Key, kvp.Value))
-                            return true;
-                    }
-                }
-
-                if (item.Affixes != null)
+                if (enableLethalGuard && item.Affixes != null)
                 {
                     foreach (var affix in item.Affixes)
                     {
                         if (affix == null) continue;
                         string text = $"{affix.DisplayName} {affix.InternalName}".Trim();
-                        if (string.IsNullOrWhiteSpace(text)) continue;
-
-                        if (WaystoneDangerThresholds.EvaluateModText(text) == WaystoneDangerLevel.Dangerous)
+                        if (IsLethalModifierText(text))
                             return true;
-
-                        foreach (string lethalSub in LethalModSubstrings)
-                        {
-                            if (text.Contains(lethalSub, StringComparison.OrdinalIgnoreCase))
-                                return true;
-                        }
                     }
                 }
             }
@@ -517,17 +555,96 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        public static int GetExplicitModCount(Item waystone)
+        {
+            if (waystone == null || !waystone.IsValid)
+                return 0;
+            try
+            {
+                if (!waystone.IsIdentified || waystone.Rarity == Rarity.Normal)
+                    return 0;
+
+                var affixes = waystone.Affixes;
+                if (affixes == null)
+                    return 0;
+
+                int count = 0;
+                foreach (var a in affixes)
+                {
+                    if (a == null)
+                        continue;
+                    string text = ((a.DisplayName ?? string.Empty) + " " + (a.InternalName ?? string.Empty)).Trim();
+                    if (text.Contains("Instilled", StringComparison.OrdinalIgnoreCase) ||
+                        text.Contains("Delirious", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    count++;
+                }
+                return count;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        public static bool NeedsExplicitModUpgrade(Item waystone, int minMods)
+        {
+            if (minMods <= 0 || waystone == null || !waystone.IsValid)
+                return false;
+            try
+            {
+                if (waystone.IsCorrupted || waystone.IsMirrored)
+                    return false;
+                if (!waystone.IsIdentified && waystone.Rarity != Rarity.Normal)
+                    return false;
+                return GetExplicitModCount(waystone) < minMods;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool MeetsMinExplicitModsRequirement(Item waystone, int minExplicitMods)
+        {
+            if (minExplicitMods <= 0)
+                return true;
+            if (waystone == null || !waystone.IsValid)
+                return false;
+            try
+            {
+                if (CanUseDirectlyInMapDevice(waystone))
+                    return GetExplicitModCount(waystone) >= minExplicitMods;
+
+                // Unidentified candidate (only reached when allowUnidentified == true and not corrupted):
+                // Normal has 0 mods, Magic has <=2 mods; require Rare for >=3 explicit mods.
+                if (waystone.Rarity == Rarity.Normal)
+                    return false;
+                if (minExplicitMods >= 3)
+                    return waystone.Rarity == Rarity.Rare;
+                return waystone.Rarity >= Rarity.Magic;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         /// <summary>
         /// Selects the best available Waystone from inventory matching the target tier range.
         /// Only considers unidentified non-corrupted Magic/Rare Waystones when allowUnidentified is true.
         /// When preferHighModWaystone is true (e.g. City or currency-rich biomes), 6-mod / 3-mod Waystones are prioritized.
+        /// When minExplicitMods &gt; 0, only Waystones meeting that explicit modifier count (e.g. 4+ for Corrupted Nexus) are eligible.
         /// </summary>
         public static Item SelectBestWaystone(
             IEnumerable<Item> items,
             int minTier,
             int maxTier,
             bool allowUnidentified = false,
-            bool preferHighModWaystone = false)
+            bool preferHighModWaystone = false,
+            int minExplicitMods = 0)
         {
             if (items == null) return null;
 
@@ -537,7 +654,8 @@ namespace ForbiddenRitesSuite.Bot
                 .Where(w =>
                 {
                     int tier = GetWaystoneTier(w);
-                    return tier >= minTier && tier <= maxTier && !HasLethalModifier(w);
+                    return tier >= minTier && tier <= maxTier && !HasLethalModifier(w) &&
+                           MeetsMinExplicitModsRequirement(w, minExplicitMods);
                 })
                 .OrderByDescending(GetWaystoneTier)
                 .ThenByDescending(w =>

@@ -221,6 +221,7 @@ namespace ForbiddenRitesSuite.Bot
 
             _taskManager.Start();
             LoopWatchdog.Reset();
+            TownVendorAndStashTask.ClearPendingVendorDialog();
             Poe2CampaignSpeedrunRouter.Reset();
             try { Poe2BuildProfileEngine.GetActiveProfile(ForbiddenRitesSettings.Instance); } catch { }
             MarketBridgeService.Start();
@@ -252,6 +253,7 @@ namespace ForbiddenRitesSuite.Bot
                         EnsureExilePatherLoadedForCurrentArea();
                         _lastAreaHash = currentHash;
                         BlockedDoorTracker.SyncAreaHash(currentHash);
+                        TownVendorAndStashTask.ClearPendingVendorDialog();
                         LoopWatchdog.RecordAreaChange(LokiPoe.CurrentWorldArea?.Id, LokiPoe.CurrentWorldArea?.Name, currentHash);
                         Poe2AutoCraftingEngine.RecordMapEnteredIfNew(currentHash, LokiPoe.CurrentWorldArea?.IsMap == true);
                         Utility.BroadcastMessage(this, "area_changed_event", currentHash);
@@ -321,6 +323,7 @@ namespace ForbiddenRitesSuite.Bot
 
         public IReadOnlyList<string> ExecuteShutdownSequence(BotShutdownHooks hooks = null)
         {
+            TownVendorAndStashTask.ClearPendingVendorDialog();
             var steps = new List<string>();
             Action<string, Action> runStep = (stepName, action) =>
             {
@@ -460,8 +463,12 @@ namespace ForbiddenRitesSuite.Bot
                     continue;
                 }
 
-                // SkillsUi (Passive Tree) pauses the game in PoE2; if left orphaned at tick start, close it cleanly.
-                if (LokiPoe.InGameState.SkillsUi.IsOpened && !LokiPoe.Me.IsDead && LokiPoe.ProcessHookManager.IsEnabled)
+                // SkillsUi (Passive Tree) pauses the game in PoE2; if left orphaned at tick start, close it cleanly
+                // (never close it while AutoAllocatePassivesTask is inside Hooded One's Refund Passives mode).
+                if (LokiPoe.InGameState.SkillsUi.IsOpened &&
+                    !LokiPoe.InGameState.SkillsUi.IsRefundPassivesEnabled &&
+                    !LokiPoe.Me.IsDead &&
+                    LokiPoe.ProcessHookManager.IsEnabled)
                 {
                     await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.SkillsUi.IsOpened, 300, 1, "MainCoroutine.StuckSkillsUi");
                     await Coroutine.Sleep(100);

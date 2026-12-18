@@ -231,12 +231,182 @@ namespace ForbiddenRitesSuite.Bot
         public MessageResult Message(Message message) => MessageResult.Unprocessed;
         public async Task<LogicResult> Logic(Logic logic) => LogicResult.Unprovided;
 
+        private static readonly string[] PostG35Act3WaypointIds =
+        {
+            "G3_6_1", "G3_6_2", "G3_2_2", "G3_7", "G3_8", "G3_9", "G3_11", "G3_14", "G3_16", "G3_17"
+        };
+
+        private static readonly string[] ExplicitNonChaosCampaignQuestKeywords =
+        {
+            "Blackjaw", "Machinarium", "Zicoatl", "Sanctum", "Matlan", "Waterways",
+            "Azak Bog", "Ignagduk", "Drowned City", "Molten Vault", "Mektul",
+            "Apex of Filth", "Queen of Filth", "Kopec", "Ketzuli", "Utzaal",
+            "Napuatzi", "Aggorat", "Black Chambers", "Doryani", "Kingsmarch",
+            "Oriath", "Silverfist", "Venom Crypts"
+        };
+
+        public static bool HasActiveNonChaosCampaignQuest(
+            IEnumerable<string> availableWaypointIds,
+            IEnumerable<string> questTrackerTexts)
+        {
+            if (availableWaypointIds != null)
+            {
+                foreach (string wp in availableWaypointIds)
+                {
+                    if (string.IsNullOrWhiteSpace(wp))
+                        continue;
+
+                    if (wp.StartsWith("G4_", StringComparison.OrdinalIgnoreCase) ||
+                        wp.StartsWith("G5_", StringComparison.OrdinalIgnoreCase) ||
+                        wp.StartsWith("G6_", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(wp, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+
+                    foreach (string postWp in PostG35Act3WaypointIds)
+                    {
+                        if (string.Equals(wp, postWp, StringComparison.OrdinalIgnoreCase))
+                            return true;
+                    }
+                }
+            }
+
+            if (questTrackerTexts != null)
+            {
+                foreach (string q in questTrackerTexts)
+                {
+                    if (string.IsNullOrWhiteSpace(q))
+                        continue;
+                    if (q.Contains("offered you a reward", StringComparison.OrdinalIgnoreCase) ||
+                        q.Contains("Hideout", StringComparison.OrdinalIgnoreCase) ||
+                        q.Contains("Chaos", StringComparison.OrdinalIgnoreCase) ||
+                        q.Contains("Ultimatum", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    foreach (string kw in ExplicitNonChaosCampaignQuestKeywords)
+                    {
+                        if (q.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                            return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        public static bool ShouldActivelySeekTempleOfChaos(
+            bool isInGame,
+            bool hasMe,
+            bool enableTrialOfChaos,
+            bool autoRunEndgameUltimatums,
+            bool hasQualifyingUltimatum,
+            bool inChaosArea,
+            bool isMap,
+            int currentAct,
+            string currentAreaId,
+            bool isTownOrHideout,
+            bool isEndgameUnlocked,
+            bool hasOpenUnfinishedMapPortal,
+            bool hasAct4PlusWaypoint,
+            bool hasChaosOrChimeralWaypoint,
+            bool hasActiveNonChaosCampaignQuest)
+        {
+            if (!isInGame || !hasMe || !enableTrialOfChaos || !hasQualifyingUltimatum)
+                return false;
+
+            if (inChaosArea)
+                return true;
+
+            if (isMap || hasOpenUnfinishedMapPortal)
+                return false;
+
+            if (isEndgameUnlocked)
+                return autoRunEndgameUltimatums && isTownOrHideout;
+
+            // Campaign gating (matching Task.SekhemasTrial): never hijack Acts 1-2 or Acts 4-6 campaign portals/quests.
+            if (currentAct < 3 || currentAct >= 4 || hasAct4PlusWaypoint)
+                return false;
+
+            // In Act 3, only seek Temple of Chaos from Chimeral Wetlands (G3_5) or Ziggurat Encampment (G3_town)
+            // when no non-Chaos campaign quest/progression is actively overriding it.
+            if (string.Equals(currentAreaId, "G3_5", StringComparison.OrdinalIgnoreCase))
+                return !hasActiveNonChaosCampaignQuest;
+
+            if (string.Equals(currentAreaId, "G3_town", StringComparison.OrdinalIgnoreCase))
+                return hasChaosOrChimeralWaypoint && !hasActiveNonChaosCampaignQuest;
+
+            return false;
+        }
+
         public static bool IsActivelySeekingTempleOfChaos()
         {
             if (!LokiPoe.IsInGame || LokiPoe.Me == null)
                 return false;
+
             var s = ForbiddenRitesSettings.Instance;
-            return s.EnableTrialOfChaos && FindQualifyingUltimatumInInventory(s) != null;
+            if (s == null || !s.EnableTrialOfChaos)
+                return false;
+
+            bool hasQualifying = FindQualifyingUltimatumInInventory(s) != null;
+            if (!hasQualifying)
+                return false;
+
+            var area = LokiPoe.CurrentWorldArea;
+            string areaId = area?.Id ?? string.Empty;
+            int curAct = area?.Act ?? 0;
+            bool isMap = area?.IsMap ?? false;
+            bool isTownOrHideout = area != null && (area.IsTown || area.IsHideoutArea || area.IsMyHideoutArea);
+            bool inChaosArea = IsInTempleOfChaosAirlock() || IsInUltimatumTrialArena();
+
+            bool isEndgameUnlocked = false;
+            try { isEndgameUnlocked = AtlasProgressionService.IsEndgameUnlocked(); } catch { }
+
+            bool hasOpenUnfinishedMapPortal = false;
+            try
+            {
+                hasOpenUnfinishedMapPortal = MapDeviceTask.HasActiveUncompletedMapPortal(MapDeviceTask.IsMapOpenedAndUnfinished);
+            }
+            catch { }
+
+            ICollection<string> wpKeys = null;
+            try { wpKeys = LokiPoe.InstanceInfo.AvailableWaypoints?.Keys; } catch { }
+
+            bool hasAct4PlusWaypoint = wpKeys != null && wpKeys.Any(wp =>
+                !string.IsNullOrEmpty(wp) &&
+                (wp.StartsWith("G4_", StringComparison.OrdinalIgnoreCase) ||
+                 wp.StartsWith("G5_", StringComparison.OrdinalIgnoreCase) ||
+                 wp.StartsWith("G6_", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(wp, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase)));
+
+            bool hasChaosOrChimeralWaypoint = wpKeys != null && wpKeys.Any(wp =>
+                string.Equals(wp, "G3_10_Airlock", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(wp, "G3_10", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(wp, "G3_5", StringComparison.OrdinalIgnoreCase));
+
+            List<string> questTexts = null;
+            try { questTexts = Poe2CampaignSpeedrunRouter.GetActiveQuestTrackerTexts(); } catch { }
+
+            bool hasNonChaosQuest = HasActiveNonChaosCampaignQuest(wpKeys, questTexts);
+
+            return ShouldActivelySeekTempleOfChaos(
+                isInGame: true,
+                hasMe: true,
+                enableTrialOfChaos: s.EnableTrialOfChaos,
+                autoRunEndgameUltimatums: s.AutoRunEndgameUltimatums,
+                hasQualifyingUltimatum: true,
+                inChaosArea: inChaosArea,
+                isMap: isMap,
+                currentAct: curAct,
+                currentAreaId: areaId,
+                isTownOrHideout: isTownOrHideout,
+                isEndgameUnlocked: isEndgameUnlocked,
+                hasOpenUnfinishedMapPortal: hasOpenUnfinishedMapPortal,
+                hasAct4PlusWaypoint: hasAct4PlusWaypoint,
+                hasChaosOrChimeralWaypoint: hasChaosOrChimeralWaypoint,
+                hasActiveNonChaosCampaignQuest: hasNonChaosQuest);
         }
 
         private static bool IsInTempleOfChaosAirlock()
@@ -248,6 +418,7 @@ namespace ForbiddenRitesSuite.Bot
             string id = area.Id ?? string.Empty;
             string name = area.Name ?? string.Empty;
             return string.Equals(id, "G3_10_Airlock", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(id, "G3_10", StringComparison.OrdinalIgnoreCase) ||
                    (name.Contains("Temple of Chaos", StringComparison.OrdinalIgnoreCase) &&
                     !LokiPoe.ObjectManager.UltimatumChallengeInteractables.Any());
         }
@@ -369,6 +540,10 @@ namespace ForbiddenRitesSuite.Bot
             {
                 return await HandleTrialArenaAsync(s);
             }
+
+            // Never hijack Acts 1-3, active campaign quests, or active maps when outside Temple of Chaos.
+            if (!IsActivelySeekingTempleOfChaos())
+                return false;
 
             // 5. In Jiquani's Machinarium (G3_6_1) with qualifying Ultimatum -> step back into Chimeral Wetlands (G3_5)
             var area = LokiPoe.CurrentWorldArea;

@@ -262,6 +262,242 @@ namespace ForbiddenRitesSuite.Bot
             return stage.TargetUniques.Any(u => string.Equals(u, uniqueName.Trim(), StringComparison.OrdinalIgnoreCase));
         }
 
+        public static string MapItemClassToTrade2Category(string itemClass)
+        {
+            if (string.IsNullOrWhiteSpace(itemClass))
+                return string.Empty;
+
+            string c = itemClass.Trim();
+            string compact = c.Replace(" ", string.Empty);
+
+            if (compact.Contains("Wand", StringComparison.OrdinalIgnoreCase)) return "weapon.wand";
+            if (compact.Contains("Sceptre", StringComparison.OrdinalIgnoreCase)) return "weapon.sceptre";
+            if (compact.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase) ||
+                compact.Contains("Warstaff", StringComparison.OrdinalIgnoreCase)) return "weapon.warstaff";
+            if (compact.Contains("Staff", StringComparison.OrdinalIgnoreCase)) return "weapon.staff";
+            if (compact.Contains("Crossbow", StringComparison.OrdinalIgnoreCase)) return "weapon.crossbow";
+            if (compact.Contains("Bow", StringComparison.OrdinalIgnoreCase)) return "weapon.bow";
+
+            if (compact.Contains("Mace", StringComparison.OrdinalIgnoreCase))
+                return compact.Contains("TwoHand", StringComparison.OrdinalIgnoreCase) ? "weapon.twomace" : "weapon.onemace";
+            if (compact.Contains("Sword", StringComparison.OrdinalIgnoreCase))
+                return compact.Contains("TwoHand", StringComparison.OrdinalIgnoreCase) ? "weapon.twosword" : "weapon.onesword";
+            if (compact.Contains("Axe", StringComparison.OrdinalIgnoreCase))
+                return compact.Contains("TwoHand", StringComparison.OrdinalIgnoreCase) ? "weapon.twoaxe" : "weapon.oneaxe";
+
+            if (compact.Contains("Spear", StringComparison.OrdinalIgnoreCase)) return "weapon.spear";
+            if (compact.Contains("Flail", StringComparison.OrdinalIgnoreCase)) return "weapon.flail";
+            if (compact.Contains("Dagger", StringComparison.OrdinalIgnoreCase)) return "weapon.dagger";
+            if (compact.Contains("Claw", StringComparison.OrdinalIgnoreCase)) return "weapon.claw";
+
+            if (compact.Contains("Quiver", StringComparison.OrdinalIgnoreCase)) return "armour.quiver";
+            if (compact.Contains("Focus", StringComparison.OrdinalIgnoreCase)) return "armour.focus";
+            if (compact.Contains("Shield", StringComparison.OrdinalIgnoreCase)) return "armour.shield";
+            if (compact.Contains("BodyArmour", StringComparison.OrdinalIgnoreCase) ||
+                compact.Equals("Chest", StringComparison.OrdinalIgnoreCase)) return "armour.chest";
+            if (compact.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
+                compact.Equals("Head", StringComparison.OrdinalIgnoreCase)) return "armour.helmet";
+            if (compact.Contains("Gloves", StringComparison.OrdinalIgnoreCase)) return "armour.gloves";
+            if (compact.Contains("Boots", StringComparison.OrdinalIgnoreCase)) return "armour.boots";
+            if (compact.Contains("Belt", StringComparison.OrdinalIgnoreCase)) return "accessory.belt";
+            if (compact.Contains("Amulet", StringComparison.OrdinalIgnoreCase) ||
+                compact.Equals("Neck", StringComparison.OrdinalIgnoreCase)) return "accessory.amulet";
+            if (compact.Contains("Ring", StringComparison.OrdinalIgnoreCase)) return "accessory.ring";
+            if (compact.Contains("Jewel", StringComparison.OrdinalIgnoreCase)) return "jewel";
+
+            return string.Empty;
+        }
+
+        public static bool IsTwoHandedWeaponCategory(string tradeCategory)
+        {
+            if (string.IsNullOrWhiteSpace(tradeCategory))
+                return false;
+
+            string cat = tradeCategory.Trim().ToLowerInvariant();
+            return cat == "weapon.bow" ||
+                   cat == "weapon.crossbow" ||
+                   cat == "weapon.staff" ||
+                   cat == "weapon.warstaff" ||
+                   cat == "weapon.twomace" ||
+                   cat == "weapon.twosword" ||
+                   cat == "weapon.twoaxe";
+        }
+
+        public static bool IsMartialWeaponCategory(string tradeCategory)
+        {
+            if (string.IsNullOrWhiteSpace(tradeCategory))
+                return false;
+
+            string cat = tradeCategory.Trim().ToLowerInvariant();
+            return cat == "weapon.bow" ||
+                   cat == "weapon.crossbow" ||
+                   cat == "weapon.warstaff" ||
+                   cat == "weapon.twomace" ||
+                   cat == "weapon.onemace" ||
+                   cat == "weapon.twosword" ||
+                   cat == "weapon.onesword" ||
+                   cat == "weapon.twoaxe" ||
+                   cat == "weapon.oneaxe" ||
+                   cat == "weapon.spear" ||
+                   cat == "weapon.flail" ||
+                   cat == "weapon.dagger" ||
+                   cat == "weapon.claw";
+        }
+
+        public static (int ReqStr, int ReqDex, int ReqInt) GetEffectiveEquipRequirements(
+            int baseReqStr,
+            int baseReqDex,
+            int baseReqInt,
+            string itemClassOrCategory,
+            bool giantsBloodAllocated)
+        {
+            bool isMartial = IsMartialWeaponCategory(itemClassOrCategory) ||
+                             IsMartialWeaponCategory(MapItemClassToTrade2Category(itemClassOrCategory));
+            int mult = giantsBloodAllocated && isMartial ? 3 : 1;
+            return (Math.Max(0, baseReqStr) * mult, Math.Max(0, baseReqDex) * mult, Math.Max(0, baseReqInt) * mult);
+        }
+
+        public static string ResolveSlotTradeCategory(
+            string slotName,
+            string equippedItemClass,
+            BuildProfileDocument profile,
+            BuildProfileStage stage)
+        {
+            string sn = (slotName ?? string.Empty).Trim();
+            if (sn.Equals("Boots", StringComparison.OrdinalIgnoreCase)) return "armour.boots";
+            if (sn.Equals("Chest", StringComparison.OrdinalIgnoreCase) || sn.Equals("BodyArmour", StringComparison.OrdinalIgnoreCase)) return "armour.chest";
+            if (sn.Equals("Head", StringComparison.OrdinalIgnoreCase) || sn.Equals("Helmet", StringComparison.OrdinalIgnoreCase)) return "armour.helmet";
+            if (sn.Equals("Gloves", StringComparison.OrdinalIgnoreCase)) return "armour.gloves";
+            if (sn.Equals("Neck", StringComparison.OrdinalIgnoreCase) || sn.Equals("Amulet", StringComparison.OrdinalIgnoreCase)) return "accessory.amulet";
+            if (sn.Equals("Belt", StringComparison.OrdinalIgnoreCase)) return "accessory.belt";
+            if (sn.Equals("LeftRing", StringComparison.OrdinalIgnoreCase) ||
+                sn.Equals("RightRing", StringComparison.OrdinalIgnoreCase) ||
+                sn.Equals("Ring", StringComparison.OrdinalIgnoreCase)) return "accessory.ring";
+
+            string mainHandCategory = ResolvePrimaryMainHandCategory(equippedItemClass, profile, stage);
+
+            if (sn.Equals("PrimaryMainHand", StringComparison.OrdinalIgnoreCase) ||
+                sn.Equals("MainHand", StringComparison.OrdinalIgnoreCase) ||
+                sn.Equals("Weapon", StringComparison.OrdinalIgnoreCase) ||
+                sn.Equals("Weapon1", StringComparison.OrdinalIgnoreCase))
+            {
+                return mainHandCategory;
+            }
+
+            if (sn.Equals("PrimaryOffHand", StringComparison.OrdinalIgnoreCase) ||
+                sn.Equals("OffHand", StringComparison.OrdinalIgnoreCase) ||
+                sn.Equals("Weapon2", StringComparison.OrdinalIgnoreCase))
+            {
+                // When resolving off-hand, use main-hand profile category (without equipped offhand class overriding main-hand).
+                string profileMainHand = ResolvePrimaryMainHandCategory(null, profile, stage);
+                string eqCat = MapItemClassToTrade2Category(equippedItemClass);
+                bool eqIsOffhandCompatible = eqCat == "armour.focus" ||
+                                             eqCat == "armour.shield" ||
+                                             eqCat == "armour.quiver" ||
+                                             eqCat == "weapon.sceptre";
+
+                if (eqIsOffhandCompatible)
+                    return eqCat;
+
+                if (stage?.PreferredWeaponClasses != null)
+                {
+                    foreach (string wc in stage.PreferredWeaponClasses)
+                    {
+                        string mapped = MapItemClassToTrade2Category(wc);
+                        if (mapped == "armour.quiver" || mapped == "armour.shield" || mapped == "armour.focus")
+                            return mapped;
+                        if (mapped == "weapon.sceptre" && profileMainHand != "weapon.sceptre")
+                            return mapped;
+                    }
+                }
+
+                if (stage?.SlotMinGates != null)
+                {
+                    if (stage.SlotMinGates.ContainsKey("Quiver")) return "armour.quiver";
+                    if (stage.SlotMinGates.ContainsKey("Shield")) return "armour.shield";
+                    if (stage.SlotMinGates.ContainsKey("Focus")) return "armour.focus";
+                    if (stage.SlotMinGates.ContainsKey("Sceptre") && profileMainHand != "weapon.sceptre") return "weapon.sceptre";
+                }
+
+                if (profileMainHand == "weapon.bow")
+                    return "armour.quiver";
+
+                if (IsTwoHandedWeaponCategory(profileMainHand))
+                    return string.Empty;
+
+                if (profileMainHand == "weapon.sceptre")
+                    return "armour.focus";
+
+                return stage?.SlotMinGates != null && stage.SlotMinGates.ContainsKey("Focus")
+                    ? "armour.focus"
+                    : "weapon.sceptre";
+            }
+
+            string fallback = MapItemClassToTrade2Category(equippedItemClass);
+            return !string.IsNullOrEmpty(fallback) ? fallback : MapItemClassToTrade2Category(sn);
+        }
+
+        private static string ResolvePrimaryMainHandCategory(
+            string equippedItemClass,
+            BuildProfileDocument profile,
+            BuildProfileStage stage)
+        {
+            if (stage?.PreferredWeaponClasses != null)
+            {
+                foreach (string wc in stage.PreferredWeaponClasses)
+                {
+                    string mapped = MapItemClassToTrade2Category(wc);
+                    if (mapped.StartsWith("weapon.", StringComparison.OrdinalIgnoreCase))
+                        return mapped;
+                }
+            }
+
+            if (stage?.SlotMinGates != null)
+            {
+                string[] gateWeaponKeys =
+                {
+                    "Bow", "Crossbow", "Quarterstaff", "TwoHandMace", "OneHandMace", "Mace",
+                    "TwoHandSword", "OneHandSword", "Sword", "TwoHandAxe", "OneHandAxe", "Axe",
+                    "Spear", "Flail", "Dagger", "Claw", "Staff", "Wand", "Sceptre"
+                };
+                foreach (string gk in gateWeaponKeys)
+                {
+                    if (stage.SlotMinGates.ContainsKey(gk))
+                    {
+                        string mapped = MapItemClassToTrade2Category(gk);
+                        if (mapped.StartsWith("weapon.", StringComparison.OrdinalIgnoreCase))
+                            return mapped;
+                    }
+                }
+            }
+
+            string style = !string.IsNullOrWhiteSpace(stage?.CombatStyle) ? stage.CombatStyle : profile?.CombatStyle;
+            if (!string.IsNullOrWhiteSpace(style))
+            {
+                string s = style.Trim();
+                if (s.Equals("Bow", StringComparison.OrdinalIgnoreCase)) return "weapon.bow";
+                if (s.Equals("Crossbow", StringComparison.OrdinalIgnoreCase)) return "weapon.crossbow";
+                if (s.Equals("Quarterstaff", StringComparison.OrdinalIgnoreCase) ||
+                    s.Equals("Warstaff", StringComparison.OrdinalIgnoreCase)) return "weapon.warstaff";
+                if (s.Equals("Spear", StringComparison.OrdinalIgnoreCase)) return "weapon.spear";
+                if (s.Equals("Staff", StringComparison.OrdinalIgnoreCase)) return "weapon.staff";
+                if (s.Equals("Minion", StringComparison.OrdinalIgnoreCase)) return "weapon.sceptre";
+                if (s.Equals("Melee", StringComparison.OrdinalIgnoreCase))
+                {
+                    string eqMelee = MapItemClassToTrade2Category(equippedItemClass);
+                    if (IsMartialWeaponCategory(eqMelee))
+                        return eqMelee;
+                    return "weapon.twomace";
+                }
+            }
+
+            string eqCat = MapItemClassToTrade2Category(equippedItemClass);
+            if (eqCat.StartsWith("weapon.", StringComparison.OrdinalIgnoreCase))
+                return eqCat;
+
+            return "weapon.wand";
+        }
+
         public static double ScoreArmourDefense(string preferredArmourDefense, double armour, double evasion, double energyShield)
         {
             string pref = (preferredArmourDefense ?? string.Empty).Trim();
@@ -305,23 +541,12 @@ namespace ForbiddenRitesSuite.Bot
             if (stage == null || stage.StatWeights == null || stage.StatWeights.Count == 0)
                 return false;
 
-            score = ((int)item.Rarity * 12.0) + (item.ItemLevel * 1.5) + item.RequiredLevel;
+            double armour = 0.0, evasion = 0.0, energyShield = 0.0;
+            try { armour = Math.Max(0, item.ArmorValue); } catch { }
+            try { evasion = Math.Max(0, item.BaseEvasion); } catch { }
+            try { energyShield = Math.Max(0, item.BaseEnergyShield); } catch { }
 
-            if (item.Rarity == Rarity.Unique && IsTargetUnique(item.Name, settings))
-                score += 180.0;
-
-            if (!string.IsNullOrEmpty(item.Class) && stage.PreferredWeaponClasses != null &&
-                stage.PreferredWeaponClasses.Any(wc => item.Class.Contains(wc, StringComparison.OrdinalIgnoreCase)))
-            {
-                score += item.Rarity >= Rarity.Magic ? 90.0 : 30.0;
-            }
-
-            try
-            {
-                score += ScoreArmourDefense(stage.PreferredArmourDefense, item.ArmorValue, item.BaseEvasion, item.BaseEnergyShield);
-            }
-            catch { }
-
+            var rawStats = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 var stats = item.Stats;
@@ -329,30 +554,306 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     foreach (var kvp in stats)
                     {
+                        if (kvp.Value <= 0) continue;
                         string kName = kvp.Key.ToString();
-                        int rawVal = kvp.Value;
-                        if (rawVal <= 0) continue;
-
-                        double normVal = Poe2LootTriageEngine.NormalizeStatValue(kName, rawVal);
-                        double bestWeight = 0.0;
-
-                        foreach (var wKvp in stage.StatWeights)
-                        {
-                            if (kName.Contains(wKvp.Key, StringComparison.OrdinalIgnoreCase))
-                            {
-                                if (Math.Abs(wKvp.Value) > Math.Abs(bestWeight))
-                                    bestWeight = wKvp.Value;
-                            }
-                        }
-
-                        if (Math.Abs(bestWeight) > 0.0001)
-                            score += normVal * bestWeight;
+                        rawStats[kName] = rawStats.TryGetValue(kName, out int existing)
+                            ? existing + kvp.Value
+                            : kvp.Value;
                     }
                 }
             }
             catch { }
 
+            bool isTargetUnique = item.Rarity == Rarity.Unique && IsTargetUnique(item.Name, settings);
+            score = ScoreRawStats(
+                item.Rarity,
+                item.ItemLevel,
+                item.RequiredLevel,
+                item.Class,
+                item.Name,
+                armour,
+                evasion,
+                energyShield,
+                rawStats,
+                stage,
+                isTargetUnique);
+
             return true;
+        }
+
+        public static double ScoreRawStats(
+            Rarity rarity,
+            int itemLevel,
+            int requiredLevel,
+            string itemClass,
+            string itemName,
+            double armour,
+            double evasion,
+            double energyShield,
+            IReadOnlyDictionary<string, int> rawStats,
+            BuildProfileStage stage,
+            bool isTargetUniqueOverride = false)
+        {
+            var normalized = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            if (rawStats != null)
+            {
+                foreach (var kvp in rawStats)
+                {
+                    if (kvp.Value <= 0 || string.IsNullOrWhiteSpace(kvp.Key))
+                        continue;
+
+                    double normVal = Poe2LootTriageEngine.NormalizeStatValue(kvp.Key, kvp.Value);
+                    if (normVal > 0 && !double.IsNaN(normVal) && !double.IsInfinity(normVal))
+                    {
+                        normalized[kvp.Key] = normalized.TryGetValue(kvp.Key, out double cur)
+                            ? cur + normVal
+                            : normVal;
+                    }
+                }
+            }
+
+            return ScoreNormalizedStats(
+                rarity,
+                itemLevel,
+                requiredLevel,
+                itemClass,
+                itemName,
+                armour,
+                evasion,
+                energyShield,
+                normalized,
+                stage,
+                isTargetUniqueOverride);
+        }
+
+        public static double ScoreNormalizedStats(
+            Rarity rarity,
+            int itemLevel,
+            int requiredLevel,
+            string itemClass,
+            string itemName,
+            double armour,
+            double evasion,
+            double energyShield,
+            IReadOnlyDictionary<string, double> normalizedStats,
+            BuildProfileStage stage,
+            bool isTargetUniqueOverride = false)
+        {
+            if (stage == null || stage.StatWeights == null || stage.StatWeights.Count == 0)
+                return 0.0;
+
+            double score = ((int)rarity * 12.0) + (itemLevel * 1.5) + requiredLevel;
+
+            bool isTargetUnique = isTargetUniqueOverride ||
+                (rarity == Rarity.Unique &&
+                 !string.IsNullOrWhiteSpace(itemName) &&
+                 stage.TargetUniques != null &&
+                 stage.TargetUniques.Any(u => string.Equals(u, itemName.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+            if (isTargetUnique)
+                score += 180.0;
+
+            if (!string.IsNullOrWhiteSpace(itemClass))
+            {
+                bool matchesWeaponSlot = false;
+                if (stage.PreferredWeaponClasses != null && stage.PreferredWeaponClasses.Count > 0)
+                {
+                    matchesWeaponSlot = Poe2LootTriageEngine.MatchesPreferredWeaponClass(itemClass, stage);
+                }
+                else
+                {
+                    string mappedCat = MapItemClassToTrade2Category(itemClass);
+                    matchesWeaponSlot = mappedCat.StartsWith("weapon.", StringComparison.OrdinalIgnoreCase) ||
+                                        mappedCat.Equals("armour.focus", StringComparison.OrdinalIgnoreCase) ||
+                                        mappedCat.Equals("armour.shield", StringComparison.OrdinalIgnoreCase) ||
+                                        mappedCat.Equals("armour.quiver", StringComparison.OrdinalIgnoreCase);
+                }
+
+                if (matchesWeaponSlot)
+                    score += rarity >= Rarity.Magic ? 90.0 : 30.0;
+            }
+
+            score += ScoreArmourDefense(stage.PreferredArmourDefense, armour, evasion, energyShield);
+
+            if (normalizedStats != null)
+            {
+                var weights = stage.StatWeights;
+                foreach (var kvp in normalizedStats)
+                {
+                    string kName = kvp.Key ?? string.Empty;
+                    double normVal = kvp.Value;
+                    if (normVal <= 0 || string.IsNullOrWhiteSpace(kName))
+                        continue;
+
+                    score += ScoreSingleNormalizedStat(kName, normVal, weights);
+                }
+            }
+
+            return score;
+        }
+
+        private static double ScoreSingleNormalizedStat(string kName, double normVal, Dictionary<string, double> weights)
+        {
+            // 1. Decompose All-Elemental Resistances into Fire + Cold + Lightning
+            if (kName.Contains("AllElementalResistance", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("AllResistances", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("BaseElementalResistances", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("ResistAllElements", StringComparison.OrdinalIgnoreCase))
+            {
+                double wAllFallback = weights.TryGetValue("AllResist", out double wAll) ? wAll / 3.0 : 0.0;
+                double wFire = weights.TryGetValue("FireResist", out double wf) ? wf : wAllFallback;
+                double wCold = weights.TryGetValue("ColdResist", out double wc) ? wc : wAllFallback;
+                double wLight = weights.TryGetValue("LightningResist", out double wl) ? wl : wAllFallback;
+                return normVal * (wFire + wCold + wLight);
+            }
+
+            // 2. Decompose dual-elemental resistances
+            if (kName.Contains("FireAndCold", StringComparison.OrdinalIgnoreCase))
+            {
+                double wf = weights.TryGetValue("FireResist", out double v1) ? v1 : 0.0;
+                double wc = weights.TryGetValue("ColdResist", out double v2) ? v2 : 0.0;
+                return normVal * (wf + wc);
+            }
+            if (kName.Contains("FireAndLightning", StringComparison.OrdinalIgnoreCase))
+            {
+                double wf = weights.TryGetValue("FireResist", out double v1) ? v1 : 0.0;
+                double wl = weights.TryGetValue("LightningResist", out double v2) ? v2 : 0.0;
+                return normVal * (wf + wl);
+            }
+            if (kName.Contains("ColdAndLightning", StringComparison.OrdinalIgnoreCase))
+            {
+                double wc = weights.TryGetValue("ColdResist", out double v1) ? v1 : 0.0;
+                double wl = weights.TryGetValue("LightningResist", out double v2) ? v2 : 0.0;
+                return normVal * (wc + wl);
+            }
+
+            // 3. Single elemental & chaos resistances (StatTypeGGG uses *DamageResistancePct)
+            if (kName.Contains("FireResistance", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("FireDamageResistance", StringComparison.OrdinalIgnoreCase))
+            {
+                return weights.TryGetValue("FireResist", out double wf) ? normVal * wf : 0.0;
+            }
+            if (kName.Contains("ColdResistance", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("ColdDamageResistance", StringComparison.OrdinalIgnoreCase))
+            {
+                return weights.TryGetValue("ColdResist", out double wc) ? normVal * wc : 0.0;
+            }
+            if (kName.Contains("LightningResistance", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("LightningDamageResistance", StringComparison.OrdinalIgnoreCase))
+            {
+                return weights.TryGetValue("LightningResist", out double wl) ? normVal * wl : 0.0;
+            }
+            if (kName.Contains("ChaosResistance", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("ChaosDamageResistance", StringComparison.OrdinalIgnoreCase))
+            {
+                return weights.TryGetValue("ChaosResist", out double wch) ? normVal * wch : 0.0;
+            }
+
+            // 4. Skill Gem Levels
+            double MaxWeight(params string[] keys)
+            {
+                double best = 0.0;
+                foreach (string key in keys)
+                {
+                    if (weights.TryGetValue(key, out double w) && Math.Abs(w) > Math.Abs(best))
+                        best = w;
+                }
+                return best;
+            }
+
+            if (kName.Contains("ChaosSpell", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("ChaosSkillGemLevel", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("ChaosSpell", "GemLevel");
+            }
+            if (kName.Contains("LightningSpell", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("LightningSkillGemLevel", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("LightningSpell", "AllSpell", "GemLevel");
+            }
+            if (kName.Contains("ColdSpell", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("ColdSkillGemLevel", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("ColdSpell", "AllSpell", "GemLevel");
+            }
+            if (kName.Contains("MinionSkill", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("MinionSkill", "GemLevel");
+            }
+            if (kName.Contains("ProjectileSkill", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("ProjectileSkillGemLevel", "AllAttack", "GemLevel");
+            }
+            if (kName.Contains("MeleeSkill", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("MeleeSkillGemLevel", "AllAttack", "GemLevel");
+            }
+            if (kName.Contains("SpellSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("AllSpell", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("AllSpell", "GemLevel");
+            }
+            if (kName.Contains("AttackSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("AllAttack", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("AllAttack", "GemLevel");
+            }
+            if (kName.Contains("AllSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("GemLevel", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("AllSpell", "AllAttack", "GemLevel");
+            }
+
+            // 5. Criticals & Movement Speed & Presence
+            if (kName.Contains("CriticalStrikeMultiplier", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("CriticalMultiplier", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("CriticalDamageBonus", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("CriticalStrikeMultiplier", "CriticalMultiplier");
+            }
+            if (kName.Contains("CriticalStrikeChance", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("BaseCritical", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("CriticalStrikeChance");
+            }
+            if (kName.Contains("MovementVelocity", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("MovementSpeed", StringComparison.OrdinalIgnoreCase) ||
+                kName.Contains("MoveSpeed", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("MovementSpeed", "MovementVelocity");
+            }
+            if (kName.Contains("PresenceLifeRegeneration", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("AlliesInPresenceLifeRegeneration", "LifeRegeneration");
+            }
+            if (kName.Contains("PresenceDamage", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("AlliesInPresenceDamage", "PresenceDamage");
+            }
+
+            // 6. Guard EnergyShield against Recharge/Delay/Bypass non-pool stats
+            bool isEsNonPoolStat = kName.Contains("EnergyShield", StringComparison.OrdinalIgnoreCase) &&
+                                   (kName.Contains("Recharge", StringComparison.OrdinalIgnoreCase) ||
+                                    kName.Contains("Delay", StringComparison.OrdinalIgnoreCase) ||
+                                    kName.Contains("Recovery", StringComparison.OrdinalIgnoreCase) ||
+                                    kName.Contains("Bypass", StringComparison.OrdinalIgnoreCase));
+
+            double bestWeight = 0.0;
+            foreach (var wKvp in weights)
+            {
+                if (wKvp.Key.Equals("AllResist", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (isEsNonPoolStat && wKvp.Key.Equals("EnergyShield", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (kName.Contains(wKvp.Key, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (Math.Abs(wKvp.Value) > Math.Abs(bestWeight))
+                        bestWeight = wKvp.Value;
+                }
+            }
+
+            return Math.Abs(bestWeight) > 0.0001 ? normVal * bestWeight : 0.0;
         }
 
         private static Dictionary<string, double> ResolveMatchingSlotMinGates(string slotName, string itemClass, BuildProfileStage stage)

@@ -13,7 +13,7 @@ param(
     [switch]$SkipUniqueCatalogUpdate,
     [switch]$IncludePobTree,
     [switch]$RefreshScoutPrices,
-    [string]$League = "Runes of Aldur",
+    [string]$League = "Conquerors of Wraeclast",
     [string[]]$Files = @(
         "uniques.min.json",
         "unique_details.min.json",

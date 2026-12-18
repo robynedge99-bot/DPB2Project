@@ -36,6 +36,205 @@ namespace ForbiddenRitesSuite.Bot
         private readonly Dictionary<int, string> _cardRoles = new Dictionary<int, string>();
         private readonly Stopwatch _actionCooldownSw = new Stopwatch();
 
+        // 0.4.6.10 SDK bridge state & safety invariant trackers
+        private readonly Stopwatch _pendingSw = new Stopwatch();
+        private int _pendingCount;
+        private bool _startBattleDispatched;
+        private readonly Stopwatch _missionsDispatchSw = new Stopwatch();
+        private bool _recruitmentHireDispatched;
+        private bool _attackDispatched;
+        private uint _itemContainerAreaHash;
+        private int _itemContainerFastMoveAttempts;
+        private readonly HashSet<int> _itemContainerAttemptedIds = new HashSet<int>();
+
+        public static bool HasActiveConquerorsUi()
+        {
+            return ConquerorsSdkBridge.IsBattlefieldUiOpened() ||
+                   ConquerorsSdkBridge.IsMissionsUiOpened() ||
+                   ConquerorsSdkBridge.IsItemContainerUiOpened();
+        }
+
+        internal static class ConquerorsSdkBridge
+        {
+            private static bool _init;
+            private static Type _battlefieldUiType;
+            private static PropertyInfo _bfIsOpenedProp;
+            private static MethodInfo _bfTryGetSnapshotMi;
+            private static MethodInfo _bfDeployMi;
+            private static MethodInfo _bfStartBattleSnapshotMi;
+            private static MethodInfo _bfStartBattleMi;
+
+            private static Type _missionsUiType;
+            private static PropertyInfo _msIsOpenedProp;
+            private static PropertyInfo _msIsDialogueOpenProp;
+            private static PropertyInfo _msGoldProp;
+            private static PropertyInfo _msSuppliesProp;
+            private static PropertyInfo _msArmyPowerProp;
+            private static Type _msRecruitPanelType;
+            private static PropertyInfo _msRecruitIsOpenedProp;
+            private static PropertyInfo _msRecruitAvailQtyProp;
+            private static PropertyInfo _msRecruitTotalCostProp;
+            private static PropertyInfo _msRecruitCanHireProp;
+            private static MethodInfo _msRecruitHireMi;
+            private static MethodInfo _msRecruitCloseMi;
+            private static Type _msAttackPanelType;
+            private static PropertyInfo _msAttackIsOpenedProp;
+            private static PropertyInfo _msAttackCanAttackProp;
+            private static MethodInfo _msAttackMi;
+            private static MethodInfo _msAttackCloseMi;
+
+            private static Type _itemContainerUiType;
+            private static PropertyInfo _icIsOpenedProp;
+            private static PropertyInfo _icItemsProp;
+            private static MethodInfo _icFastMoveMi;
+
+            private static void EnsureInit()
+            {
+                if (_init) return;
+                _init = true;
+                try
+                {
+                    var igsType = typeof(LokiPoe.InGameState);
+                    const BindingFlags sf = BindingFlags.Public | BindingFlags.Static;
+
+                    _battlefieldUiType = igsType.GetNestedType("BattlefieldUi", BindingFlags.Public);
+                    if (_battlefieldUiType != null)
+                    {
+                        _bfIsOpenedProp = _battlefieldUiType.GetProperty("IsOpened", sf);
+                        _bfTryGetSnapshotMi = _battlefieldUiType.GetMethod("TryGetSnapshot", sf);
+                        var armySlotType = _battlefieldUiType.GetNestedType("ArmySlot", BindingFlags.Public);
+                        var cellType = _battlefieldUiType.GetNestedType("Cell", BindingFlags.Public);
+                        var snapshotType = _battlefieldUiType.GetNestedType("Snapshot", BindingFlags.Public);
+                        if (armySlotType != null && cellType != null)
+                            _bfDeployMi = _battlefieldUiType.GetMethod("Deploy", sf, null, new[] { armySlotType, cellType }, null);
+                        if (snapshotType != null)
+                            _bfStartBattleSnapshotMi = _battlefieldUiType.GetMethod("StartBattle", sf, null, new[] { snapshotType }, null);
+                        _bfStartBattleMi = _battlefieldUiType.GetMethod("StartBattle", sf, null, Type.EmptyTypes, null);
+                    }
+
+                    _missionsUiType = igsType.GetNestedType("MissionsUi", BindingFlags.Public);
+                    if (_missionsUiType != null)
+                    {
+                        _msIsOpenedProp = _missionsUiType.GetProperty("IsOpened", sf);
+                        _msIsDialogueOpenProp = _missionsUiType.GetProperty("IsDialogueOpen", sf);
+                        _msGoldProp = _missionsUiType.GetProperty("Gold", sf);
+                        _msSuppliesProp = _missionsUiType.GetProperty("Supplies", sf);
+                        _msArmyPowerProp = _missionsUiType.GetProperty("ArmyPower", sf);
+
+                        _msRecruitPanelType = _missionsUiType.GetNestedType("RecruitmentPanel", BindingFlags.Public);
+                        if (_msRecruitPanelType != null)
+                        {
+                            _msRecruitIsOpenedProp = _msRecruitPanelType.GetProperty("IsOpened", sf);
+                            _msRecruitAvailQtyProp = _msRecruitPanelType.GetProperty("AvailableQuantity", sf);
+                            _msRecruitTotalCostProp = _msRecruitPanelType.GetProperty("TotalCost", sf);
+                            _msRecruitCanHireProp = _msRecruitPanelType.GetProperty("CanHire", sf);
+                            _msRecruitHireMi = _msRecruitPanelType.GetMethod("Hire", sf, null, Type.EmptyTypes, null);
+                            _msRecruitCloseMi = _msRecruitPanelType.GetMethod("Close", sf, null, Type.EmptyTypes, null);
+                        }
+
+                        _msAttackPanelType = _missionsUiType.GetNestedType("AttackPanel", BindingFlags.Public);
+                        if (_msAttackPanelType != null)
+                        {
+                            _msAttackIsOpenedProp = _msAttackPanelType.GetProperty("IsOpened", sf);
+                            _msAttackCanAttackProp = _msAttackPanelType.GetProperty("CanAttack", sf);
+                            _msAttackMi = _msAttackPanelType.GetMethod("Attack", sf, null, Type.EmptyTypes, null);
+                            _msAttackCloseMi = _msAttackPanelType.GetMethod("Close", sf, null, Type.EmptyTypes, null);
+                        }
+                    }
+
+                    _itemContainerUiType = igsType.GetNestedType("ItemContainerUi", BindingFlags.Public);
+                    if (_itemContainerUiType != null)
+                    {
+                        _icIsOpenedProp = _itemContainerUiType.GetProperty("IsOpened", sf);
+                        _icItemsProp = _itemContainerUiType.GetProperty("Items", sf);
+                        _icFastMoveMi = _itemContainerUiType.GetMethod("FastMove", sf, null, new[] { typeof(int) }, null);
+                    }
+                }
+                catch { }
+            }
+
+            public static bool HasBattlefieldUi { get { EnsureInit(); return _battlefieldUiType != null && _bfIsOpenedProp != null; } }
+            public static bool IsBattlefieldUiOpened() { EnsureInit(); try { return _bfIsOpenedProp?.GetValue(null) is bool b && b; } catch { return false; } }
+            public static bool IsMissionsUiOpened() { EnsureInit(); try { return _msIsOpenedProp?.GetValue(null) is bool b && b; } catch { return false; } }
+            public static bool IsMissionsDialogueOpen() { EnsureInit(); try { return _msIsDialogueOpenProp?.GetValue(null) is bool b && b; } catch { return false; } }
+            public static bool IsItemContainerUiOpened() { EnsureInit(); try { return _icIsOpenedProp?.GetValue(null) is bool b && b; } catch { return false; } }
+
+            public static int GetMissionsGold() { EnsureInit(); try { return Convert.ToInt32(_msGoldProp?.GetValue(null) ?? 0); } catch { return 0; } }
+            public static bool IsRecruitmentPanelOpened() { EnsureInit(); try { return _msRecruitIsOpenedProp?.GetValue(null) is bool b && b; } catch { return false; } }
+            public static bool CanHireRecruit() { EnsureInit(); try { return _msRecruitCanHireProp?.GetValue(null) is bool b && b; } catch { return false; } }
+            public static int GetRecruitAvailableQty() { EnsureInit(); try { return Convert.ToInt32(_msRecruitAvailQtyProp?.GetValue(null) ?? 0); } catch { return 0; } }
+            public static int GetRecruitTotalCost() { EnsureInit(); try { return Convert.ToInt32(_msRecruitTotalCostProp?.GetValue(null) ?? 0); } catch { return 0; } }
+            public static bool HireRecruit() { EnsureInit(); try { return _msRecruitHireMi?.Invoke(null, null) is bool b && b; } catch { return false; } }
+            public static bool CloseRecruitmentPanel() { EnsureInit(); try { return _msRecruitCloseMi?.Invoke(null, null) is bool b && b; } catch { return false; } }
+
+            public static bool IsAttackPanelOpened() { EnsureInit(); try { return _msAttackIsOpenedProp?.GetValue(null) is bool b && b; } catch { return false; } }
+            public static bool CanAttackMission() { EnsureInit(); try { return _msAttackCanAttackProp?.GetValue(null) is bool b && b; } catch { return false; } }
+            public static bool ExecuteAttackMission() { EnsureInit(); try { return _msAttackMi?.Invoke(null, null) is bool b && b; } catch { return false; } }
+            public static bool CloseAttackPanel() { EnsureInit(); try { return _msAttackCloseMi?.Invoke(null, null) is bool b && b; } catch { return false; } }
+
+            public static IReadOnlyList<DreamPoeBot.Loki.Game.Objects.Item> GetItemContainerItems()
+            {
+                EnsureInit();
+                try { return _icItemsProp?.GetValue(null) as IReadOnlyList<DreamPoeBot.Loki.Game.Objects.Item>; }
+                catch { return null; }
+            }
+
+            public static string FastMoveItemContainer(int localId)
+            {
+                EnsureInit();
+                try { return _icFastMoveMi?.Invoke(null, new object[] { localId })?.ToString() ?? "Unavailable"; }
+                catch { return "Error"; }
+            }
+
+            public static bool TryGetBattlefieldSnapshot(out object snapshot)
+            {
+                snapshot = null;
+                EnsureInit();
+                if (_bfTryGetSnapshotMi == null) return false;
+                try
+                {
+                    var args = new object[] { null };
+                    bool ok = _bfTryGetSnapshotMi.Invoke(null, args) is bool b && b;
+                    snapshot = args[0];
+                    return ok && snapshot != null;
+                }
+                catch { return false; }
+            }
+
+            public static string DeployUnit(object slot, object cell)
+            {
+                EnsureInit();
+                if (_bfDeployMi == null || slot == null || cell == null) return "Rejected";
+                try { return _bfDeployMi.Invoke(null, new[] { slot, cell })?.ToString() ?? "Rejected"; }
+                catch { return "Rejected"; }
+            }
+
+            public static string StartBattle(object snapshot)
+            {
+                EnsureInit();
+                try
+                {
+                    if (_bfStartBattleSnapshotMi != null && snapshot != null)
+                        return _bfStartBattleSnapshotMi.Invoke(null, new[] { snapshot })?.ToString() ?? "Rejected";
+                    if (_bfStartBattleMi != null)
+                        return _bfStartBattleMi.Invoke(null, null)?.ToString() ?? "Rejected";
+                }
+                catch { }
+                return "Rejected";
+            }
+
+            public static object GetProp(object obj, string propName)
+            {
+                if (obj == null) return null;
+                try { return obj.GetType().GetProperty(propName, BindingFlags.Public | BindingFlags.Instance)?.GetValue(obj); }
+                catch { return null; }
+            }
+
+            public static bool GetBool(object obj, string propName) => GetProp(obj, propName) is bool b && b;
+            public static int GetInt(object obj, string propName) { try { object v = GetProp(obj, propName); return v != null ? Convert.ToInt32(v) : 0; } catch { return 0; } }
+            public static string GetString(object obj, string propName) => GetProp(obj, propName)?.ToString() ?? string.Empty;
+        }
+
         public string Name => "ConquerorsStrongholdTask";
         public string Description => "Inspects Conquerors Stronghold Battlefield UI, places all reserve troops in tactical priority, and starts the battle.";
         public string Author => "ForbiddenRitesSuite";
@@ -49,6 +248,15 @@ namespace ForbiddenRitesSuite.Bot
             _loggedInsufficientPower = false;
             _cardRoles.Clear();
             _actionCooldownSw.Reset();
+            _pendingSw.Reset();
+            _pendingCount = 0;
+            _startBattleDispatched = false;
+            _missionsDispatchSw.Reset();
+            _recruitmentHireDispatched = false;
+            _attackDispatched = false;
+            _itemContainerAreaHash = 0;
+            _itemContainerFastMoveAttempts = 0;
+            _itemContainerAttemptedIds.Clear();
         }
 
         public void Stop() { }
@@ -269,12 +477,353 @@ namespace ForbiddenRitesSuite.Bot
             return count == 1 ? "Siege" : "Frontline";
         }
 
+        private static string ClassifyBattlefieldTroopRole(object troop)
+        {
+            if (troop == null)
+                return "Frontline";
+
+            string name = ConquerorsSdkBridge.GetString(troop, "Name");
+            string desc = ConquerorsSdkBridge.GetString(troop, "Description");
+            var tags = new List<string>();
+            try
+            {
+                if (ConquerorsSdkBridge.GetProp(troop, "Tags") is System.Collections.IEnumerable tagEnum)
+                {
+                    foreach (var t in tagEnum)
+                        tags.Add(ConquerorsSdkBridge.GetString(t, "Name") + " " + ConquerorsSdkBridge.GetString(t, "Id"));
+                }
+            }
+            catch { }
+            string combined = $"{name} {desc} {string.Join(" ", tags)}";
+            int qty = ConquerorsSdkBridge.GetInt(troop, "Quantity");
+            return ClassifyUnitRole(combined, qty);
+        }
+
+        private async Task<bool> HandleItemContainerUiAsync()
+        {
+            uint curHash = 0;
+            try { curHash = LokiPoe.LocalData.AreaHash; } catch { }
+            if (_itemContainerAreaHash != curHash)
+            {
+                _itemContainerAreaHash = curHash;
+                _itemContainerFastMoveAttempts = 0;
+                _itemContainerAttemptedIds.Clear();
+            }
+
+            var containerItems = ConquerorsSdkBridge.GetItemContainerItems();
+            var candidates = containerItems?.Where(i => i != null && i.IsValid && !_itemContainerAttemptedIds.Contains(i.LocalId)).ToList()
+                ?? new List<DreamPoeBot.Loki.Game.Objects.Item>();
+
+            if (candidates.Count == 0 || _itemContainerFastMoveAttempts >= 6)
+            {
+                await UiEscapeGuard.SafeCloseUiAsync(() => ConquerorsSdkBridge.IsItemContainerUiOpened(), 250, 2, "ConquerorsStronghold.ItemContainerDone");
+                _itemContainerFastMoveAttempts = 0;
+                _itemContainerAttemptedIds.Clear();
+                return true;
+            }
+
+            var mainInv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(DreamPoeBot.Loki.Game.GameData.InventorySlot.Main);
+            var invItemsBefore = mainInv?.Items?.Where(i => i != null && i.IsValid).ToList();
+            int invCountBefore = invItemsBefore?.Sum(i => Math.Max(1, i.StackCount)) ?? 0;
+
+            DreamPoeBot.Loki.Game.Objects.Item target = null;
+            foreach (var cand in candidates)
+            {
+                bool canFit = true;
+                try
+                {
+                    if (mainInv != null)
+                    {
+                        var sz = cand.Size;
+                        if (sz.X <= 0 || sz.Y <= 0) sz = new Vector2i(1, 1);
+                        canFit = mainInv.CanFitItem(sz, out _, out _);
+                    }
+                }
+                catch { }
+
+                if (canFit)
+                {
+                    target = cand;
+                    break;
+                }
+                _itemContainerAttemptedIds.Add(cand.LocalId);
+            }
+
+            if (target == null)
+            {
+                Log.Info("[ConquerorsStrongholdTask] Main inventory full for all remaining ItemContainerUi items; closing container.");
+                await UiEscapeGuard.SafeCloseUiAsync(() => ConquerorsSdkBridge.IsItemContainerUiOpened(), 250, 2, "ConquerorsStronghold.ItemContainerInvFull");
+                _itemContainerFastMoveAttempts = 0;
+                _itemContainerAttemptedIds.Clear();
+                return true;
+            }
+
+            _itemContainerAttemptedIds.Add(target.LocalId);
+            _itemContainerFastMoveAttempts++;
+            string moveRes = ConquerorsSdkBridge.FastMoveItemContainer(target.LocalId);
+            await Coroutine.Sleep(240);
+
+            int invCountAfter = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(DreamPoeBot.Loki.Game.GameData.InventorySlot.Main)?
+                .Items?.Where(i => i != null && i.IsValid).Sum(i => Math.Max(1, i.StackCount)) ?? invCountBefore;
+            bool containerStillOpen = ConquerorsSdkBridge.IsItemContainerUiOpened();
+            Log.InfoFormat("[ConquerorsStrongholdTask] ItemContainerUi.FastMove('{0}', Id={1}) -> {2} (invDelta={3}, open={4}, attempt={5}/6).",
+                target.Name, target.LocalId, moveRes, invCountAfter - invCountBefore, containerStillOpen, _itemContainerFastMoveAttempts);
+
+            // War Provisions limit selection to 1 item; if still open and inventory did not change, close cleanly instead of retrying blindly.
+            if (containerStillOpen && invCountAfter == invCountBefore && _itemContainerFastMoveAttempts >= 2)
+            {
+                await UiEscapeGuard.SafeCloseUiAsync(() => ConquerorsSdkBridge.IsItemContainerUiOpened(), 250, 2, "ConquerorsStronghold.ItemContainerAllowanceCap");
+            }
+            return true;
+        }
+
+        private async Task<bool> HandleMissionsUiAsync()
+        {
+            if (ConquerorsSdkBridge.IsMissionsDialogueOpen())
+            {
+                await Coroutine.Sleep(150);
+                return true;
+            }
+
+            if (!ConquerorsSdkBridge.IsRecruitmentPanelOpened())
+                _recruitmentHireDispatched = false;
+            if (!ConquerorsSdkBridge.IsAttackPanelOpened())
+                _attackDispatched = false;
+
+            if (_missionsDispatchSw.IsRunning && _missionsDispatchSw.ElapsedMilliseconds < 2500)
+            {
+                await Coroutine.Sleep(150);
+                return true;
+            }
+
+            if (ConquerorsSdkBridge.IsRecruitmentPanelOpened())
+            {
+                int gold = ConquerorsSdkBridge.GetMissionsGold();
+                int cost = ConquerorsSdkBridge.GetRecruitTotalCost();
+                int avail = ConquerorsSdkBridge.GetRecruitAvailableQty();
+                int minFloor = ForbiddenRitesSettings.Instance?.MinGoldReserveFloor ?? 30000;
+                bool canHire = ConquerorsSdkBridge.CanHireRecruit();
+
+                if (canHire && avail > 0 && gold - cost >= minFloor && !_recruitmentHireDispatched)
+                {
+                    _recruitmentHireDispatched = true;
+                    _missionsDispatchSw.Restart();
+                    bool sent = ConquerorsSdkBridge.HireRecruit();
+                    Log.InfoFormat("[ConquerorsStrongholdTask] MissionsUi.RecruitmentPanel.Hire() -> {0} (Cost={1}, Gold={2}, Floor={3}).",
+                        sent, cost, gold, minFloor);
+                    await Coroutine.Sleep(300);
+                    return true;
+                }
+
+                if (!canHire || avail <= 0 || gold - cost < minFloor)
+                {
+                    ConquerorsSdkBridge.CloseRecruitmentPanel();
+                    await Coroutine.Sleep(200);
+                }
+                return true;
+            }
+
+            if (ConquerorsSdkBridge.IsAttackPanelOpened())
+            {
+                bool canAttack = ConquerorsSdkBridge.CanAttackMission();
+                if (canAttack && !_attackDispatched)
+                {
+                    _attackDispatched = true;
+                    _missionsDispatchSw.Restart();
+                    bool sent = ConquerorsSdkBridge.ExecuteAttackMission();
+                    Log.InfoFormat("[ConquerorsStrongholdTask] MissionsUi.AttackPanel.Attack() -> {0}.", sent);
+                    await Coroutine.Sleep(350);
+                    return true;
+                }
+
+                if (!canAttack)
+                {
+                    ConquerorsSdkBridge.CloseAttackPanel();
+                    await Coroutine.Sleep(200);
+                }
+                return true;
+            }
+
+            await Coroutine.Sleep(150);
+            return true;
+        }
+
+        private async Task<bool> HandleNativeBattlefieldUiAsync(string areaId)
+        {
+            if (!ConquerorsSdkBridge.IsBattlefieldUiOpened())
+            {
+                _pendingCount = 0;
+                _pendingSw.Reset();
+                _startBattleDispatched = false;
+                return false;
+            }
+
+            // Deployment Yield Invariant: ALWAYS return true while BattlefieldUi.IsOpened is true
+            // so movement/combat never execute on unmeshed deployment terrain.
+            uint areaHash = LokiPoe.LocalData.AreaHash;
+            if (_inspectedAreaHash != areaHash)
+            {
+                _inspectedAreaHash = areaHash;
+                _placeAttempts = 0;
+                _stalledDragStreak = 0;
+                _loggedInsufficientPower = false;
+                _pendingCount = 0;
+                _pendingSw.Reset();
+                _startBattleDispatched = false;
+            }
+
+            if (_actionCooldownSw.IsRunning && _actionCooldownSw.ElapsedMilliseconds < 250)
+            {
+                await Coroutine.Sleep(80);
+                return true;
+            }
+
+            // Never retry Pending blindly — wait for the pending window to settle and re-capture snapshot
+            if (_pendingCount > 0 && _pendingSw.IsRunning && _pendingSw.ElapsedMilliseconds < 2500)
+            {
+                await Coroutine.Sleep(150);
+                return true;
+            }
+
+            if (!ConquerorsSdkBridge.TryGetBattlefieldSnapshot(out object snapshot) || snapshot == null)
+            {
+                await Coroutine.Sleep(150);
+                return true;
+            }
+
+            var armySlots = new List<object>();
+            if (ConquerorsSdkBridge.GetProp(snapshot, "ArmySlots") is System.Collections.IEnumerable rawSlots)
+            {
+                foreach (var s in rawSlots)
+                {
+                    if (s != null && !ConquerorsSdkBridge.GetBool(s, "IsEmpty") && !ConquerorsSdkBridge.GetBool(s, "IsDeployed") &&
+                        ConquerorsSdkBridge.GetProp(s, "Troop") != null)
+                    {
+                        armySlots.Add(s);
+                    }
+                }
+            }
+
+            var emptyAlliedCells = new List<object>();
+            if (ConquerorsSdkBridge.GetProp(snapshot, "AlliedCells") is System.Collections.IEnumerable rawCells)
+            {
+                foreach (var c in rawCells)
+                {
+                    if (c == null) continue;
+                    string side = ConquerorsSdkBridge.GetString(c, "Side");
+                    string occ = ConquerorsSdkBridge.GetString(c, "Occupancy");
+                    if (string.Equals(side, "Allied", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(occ, "Empty", StringComparison.OrdinalIgnoreCase))
+                    {
+                        emptyAlliedCells.Add(c);
+                    }
+                }
+            }
+
+            if (armySlots.Count > 0 && emptyAlliedCells.Count > 0 && _placeAttempts < 24 && _pendingCount < 2)
+            {
+                var orderedSlots = armySlots
+                    .OrderBy(s =>
+                    {
+                        string r = ClassifyBattlefieldTroopRole(ConquerorsSdkBridge.GetProp(s, "Troop"));
+                        return r == "Frontline" ? 0 : (r == "Siege" ? 1 : 2);
+                    })
+                    .ToList();
+
+                var chosenSlot = orderedSlots[0];
+                string role = ClassifyBattlefieldTroopRole(ConquerorsSdkBridge.GetProp(chosenSlot, "Troop"));
+                string desiredRank = role == "Ranged" ? "Back" : "Front";
+
+                var chosenCell = emptyAlliedCells
+                    .OrderByDescending(c => string.Equals(ConquerorsSdkBridge.GetString(c, "Rank"), desiredRank, StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                    .ThenByDescending(c => ConquerorsSdkBridge.GetInt(c, "AdvantageLevel"))
+                    .FirstOrDefault();
+
+                if (chosenCell != null)
+                {
+                    _placeAttempts++;
+                    string deployRes = ConquerorsSdkBridge.DeployUnit(chosenSlot, chosenCell);
+                    Log.InfoFormat("[ConquerorsStrongholdTask] BattlefieldUi.Deploy({0}, rank={1}, col={2}) -> {3} (attempt {4}/24).",
+                        role, ConquerorsSdkBridge.GetString(chosenCell, "Rank"), ConquerorsSdkBridge.GetInt(chosenCell, "Column"), deployRes, _placeAttempts);
+
+                    if (string.Equals(deployRes, "Pending", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _pendingCount++;
+                        _pendingSw.Restart();
+                    }
+                    else
+                    {
+                        _pendingCount = 0;
+                    }
+
+                    await Coroutine.Sleep(180);
+                    // Mandatory Snapshot Re-Capture after Deploy
+                    ConquerorsSdkBridge.TryGetBattlefieldSnapshot(out _);
+                    _actionCooldownSw.Restart();
+                    return true;
+                }
+            }
+
+            // Re-capture snapshot before checking StartBattle
+            if (!ConquerorsSdkBridge.TryGetBattlefieldSnapshot(out object freshSnapshot) || freshSnapshot == null)
+                freshSnapshot = snapshot;
+
+            bool canStart = ConquerorsSdkBridge.GetBool(freshSnapshot, "CanStartBattle");
+            bool isStartEnabled = ConquerorsSdkBridge.GetBool(freshSnapshot, "IsStartBattleEnabled");
+            int deployedPower = ConquerorsSdkBridge.GetInt(freshSnapshot, "DeployedPower");
+            int enemyPower = ConquerorsSdkBridge.GetInt(freshSnapshot, "EnemyPower");
+
+            if (canStart && isStartEnabled && !_startBattleDispatched)
+            {
+                string startRes = ConquerorsSdkBridge.StartBattle(freshSnapshot);
+                Log.InfoFormat("[ConquerorsStrongholdTask] BattlefieldUi.StartBattle(Deployed={0}, Enemy={1}) in '{2}' -> {3}.",
+                    deployedPower, enemyPower, areaId, startRes);
+                if (string.Equals(startRes, "Pending", StringComparison.OrdinalIgnoreCase))
+                {
+                    _startBattleDispatched = true;
+                    _pendingSw.Restart();
+                }
+                await Coroutine.Sleep(350);
+                _actionCooldownSw.Restart();
+                return true;
+            }
+
+            if (!canStart && !_loggedInsufficientPower)
+            {
+                _loggedInsufficientPower = true;
+                Log.WarnFormat("[ConquerorsStrongholdTask] BattlefieldUi waiting (CanStart={0}, StartEnabled={1}, DeployedPower={2}, EnemyPower={3}).",
+                    canStart, isStartEnabled, deployedPower, enemyPower);
+            }
+
+            await Coroutine.Sleep(350);
+            _actionCooldownSw.Restart();
+            return true;
+        }
+
         public async Task<bool> Run()
         {
             if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
                 return false;
 
+            if (ConquerorsSdkBridge.IsItemContainerUiOpened())
+                return await HandleItemContainerUiAsync();
+
+            if (_itemContainerFastMoveAttempts > 0 || _itemContainerAttemptedIds.Count > 0)
+            {
+                _itemContainerFastMoveAttempts = 0;
+                _itemContainerAttemptedIds.Clear();
+            }
+
+            if (ConquerorsSdkBridge.IsMissionsUiOpened())
+                return await HandleMissionsUiAsync();
+
             string areaId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
+
+            // 0.4.6.10 Native BattlefieldUi reflection path (with strict Snapshot re-capture & yield invariants)
+            if (ConquerorsSdkBridge.HasBattlefieldUi)
+                return await HandleNativeBattlefieldUiAsync(areaId);
+
+            // 0.4.5.104 Visual IngameUi drag fallback (only when BattlefieldUi reflection is unavailable)
             if (!areaId.StartsWith("Conquerors_", StringComparison.OrdinalIgnoreCase))
                 return false;
 

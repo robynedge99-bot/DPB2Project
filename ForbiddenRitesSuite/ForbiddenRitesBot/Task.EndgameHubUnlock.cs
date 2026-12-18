@@ -64,11 +64,11 @@ namespace ForbiddenRitesSuite.Bot
             if (area == null)
                 return false;
 
-            // 1. If we are currently inside one of the 5 Endgame League Hubs, greet NPC & return to Hideout.
+            // 1. If we are currently inside one of the Endgame League Hubs (or Origin Tower / Reliquary Vault), greet NPC & return to Hideout.
             // Note: League hubs like 'Monastery of the Keepers' (ChayulaLeague) have IsMap=True, so check IsTargetEndgameHubArea before area.IsMap.
-            if (IsTargetEndgameHubArea(area.Name))
+            if (IsTargetEndgameHubArea(area.Name, area.Id))
             {
-                return await HandleInsideEndgameHubAsync(area.Name);
+                return await HandleInsideEndgameHubAsync(area.Name, area.Id);
             }
 
             if (area.IsMap)
@@ -160,7 +160,7 @@ namespace ForbiddenRitesSuite.Bot
             return LokiPoe.InGameState.AtlasUi.IsOpened;
         }
 
-        private async Task<bool> HandleInsideEndgameHubAsync(string areaName)
+        private async Task<bool> HandleInsideEndgameHubAsync(string areaName, string areaId)
         {
             uint curHash = LokiPoe.LocalData.AreaHash;
             if (curHash != _lastHubHash)
@@ -179,6 +179,30 @@ namespace ForbiddenRitesSuite.Bot
                 LokiPoe.InGameState.TheGenesisTreeUi.IsOpened)
             {
                 return false; // Let NpcDialogTask / LootAndInteractTask handle open NPC/UI interactions
+            }
+
+            bool isOriginTower = string.Equals(areaId, "MapUberBoss_Divinity", StringComparison.OrdinalIgnoreCase) ||
+                                 (!string.IsNullOrEmpty(areaName) && areaName.Contains("Origin Tower", StringComparison.OrdinalIgnoreCase));
+            bool isReliquaryVault = string.Equals(areaId, "MapVoidReliquary", StringComparison.OrdinalIgnoreCase) ||
+                                    (!string.IsNullOrEmpty(areaName) && areaName.Contains("Reliquary Vault", StringComparison.OrdinalIgnoreCase));
+
+            if (isOriginTower &&
+                LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                    .Any(m => m != null && m.IsValid && !m.IsDead && m.IsHostile && m.IsTargetable))
+            {
+                return false; // Yield to CombatTask while Arbiter of Divinity or hostiles are alive
+            }
+
+            if (isReliquaryVault &&
+                LokiPoe.ObjectManager.GetObjectsByType<Chest>()
+                    .Any(c => c != null && c.IsValid && !c.IsOpened && c.IsTargetable))
+            {
+                return false; // Yield to LootAndInteractTask to open the Reliquary chest
+            }
+
+            if (LootAndInteractTask.HasNearbyLootableWorldItem(90f))
+            {
+                return false; // Yield to LootAndInteractTask before returning to Hideout
             }
 
             var questNpc = LokiPoe.ObjectManager.GetObjectsByType<Npc>()
@@ -269,18 +293,72 @@ namespace ForbiddenRitesSuite.Bot
                    name.Contains("Madox", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Aoife", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Makoru", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Alva", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Lurking Creature", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Doryani", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static bool IsTargetEndgameHubArea(string areaName)
+        public static bool IsTargetEndgameHubArea(string areaName)
+            => IsTargetEndgameHubArea(areaName, null);
+
+        public static bool IsTargetEndgameHubArea(string areaName, string areaId)
         {
+            if (!string.IsNullOrEmpty(areaId) &&
+                (string.Equals(areaId, "MapUberBoss_Divinity", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(areaId, "MapVoidReliquary", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
             if (string.IsNullOrEmpty(areaName)) return false;
             return areaName.Contains("Well of Souls", StringComparison.OrdinalIgnoreCase) ||
                    areaName.Contains("Monastery of the Keepers", StringComparison.OrdinalIgnoreCase) ||
                    areaName.Contains("Withered Willow", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Withered Hollow", StringComparison.OrdinalIgnoreCase) ||
                    areaName.Contains("Caer Tarth", StringComparison.OrdinalIgnoreCase) ||
-                   areaName.Contains("Ruins of Kingsmarch", StringComparison.OrdinalIgnoreCase);
+                   areaName.Contains("Ruins of Kingsmarch", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Vaal Ruins", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Origin Tower", StringComparison.OrdinalIgnoreCase) ||
+                   areaName.Contains("Reliquary Vault", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static readonly (string[] QuestIds, string[] TextMatches, LokiPoe.InGameState.WorldUi.EndGameRightWaypointType Hub)[] HubQuestChecks =
+        {
+            (new[] { "EndgameLeagueBreach" }, new[] { "Monastery of the Keepers" }, LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.MonasteryOfKeepers),
+            (new[] { "EndgameLeagueDelirium" }, new[] { "Withered Willow", "Withered Hollow" }, LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.TheWitheredWillow),
+            (new[] { "EndgameLeagueRitual" }, new[] { "Caer Tarth" }, LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.CaerTarth),
+            (new[] { "EndgameLeagueExpedition" }, new[] { "Ruins of Kingsmarch" }, LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.RuinsofKingsmarch),
+            (new[] { "EndgameLeagueAbyss" }, new[] { "Well of Souls" }, LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.WellOfSoul),
+            (new[] { "IncursionQuest2", "EndgameLeagueTemple", "EndgameLeagueIncursion" }, new[] { "Vaal Ruins", "Vaal Temple", "Incursion" }, LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.VaalRuins),
+            (new[] { "EndgameQuestInvestigateTower", "EndgameQuestOriginTower", "EndgameClassQuestDoryani", "EndgameLeagueDivinity" }, new[] { "Origin Tower", "Arbiter of Divinity" }, LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.TheOriginTower),
+        };
+
+        public static bool TryMatchPendingHubQuest(
+            string questId,
+            string questStateText,
+            out LokiPoe.InGameState.WorldUi.EndGameRightWaypointType hubType)
+        {
+            hubType = default;
+            if (string.IsNullOrWhiteSpace(questId) ||
+                string.IsNullOrWhiteSpace(questStateText) ||
+                questStateText.Contains("Quest Complete", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            foreach (var c in HubQuestChecks)
+            {
+                if (!c.QuestIds.Any(id => string.Equals(id, questId, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                if (c.TextMatches.Any(tm => questStateText.Contains(tm, StringComparison.OrdinalIgnoreCase)))
+                {
+                    hubType = c.Hub;
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool TryGetNextPendingHub(
@@ -296,16 +374,7 @@ namespace ForbiddenRitesSuite.Bot
                 if (qs == null || qs.Count == 0)
                     return false;
 
-                var checks = new (string QuestId, string TextMatch, LokiPoe.InGameState.WorldUi.EndGameRightWaypointType Hub)[]
-                {
-                    ("EndgameLeagueBreach", "Monastery of the Keepers", LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.MonasteryOfKeepers),
-                    ("EndgameLeagueDelirium", "Withered Willow", LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.TheWitheredWillow),
-                    ("EndgameLeagueRitual", "Caer Tarth", LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.CaerTarth),
-                    ("EndgameLeagueExpedition", "Ruins of Kingsmarch", LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.RuinsofKingsmarch),
-                    ("EndgameLeagueAbyss", "Well of Souls", LokiPoe.InGameState.WorldUi.EndGameRightWaypointType.WellOfSoul),
-                };
-
-                foreach (var c in checks)
+                foreach (var c in HubQuestChecks)
                 {
                     if (_attemptedHubs.Contains(c.Hub))
                         continue;
@@ -315,16 +384,17 @@ namespace ForbiddenRitesSuite.Bot
                         continue;
                     }
 
-                    if (!qs.TryGetValue(c.QuestId, out var entry) || entry.Value == null)
-                        continue;
-
-                    string stText = entry.Value.QuestStateText ?? string.Empty;
-                    if (stText.Contains(c.TextMatch, StringComparison.OrdinalIgnoreCase) &&
-                        !stText.Contains("Quest Complete", StringComparison.OrdinalIgnoreCase))
+                    foreach (string qid in c.QuestIds)
                     {
-                        hubType = c.Hub;
-                        questName = entry.Key?.Name ?? c.QuestId;
-                        return true;
+                        if (!qs.TryGetValue(qid, out var entry) || entry.Value == null)
+                            continue;
+
+                        string stText = entry.Value.QuestStateText ?? string.Empty;
+                        if (TryMatchPendingHubQuest(qid, stText, out hubType))
+                        {
+                            questName = entry.Key?.Name ?? qid;
+                            return true;
+                        }
                     }
                 }
             }

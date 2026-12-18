@@ -116,6 +116,39 @@ namespace ForbiddenRitesSuite.Bot
         public MessageResult Message(Message message) => MessageResult.Unprocessed;
         public Task<LogicResult> Logic(Logic logic) => Task.FromResult(LogicResult.Unprovided);
 
+        private static readonly System.Reflection.PropertyInfo IsReturnToTownButtonShowingProp =
+            typeof(LokiPoe.InGameState).GetProperty("IsReturnToTownButtonShowing", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+        private static readonly System.Reflection.MethodInfo ReturnToTownMethod =
+            typeof(LokiPoe.InGameState).GetMethod("ReturnToTown", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static, null, Type.EmptyTypes, null);
+
+        public static bool SafeIsReturnToTownButtonShowing()
+        {
+            if (IsReturnToTownButtonShowingProp == null)
+                return false;
+            try
+            {
+                return IsReturnToTownButtonShowingProp.GetValue(null) is bool b && b;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool SafeReturnToTown()
+        {
+            if (ReturnToTownMethod == null)
+                return false;
+            try
+            {
+                return ReturnToTownMethod.Invoke(null, null) is bool b && b;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private static bool IsActualMapBoss(Monster m)
         {
             if (m == null) return false;
@@ -135,6 +168,13 @@ namespace ForbiddenRitesSuite.Bot
                 if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead)
                     SetBossBeelineActive(false);
                 return false;
+            }
+
+            if (ConquerorsStrongholdTask.HasActiveConquerorsUi())
+            {
+                SetBossBeelineActive(false);
+                await Coroutine.Sleep(100);
+                return true;
             }
 
             var area = LokiPoe.CurrentWorldArea;
@@ -883,6 +923,15 @@ namespace ForbiddenRitesSuite.Bot
                             {
                                 PlayerMoverManager.Current?.MoveTowards(anyMapPortal.Position);
                                 await Coroutine.Sleep(250);
+                            }
+                            else if (!LootAndInteractTask.HasNearbyLootableWorldItem(90f) && SafeIsReturnToTownButtonShowing())
+                            {
+                                Log.InfoFormat("[EndgameMapTask] No portal reachable in completed map '{0}'; triggering ReturnToTown() last-resort exit.", area.Name);
+                                if (SafeReturnToTown())
+                                {
+                                    await Coroutine.Sleep(900);
+                                    return true;
+                                }
                             }
                             else
                             {

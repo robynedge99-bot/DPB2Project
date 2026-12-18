@@ -34,8 +34,19 @@ namespace ForbiddenRitesSuite.Bot
             new() { ModSubstring = "maximum player resistances", WarnAt = 8, DangerAt = 12, HigherIsWorse = true },
             new() { ModSubstring = "critical strike chance", WarnAt = 200, DangerAt = 350, HigherIsWorse = true },
             new() { ModSubstring = "less recovery rate", WarnAt = 40, DangerAt = 60, HigherIsWorse = true },
-            new() { ModSubstring = "elemental weakness", WarnAt = 0, DangerAt = null, HigherIsWorse = true }
+            new() { ModSubstring = "elemental weakness", WarnAt = 0, DangerAt = null, HigherIsWorse = true },
+            new() { ModSubstring = "penetrate", WarnAt = 5, DangerAt = 10, HigherIsWorse = true },
+            new() { ModSubstring = "mana siphon", WarnAt = null, DangerAt = 0, HigherIsWorse = true },
+            new() { ModSubstring = "manasiphon", WarnAt = null, DangerAt = 0, HigherIsWorse = true },
+            new() { ModSubstring = "deal no damage", WarnAt = null, DangerAt = 0, HigherIsWorse = true },
+            new() { ModSubstring = "dealnodamage", WarnAt = null, DangerAt = 0, HigherIsWorse = true },
+            new() { ModSubstring = "marked for death", WarnAt = null, DangerAt = 0, HigherIsWorse = true },
+            new() { ModSubstring = "markedfordeath", WarnAt = null, DangerAt = 0, HigherIsWorse = true },
+            new() { ModSubstring = "grasping vine", WarnAt = null, DangerAt = 0, HigherIsWorse = true },
+            new() { ModSubstring = "graspingvine", WarnAt = null, DangerAt = 0, HigherIsWorse = true }
         };
+
+        public static IReadOnlyList<WaystoneThresholdRule> GetDefaultRules() => DefaultRules;
 
         public static WaystoneDangerLevel EvaluateModText(string modText, IReadOnlyList<WaystoneThresholdRule> customRules = null)
         {

@@ -556,7 +556,7 @@ namespace ForbiddenRitesSuite.Bot
                 catch (InvalidDataException) { continue; }
             }
 
-            float maxMonsterDist = inFarmZone ? 125f : (string.Equals(LokiPoe.CurrentWorldArea?.Id, "G4_10", StringComparison.OrdinalIgnoreCase) ? 250f : 100f);
+            float maxMonsterDist = inFarmZone ? 125f : ((string.Equals(LokiPoe.CurrentWorldArea?.Id, "G4_10", StringComparison.OrdinalIgnoreCase) || string.Equals(LokiPoe.CurrentWorldArea?.Id, "G5_6", StringComparison.OrdinalIgnoreCase)) ? 250f : 100f);
             var liveMonsters = new List<(Monster Monster, Vector2i Position, Rarity Rarity, float Distance)>();
             foreach (var m in LokiPoe.ObjectManager.GetObjectsByType<Monster>())
             {

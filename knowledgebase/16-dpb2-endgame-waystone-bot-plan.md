@@ -1,42 +1,60 @@
-# ForbiddenRitesSuite — Endgame & Waystones Bot Implementation Plan
+# ForbiddenRitesSuite & Full-Stack DPB2 `0.4.6.10` — PoE2 `1.0` Endgame Implementation Plan
 
-> **Agreed Architecture** (from `/grill-me` design session):
-> 1. **Progression**: Hybrid Progression (Boss-rush Precursor Fortress → pause at **T11 / iLvl 75** to gear & ascend → push **T15+**).
-> 2. **Waystone Crafting & Sustain**: Tier-Scaled Crafting (`Transmute/Augment` T1–T10; `Alch/Regal+Exalt` T11+), Lethal Mod Blacklist, **Doryani** T6/T11/T14 backup purchases, and **Hilda's** 25% Powerful Boss passive.
-> 3. **Tablets & Map Device**: Progression-Aware Slotting (Overseer early for +1 Boss tier; avoid league Tablets during that league's questline; full 3–4 slot juicing at T11+ farming).
-> 4. **In-Map Mechanics & Pinnacles**: Opportunistic + Safe (always Strongboxes, Essences, Shrines, Runes of Aldur; Abyss/Breach/Expedition/Ritual/Delirium when in-path or during quest/T11+ farm; skip Pinnacle bosses unless geared/flagged).
+> **Persistent Workspace Implementation Plan** covering PoE2 `1.0.0` (*Conquerors of Wraeclast*) & DPB2 `0.4.6.10` readiness across all **7 stack components**: `ForbiddenRitesBot`, `ForbiddenRitesRoutine`, `ForbiddenRitesMover`, `Dpb2Supervisor`, `DPBMcpEval`, `ForbiddenRitesMarketApp` (plus `scripts/`), and `pob-redux`.
+> - **Reference Deep Dive**: [`15-poe2-waystones-and-endgame-deep-dive.md`](15-poe2-waystones-and-endgame-deep-dive.md) & [`22-poe2-conquerors-and-strongholds-guide.md`](22-poe2-conquerors-and-strongholds-guide.md)
+> - **Dual-SDK Contract**: Every `0.4.6.10`-only API (`BattlefieldUi`, `MissionsUi`, `ItemContainerUi`, `AtlasNode.IsAccessRequirementMet`, `AtlasNode.MinWaystoneExplicitModsRequired`, `OpenNodeInventoryResult.LegendUnavailable`, `Skill.CanBeAssignedToSkillBar`, `SkillGemEntry.CanActivate`, `IsReturnToTownButtonShowing`, `ReturnToTown()`, `StashTabAffinitiesEnum.Relics`) **MUST** use reflection / `Enum.TryParse` / string checks so `ForbiddenRitesSuite.sln` compiles cleanly against both `DPB2_Live` (`0.4.6.10`) and `extracted\DPB2_0.4.5.104`.
 
 ---
 
-## 1. New Tasks & Services to Add to `ForbiddenRitesSuite`
+## 1. Agreed Endgame Progression & Operational Architecture
 
-| Component | Responsibility | Key DPB2 SDK APIs |
-|---|---|---|
-| `AtlasProgressionService` | Tracks current phase (`FortressRush`, `T11Gearing`, `T15Push`, `FullFarm`), selects next `AtlasNode` (shortest path to Gateways/Enigma/Halls/Towers), and manages `AtlasSkillsUi` auto-allocation. | `AtlasUi`, `AtlasNode.CanBeUsed`, `AtlasUi.MoveToNode(node, 20)`, `AtlasSkillsUi` |
-| `WaystoneManager` | Evaluates Waystones in stash/inventory, applies Tier-Scaled Crafting, filters lethal mods (No Regen, Reflect, Temp Chains, etc.), enforces stock caps (`3` for low tiers), and buys T6/T11/T14 backups from Doryani. | `Item.Stats`, `InventoryControl`, `NpcDialogUi` |
-| `TabletManager` | Manages the 8 Tablet types (`Irradiated`, `Breach`, `Delirium`, `Expedition`, `Ritual`, `Overseer`, `Abyss`, `Temple`), enforces `40`-per-type stash cap, and selects progression-aware Tablets for the 3+1 Map Device slots. | `StashUi.FragmentTab.Tablets`, `AtlasMapDeviceUi` |
-| `MapDeviceTask` | Opens `AtlasUi` / `AtlasMapDeviceUi` in Hideout (or Ziggurat for first map), slots chosen Waystone + Tablets, and calls `AtlasMapDeviceUi.Traverse()`. | `AtlasMapDeviceUi.Waystone_InventoryControl`, `AtlasMapDeviceUi.Traverse()` |
-| `EndgameMapTask` | In-map execution: boss-rush pathing during `FortressRush`, opportunistic Strongbox/Essence/Shrine/Runes of Aldur handling, `MechanicTracker` post-combat return, and portal/death recovery. | `ExilePather`, `LokiPoe.ObjectManager`, `LokiPoe.LocalData.AreaHash` |
+1. **Campaign Handoff (`Acts 1–6` -> `G_Endgame_Town`)**:
+   - `poe2_1_0_campaign_hooks.json` maps Act 5 (`G5_town`–`G5_16`) -> Act 6 (`G6_town`–`G6_6_2` *Nexus of Nightmare*) -> `G_Endgame_Town` (*The Ziggurat Refuge*).
+   - `Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget()` yields once `Area.IsMap`, `G_Endgame_Town` active, or `G_Endgame_Town` waypoint unlocked; `AtlasProgressionService.IsEndgameUnlocked()` flips `true` and hands off to `EndgameHubUnlockTask`, `MapDeviceTask`, and `EndgameMapTask`.
+2. **Progression Phases**:
+   - Hybrid Progression (`FortressRush` -> pause at **T11 / iLvl 75** `T11Gearing` -> `T15Push` -> `FullFarm`) targeting the redesigned **75-point Core Atlas Passive Tree** (Cardinal Devices removed; *The Arbiter of Divinity* auto-completes remaining Fortress maps) and **4 active Atlas Master passives** (`Doryani`, `Hilda`, `Jado`).
+3. **Waystone Crafting, Mod Gates & Sustain**:
+   - Tier-scaled crafting (`Transmute/Augment` T1–T10; `Alch/Regal+Exalt` T11+), lethal-mod blacklist, Doryani T6/T11/T14 backups, and **`MinWaystoneExplicitModsRequired`** enforcement (`>= 4` explicit mods for Corrupted Nexus).
+4. **Tablets & `1.0.0` Fragment Rule**:
+   - Progression-aware 0–4 Tablet slotting (`MaxPerTabletType = 40`); account for `1.0.0` Fragment drop rule (Pinnacle Fragments no longer scale with Tablet *"increased Waystones found"*).
+5. **In-Map Mechanics, Conquerors & Failable-Map Guards**:
+   - **Runes of Aldur retired** in `1.0.0` (gate `AldursLegacy` execution in `Conquerors of Wraeclast` while keeping `RegisteredRecipes >= 160` intact).
+   - Defer the **6 failable-on-1st-death maps** (*The Jade Isles*, *Sacred Reservoir*, *Derelict Mansion*, *Sealed Vault*, *The Patriarch Halls*, *The Matriarch Halls*) while `DeathTierStepDownMapsRemaining > 0`.
+   - Yield combat/movement whenever `BattlefieldUi.IsOpened` is true; automate `BattlefieldUi`, `MissionsUi`, and `ItemContainerUi` via `0.4.6.10` reflection + `IngameUi` fallback.
 
 ---
 
-## 2. Execution Flow (State Machine)
+## 2. Component-by-Component Gap Analysis & Implementation Plan (All 7 Components)
+
+| # | Stack Component | Status | Concrete Changes & Traceable Symbols |
+| :---: | :--- | :---: | :--- |
+| **1** | **`ForbiddenRitesBot`** (`ForbiddenRitesSuite/ForbiddenRitesBot/`) | **Update** | • **`Task.ConquerorsStronghold.cs`**: Add `ConquerorsSdkBridge` reflection for `BattlefieldUi`, `MissionsUi`, `ItemContainerUi` + `HasActiveConquerorsUi()`. Yield (`return true`) on `BattlefieldUi.IsOpened`; re-capture `TryGetSnapshot` after every `Deploy`/`Move`/`Swap`; never retry `ActionResult.Pending`; one-dispatch cooldowns for `MissionsUi.RecruitmentPanel.Hire()` & `AttackPanel.Attack()` (guard `IsDialogueOpen`); cap `ItemContainerUi.FastMove(localId)` & observe inventory changes (War Provisions 1-item allowance); keep `IngameUi` visual fallback for `0.4.5.104`.<br>• **`Task.AutoAllocatePassives.cs`**: Handle `ChoosePassiveError.AlreadySelected` (and `AllMasteryAlreadyAssigned`) as already-satisfied (`continue`, never `break`), and call `AtlasProgressionService.UpdateCoreAtlasPointsAllocated(...)` from live `AtlasSkillsUi` core node count (75-pt cap).<br>• **`Task.AutoBindSkillBar.cs` & `Task.EngraveUncutGem.cs`**: Replace direct `Skill.CanBeAssignedToSkillBar` & `SkillGemEntry.CanActivate` reads with dual-SDK reflection helpers (fallback `true` on `0.4.5.104`).<br>• **`AtlasProgressionService.cs`**: Add reflection helpers `TryGetIsAccessRequirementMet(AtlasNode)` & `GetMinWaystoneExplicitModsRequired(AtlasNode)`; filter `IsAccessRequirementMet == false`; gate `ExtraAtlasPassiveGranted > 0` on `RemainingCoreAtlasPointsToCap > 0`; add `IsFailableOnFirstDeathMap` (6 maps); add `"Vaal Ruins"`, `"Reliquary Vault"`, and defensive `"Withered Hollow"` alias alongside canonical `"Withered Willow"`.<br>• **`WaystoneManager.cs` & `MapDeviceTask.cs`**: Add `int minExplicitMods = 0` to `SelectBestWaystone` + `GetExplicitModCount(Item)`; detect `OpenNodeInventoryResult.LegendUnavailable` via string check -> `MarkNodeFailed`; enforce `MinWaystoneExplicitModsRequired`; exclude `"Vaal Ruins"` & `"Withered Hollow"` in `FindActiveUncompletedMapPortal`; update `ScoreMasterTileTooltip` for `1.0` passives (`Secrets of the Azmeri`, `Stolen Relics`, `Dam the River`, `Archaic Corruption`, `Stitch the Flesh`, penalize `Head of the Snake` during step-down); support `CanBeSelectedForCruxOfNothingness`.<br>• **`Task.EndgameHubUnlock.cs`**: Add `EndGameRightWaypointType.VaalRuins` & defensive `"Withered Hollow"` alias; keep `CaerTarth` = Ritual & `TheOriginTower` = Divinity.<br>• **`EndgameMapTask.cs`, `Task.TownVendorAndStash.cs`, `Poe2CraftingAndTownLogistics.cs`, `TabletManager.cs`**: Yield on `HasActiveConquerorsUi()` and use `IsReturnToTownButtonShowing`/`ReturnToTown()` reflection fallback in `EndgameMapTask`; use `Enum.TryParse<StashTabAffinitiesEnum>("Relics", ...)` in `Task.TownVendorAndStash.cs` (surgical edit preserving Act 4–5 edits); gate `ReforgingCategory.AldursLegacy` at execution time in `ExecuteReforgingBenchPipelineAsync()` when league is `"Conquerors of Wraeclast"` (keep `RegisteredRecipes >= 160`); adjust `TabletManager.ScoreTablet` for the `1.0.0` Fragment rule. |
+| **2** | **`ForbiddenRitesRoutine`** (`ForbiddenRitesSuite/ForbiddenRitesRoutine/`) | **Update** | • **`ForbiddenRitesRoutine.cs` (`GetBossTacticalProfile`)**: Add PoE2 `1.0` Endgame & Conquerors bosses — **`The Raven Trickster`**, **`The Shackled Horror`** (`MapStronghold`), **`Sevira, Sovereign of Silas`** (`Sevira`), and Conquerors Castle Commanders (`Conqueror`, `CastleBoss`, `StrongholdBoss`) — to the `BossTacticalProfile(34, true, false, true)` endgame ranged-orbit branch alongside `Arbiter of Divinity`. |
+| **3** | **`ForbiddenRitesMover`** (`ForbiddenRitesSuite/ForbiddenRitesMover/`) | **No Changes Needed** | • **Rationale**: `ForbiddenRitesMover.cs` navigates purely via `ExilePather`, `AreaHash` auto-reloads, `ViewportClickNormalizer` (16:9 letterbox clamping), obstacle/door unstuck, and `IsDeliriumFogSprintActive`. It contains zero hardcoded league, tier, or area names and requires no `1.0` Atlas/Conquerors changes. |
+| **4** | **`DPBMcpEval`** (`DPBMcpEval/McpHttpServer.cs`) | **Update** | • **`McpHttpServer.cs` (`BuildHealthPayload`)**: Add dual-SDK reflection probes for `BattlefieldUi.IsOpened`, `MissionsUi.IsOpened`, `ItemContainerUi.IsOpened` (appending to `OpenUIs`), `IsReturnToTownButtonShowing`, and `CoreAtlasPointsAllocated` (`AtlasProgressionService.LastKnownCoreAtlasPointsAllocated`) in `/health` JSON. |
+| **5** | **`Dpb2Supervisor`** (`Dpb2Supervisor/Dpb2Supervisor.Core/`) | **Update** | • **`HealthSnapshot.cs`**: Add `public int CoreAtlasPointsAllocated { get; set; }` (default `0`).<br>• **`SupervisorEvaluator.cs`**: Add `"BattlefieldUi"`, `"MissionsUi"`, and `"ItemContainerUi"` to `ActiveTownWorkUis` and suppress `PositionStuck`, `CombatStall`, `PingPongPathing`, and `TownIdleStall` whenever any Conquerors UI is open (`inTacticalOrDialogUi`), preventing false restarts mid-deployment/stronghold battle. |
+| **6** | **`ForbiddenRitesMarketApp` & Repo Scripts** (`ForbiddenRitesMarketApp/`, `scripts/`) | **Update** | • **`LocalTradeProxyServer.cs`**: Update fallback league strings (lines 99, 110) from `"Runes of Aldur"` to `"Conquerors of Wraeclast"`.<br>• **`scripts/Sync-ExileData.ps1`**: Update default `$League = "Conquerors of Wraeclast"`.<br>• **`scripts/Watch-Dpb2Session.ps1`**: Add `"BattlefieldUi"`, `"MissionsUi"`, `"ItemContainerUi"` across `WatchedUis`/`ActiveTownWorkUis`, `$inDialog`, and the inline Roslyn `/health` fallback query.<br>• **`scripts/Verify-Dpb2Stack.ps1`**: In `-NoDeploy` mode, isolate Gate 2 (`Dpb2Supervisor.Core` + `Dpb2Supervisor.Tests`, staged/Debug app builds, `SkipDeploy=true` for suite/eval), Gate 5, and Gate 6 (`-p:BuildProjectReferences=false` / non-locking output) so live Release EXEs (`Dpb2Supervisor.App.exe`, `ForbiddenRitesMarketApp.exe`) never hit `MSB3021`/`MSB3027` file locks. |
+| **7** | **`pob-redux`** (`%LOCALAPPDATA%\PoB Redux\pob-redux.exe` + PoB2 scripts) | **No Changes Needed** | • **Rationale**: External prebuilt MCP server (`127.0.0.1:7315/mcp`) managed by `Dpb2Supervisor.App` and queried by `PobReduxMcpClient.cs` / `Sync-PobReduxLive.ps1`. Existing `BuildProfiles/Witch_ED_Contagion_Lich_1_0.json` and `scripts/Export-Pob2BuildProfile.ps1` already support PoE2 `1.0.0`. |
+
+---
+
+## 3. Execution Flow (Hideout -> Map Device -> In-Map -> Conquerors -> Exit)
 
 1. **Hideout / Town Prep**:
-   - `WaystoneManager`: Ensure 1+ crafted, non-blacklisted Waystone for target tier; buy Doryani backups at T6/T11/T14.
-   - `TabletManager`: Select 0–4 Tablets based on current phase & City-biome 4th slot availability.
-   - `MapDeviceTask`: `AtlasUi.MoveToNode(targetNode, 20)` → insert Waystone + Tablets → `AtlasMapDeviceUi.Traverse()`.
-2. **In-Map Loop (`EndgameMapTask`)**:
-   - Call `ExilePather.Reload(true)` on `AreaHash` change.
-   - **Boss-Rush Mode** (`FortressRush`): Path toward Map Boss / Precursor Relay; engage Strongboxes, Essences, Shrines, and Runes of Aldur along the path.
-   - **Farm Mode** (`T11Gearing` / `FullFarm`): Clear `MechanicTracker` POIs (Abyss/Breach/Expedition/Ritual/Delirium) and loot all high-priority `WorldItem`s.
-   - **Exit**: Upon Map Boss kill (map completion), portal to Hideout and repeat.
+   - `Task.AutoAllocatePassives`: Allocates Core Atlas (up to `75` pts, syncing `CoreAtlasPointsAllocated`), Masters (up to `4` active), and League trees without breaking on `AlreadySelected`.
+   - `WaystoneManager`: Selects/crafts non-lethal Waystone matching `targetNode`'s `MinWaystoneExplicitModsRequired` (e.g., `>= 4` for Corrupted Nexus), defers 6 failable-on-1st-death maps during `DeathTierStepDownMapsRemaining > 0`, buys Doryani backups.
+   - `TabletManager`: Selects 0–4 Tablets (`MaxPerTabletType = 40`), weighting Boss/Rarity/Quantity/PackSize/Omens under the `1.0` Fragment rule.
+   - `MapDeviceTask`: Checks `AtlasNode.IsAccessRequirementMet != false`, calls `AtlasUi.MoveToNode(targetNode, 20)`, handles `OpenNodeInventoryResult.LegendUnavailable` cleanly by rotating nodes, prioritizes `CanBeSelectedForCruxOfNothingness` when active, slots Waystone + Tablets, and calls `AtlasMapDeviceUi.Traverse()`.
+2. **In-Map & Conquerors Loop**:
+   - Yield immediately (`return true`) if `ConquerorsStrongholdTask.HasActiveConquerorsUi()` (`BattlefieldUi` / `MissionsUi` / `ItemContainerUi`); execute `Snapshot`-verified tactical deployment / one-dispatch `Hire`/`Attack` / capped `FastMove` with `0.4.5.104` visual fallback.
+   - `ExilePather.Reload(true)` on `AreaHash` change; `EndgameMapTask` executes `FortressRush` vs `FullFarm` (`MechanicTracker` POIs, Breach Hives, Delirium Mirror/EndButton, Expedition, Abyss, Ritual, Vaal Temple), exiting via portal, `/hideout`, or `ReturnToTown()` reflection fallback.
 
 ---
 
-## 3. Safety & Verification Checklist
+## 4. Safety, Dual-SDK & Non-Disruptive Verification Checklist
 
-- [ ] **No `Thread.Sleep` / `Task.Run`** in any task; use `await Coroutine.Yield()` / `Coroutine.Sleep(...)`.
-- [ ] **In-Game & Hook Guards** before all `LokiPoe.Me` / input calls.
+- [ ] **No `Thread.Sleep` / `Task.Run`** in any `ForbiddenRitesSuite` task; use `await Coroutine.Yield()` / `Coroutine.Sleep(...)` and `Stopwatch` cooldowns.
+- [ ] **In-Game & Hook Guards** before all `LokiPoe.Me` / input calls (`Test-R1Boundary.ps1` clean).
 - [ ] **Resistance Penalty Floor**: Validate 75% elemental resist cap against `-60%` endgame Area-Level penalty.
-- [ ] **Build & Deploy**: Compile with `Compile-Dpb2Extension.ps1 -SolutionRoot "ForbiddenRitesSuite"` targeting `extracted/DPB2_0.4.5.104`.
+- [ ] **Dual-SDK Build**: Both `DPB2_Live` (`0.4.6.10`) and `extracted\DPB2_0.4.5.104` compile with `0` errors (`-p:SkipDeploy=true`).
+- [ ] **Live-Safe Stack Verification**: `scripts\Verify-Dpb2Stack.ps1 -NoDeploy`, `Dpb2Supervisor.Tests`, `ForbiddenRitesSuite.Tests`, `Test-WatchDpb2Session.ps1`, and `EmpiricalTests` pass without disrupting running `PathOfExile.exe` / `DreamPoeBot.exe` / `Dpb2Supervisor.App.exe` / `ForbiddenRitesMarketApp.exe`.

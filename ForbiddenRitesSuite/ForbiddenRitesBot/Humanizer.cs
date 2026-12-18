@@ -84,6 +84,14 @@ namespace ForbiddenRitesBot
         public static (int X, int Y) TranslateViewportToWindow(int viewportX, int viewportY, int windowWidth, int windowHeight)
             => NormalizeViewportCoordinate(viewportX, viewportY, windowWidth, windowHeight, coordinateIsViewportRelative: true);
 
+        public static (int X, int Y) NormalizeWorldToScreenCoordinate(
+            int rawX,
+            int rawY,
+            int windowWidth,
+            int windowHeight,
+            bool coordinateIsViewportRelative = false)
+            => NormalizeViewportCoordinate(rawX, rawY, windowWidth, windowHeight, coordinateIsViewportRelative);
+
         public static (int ScreenX, int ScreenY) NormalizeClientScreenCoordinate(
             int screenX,
             int screenY,
@@ -130,7 +138,7 @@ namespace ForbiddenRitesBot
         [DllImport("user32.dll")]
         private static extern bool ClientToScreen(IntPtr hWnd, ref WinPoint lpPoint);
 
-        private static bool TryGetPoeClientBounds(out int originX, out int originY, out int width, out int height)
+        internal static bool TryGetPoeClientBounds(out int originX, out int originY, out int width, out int height)
         {
             originX = 0;
             originY = 0;
@@ -214,6 +222,41 @@ namespace ForbiddenRitesBot
             return baseVal + Random.Shared.Next(-plusMinus, plusMinus + 1);
         }
 
+        public static (int X, int Y) NormalizeWorldToScreenForClient(
+            int rawX,
+            int rawY,
+            bool coordinateIsViewportRelative = false)
+        {
+            if (TryGetPoeClientBounds(out _, out _, out int cw, out int ch))
+                return ViewportClickNormalizer.NormalizeWorldToScreenCoordinate(rawX, rawY, cw, ch, coordinateIsViewportRelative);
+            return (rawX, rawY);
+        }
+
+        public static ((int TargetX, int TargetY) TargetClient, (int StartX, int StartY) StartClient)
+            NormalizeClientClickWithCursorOrigin(
+                int targetClientX,
+                int targetClientY,
+                int cursorScreenX,
+                int cursorScreenY,
+                int clientOriginScreenX,
+                int clientOriginScreenY,
+                int clientWidth,
+                int clientHeight)
+        {
+            // Convert desktop screen cursor coordinates to PoE2 client window coordinates,
+            // and clamp target clicks only to full client bounds [0..clientWidth-1] x [0..clientHeight-1]
+            // so left/right-docked 2D UI panels on ultrawide monitors (e.g. StashUi at X < 440) are never shifted inward.
+            // (3D WorldToScreen projections normalize separately via NormalizeWorldToScreenForClient.)
+            int startClientX = cursorScreenX - clientOriginScreenX;
+            int startClientY = cursorScreenY - clientOriginScreenY;
+            if (clientWidth <= 0 || clientHeight <= 0)
+                return ((targetClientX, targetClientY), (startClientX, startClientY));
+
+            int clampedX = Math.Clamp(targetClientX, 0, clientWidth - 1);
+            int clampedY = Math.Clamp(targetClientY, 0, clientHeight - 1);
+            return ((clampedX, clampedY), (startClientX, startClientY));
+        }
+
         /// <summary>
         /// Glides the mouse along a 4-8 step curved quadratic Bezier path with slight jitter,
         /// clicks LMB at the jittered target, and waits 45-105ms.
@@ -223,14 +266,18 @@ namespace ForbiddenRitesBot
             int jx = jitterPx > 0 ? JitterInt(x, jitterPx) : x;
             int jy = jitterPx > 0 ? JitterInt(y, jitterPx) : y;
 
-            if (TryGetPoeClientBounds(out _, out _, out int cw, out int ch))
-            {
-                (jx, jy) = ViewportClickNormalizer.ClampToActiveViewport(jx, jy, cw, ch);
-            }
-
             var start = Cursor.Position;
             int sx = start.X;
             int sy = start.Y;
+
+            if (TryGetPoeClientBounds(out int originX, out int originY, out int cw, out int ch))
+            {
+                var normalized = NormalizeClientClickWithCursorOrigin(jx, jy, start.X, start.Y, originX, originY, cw, ch);
+                jx = normalized.TargetClient.TargetX;
+                jy = normalized.TargetClient.TargetY;
+                sx = normalized.StartClient.StartX;
+                sy = normalized.StartClient.StartY;
+            }
 
             double dx = jx - sx;
             double dy = jy - sy;

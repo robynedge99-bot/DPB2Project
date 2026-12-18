@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -48,10 +49,56 @@ public sealed class ProcessLifecycleManager
     public Task<bool> StopBotAsync(CancellationToken ct = default) =>
         _mcp.StopBotAsync(ct);
 
-    public async Task SoftRestartBotAsync(CancellationToken ct = default)
+    private static readonly TimeSpan DefaultSoftStopTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DefaultSoftStopPollInterval = TimeSpan.FromMilliseconds(150);
+
+    public Task SoftRestartBotAsync(CancellationToken ct = default) =>
+        SoftRestartBotAsync(DefaultSoftStopTimeout, DefaultSoftStopPollInterval, ct);
+
+    public async Task SoftRestartBotAsync(
+        TimeSpan stopTimeout,
+        TimeSpan pollInterval,
+        CancellationToken ct = default)
     {
         await _mcp.StopBotAsync(ct).ConfigureAwait(false);
-        await Task.Delay(1000, ct).ConfigureAwait(false);
+
+        var timeout = stopTimeout < TimeSpan.Zero ? TimeSpan.Zero : stopTimeout;
+        var interval = pollInterval <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(50) : pollInterval;
+        var sw = Stopwatch.StartNew();
+
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            HealthSnapshot? health = null;
+            try
+            {
+                health = await _mcp.GetHealthAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                health = null;
+            }
+
+            if (health is { BotRunning: false })
+            {
+                break;
+            }
+
+            var remaining = timeout - sw.Elapsed;
+            if (remaining <= TimeSpan.Zero)
+            {
+                break;
+            }
+
+            var delay = remaining < interval ? remaining : interval;
+            await Task.Delay(delay, ct).ConfigureAwait(false);
+        }
+
         await _mcp.StartBotAsync(ct).ConfigureAwait(false);
     }
 

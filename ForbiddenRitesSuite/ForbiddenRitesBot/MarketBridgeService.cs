@@ -65,6 +65,7 @@ namespace ForbiddenRitesSuite.Bot
         public int EffectiveGoldReserveFloor { get; set; }
         public string ActiveBuildProfile { get; set; } = string.Empty;
         public string ActiveBuildStage { get; set; } = string.Empty;
+        public string PreferredArmourDefense { get; set; } = string.Empty;
         public bool EternalLifeAllocated { get; set; }
         public bool ChaosInoculationAllocated { get; set; }
         public Dictionary<string, Dictionary<string, double>> ActiveSlotMinGates { get; set; } = new Dictionary<string, Dictionary<string, double>>(StringComparer.OrdinalIgnoreCase);
@@ -595,6 +596,28 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        private static string TryGetItemClass(Item item)
+        {
+            if (item == null || !item.IsValid)
+                return null;
+            try
+            {
+                return item.Class;
+            }
+            catch (NullReferenceException)
+            {
+                return null;
+            }
+            catch (InvalidDataException)
+            {
+                return null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         public static void RefreshSnapshotTick(ForbiddenRitesSettings settings, bool force = false)
         {
             if (!force && SnapshotSw.ElapsedMilliseconds < 3000)
@@ -637,34 +660,40 @@ namespace ForbiddenRitesSuite.Bot
 
                 var activeProfile = Poe2BuildProfileEngine.GetActiveProfile(settings);
                 var activeStage = Poe2BuildProfileEngine.GetActiveStage(settings);
+                var mainHandEquipped = LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryMainHand?.Inventory?.Items?.FirstOrDefault();
                 var offHandEquipped = LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryOffHand?.Inventory?.Items?.FirstOrDefault();
-                string offHandTradeCategory = (offHandEquipped != null && offHandEquipped.IsValid && offHandEquipped.Class != null &&
-                                               offHandEquipped.Class.Contains("Focus", StringComparison.OrdinalIgnoreCase))
-                    ? "armour.focus"
-                    : (offHandEquipped != null && offHandEquipped.IsValid && offHandEquipped.Class != null &&
-                       offHandEquipped.Class.Contains("Sceptre", StringComparison.OrdinalIgnoreCase))
-                        ? "weapon.sceptre"
-                        : (activeStage?.SlotMinGates != null && activeStage.SlotMinGates.ContainsKey("Focus")
-                            ? "armour.focus"
-                            : "weapon.sceptre");
+
+                string mainHandClass = TryGetItemClass(mainHandEquipped);
+                string offHandClass = TryGetItemClass(offHandEquipped);
+
+                string mainHandTradeCategory = Poe2BuildProfileEngine.ResolveSlotTradeCategory(
+                    "PrimaryMainHand", mainHandClass, activeProfile, activeStage);
+                string offHandTradeCategory = Poe2BuildProfileEngine.ResolveSlotTradeCategory(
+                    "PrimaryOffHand", offHandClass, activeProfile, activeStage);
+
+                bool isGiantsBlood = false;
+                try { isGiantsBlood = Poe2LootTriageEngine.IsGiantsBloodAllocated(); } catch { }
 
                 var slotsToInspect = new (string SlotName, string TradeCategory, Item Equipped)[]
                 {
-                    ("PrimaryMainHand", "weapon.wand", LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryMainHand?.Inventory?.Items?.FirstOrDefault()),
+                    ("PrimaryMainHand", mainHandTradeCategory, mainHandEquipped),
                     ("PrimaryOffHand", offHandTradeCategory, offHandEquipped),
-                    ("Boots", "armour.boots", LokiPoe.InGameState.InventoryUi.InventoryControl_Boots?.Inventory?.Items?.FirstOrDefault()),
-                    ("Chest", "armour.chest", LokiPoe.InGameState.InventoryUi.InventoryControl_Chest?.Inventory?.Items?.FirstOrDefault()),
-                    ("Head", "armour.helmet", LokiPoe.InGameState.InventoryUi.InventoryControl_Head?.Inventory?.Items?.FirstOrDefault()),
-                    ("Gloves", "armour.gloves", LokiPoe.InGameState.InventoryUi.InventoryControl_Gloves?.Inventory?.Items?.FirstOrDefault()),
-                    ("Neck", "accessory.amulet", LokiPoe.InGameState.InventoryUi.InventoryControl_Neck?.Inventory?.Items?.FirstOrDefault()),
-                    ("Belt", "accessory.belt", LokiPoe.InGameState.InventoryUi.InventoryControl_Belt?.Inventory?.Items?.FirstOrDefault()),
-                    ("LeftRing", "accessory.ring", LokiPoe.InGameState.InventoryUi.InventoryControl_LeftRing?.Inventory?.Items?.FirstOrDefault()),
-                    ("RightRing", "accessory.ring", LokiPoe.InGameState.InventoryUi.InventoryControl_RightRing?.Inventory?.Items?.FirstOrDefault())
+                    ("Boots", Poe2BuildProfileEngine.ResolveSlotTradeCategory("Boots", null, activeProfile, activeStage), LokiPoe.InGameState.InventoryUi.InventoryControl_Boots?.Inventory?.Items?.FirstOrDefault()),
+                    ("Chest", Poe2BuildProfileEngine.ResolveSlotTradeCategory("Chest", null, activeProfile, activeStage), LokiPoe.InGameState.InventoryUi.InventoryControl_Chest?.Inventory?.Items?.FirstOrDefault()),
+                    ("Head", Poe2BuildProfileEngine.ResolveSlotTradeCategory("Head", null, activeProfile, activeStage), LokiPoe.InGameState.InventoryUi.InventoryControl_Head?.Inventory?.Items?.FirstOrDefault()),
+                    ("Gloves", Poe2BuildProfileEngine.ResolveSlotTradeCategory("Gloves", null, activeProfile, activeStage), LokiPoe.InGameState.InventoryUi.InventoryControl_Gloves?.Inventory?.Items?.FirstOrDefault()),
+                    ("Neck", Poe2BuildProfileEngine.ResolveSlotTradeCategory("Neck", null, activeProfile, activeStage), LokiPoe.InGameState.InventoryUi.InventoryControl_Neck?.Inventory?.Items?.FirstOrDefault()),
+                    ("Belt", Poe2BuildProfileEngine.ResolveSlotTradeCategory("Belt", null, activeProfile, activeStage), LokiPoe.InGameState.InventoryUi.InventoryControl_Belt?.Inventory?.Items?.FirstOrDefault()),
+                    ("LeftRing", Poe2BuildProfileEngine.ResolveSlotTradeCategory("LeftRing", null, activeProfile, activeStage), LokiPoe.InGameState.InventoryUi.InventoryControl_LeftRing?.Inventory?.Items?.FirstOrDefault()),
+                    ("RightRing", Poe2BuildProfileEngine.ResolveSlotTradeCategory("RightRing", null, activeProfile, activeStage), LokiPoe.InGameState.InventoryUi.InventoryControl_RightRing?.Inventory?.Items?.FirstOrDefault())
                 };
 
                 var slotSnapshots = new List<EquippedSlotSnapshot>();
                 foreach (var s in slotsToInspect)
                 {
+                    if (string.IsNullOrWhiteSpace(s.TradeCategory))
+                        continue;
+
                     var eq = s.Equipped;
                     double eqScore = eq != null && eq.IsValid ? Poe2LootTriageEngine.ComputeWitchWeightedScore(eq) : 0.0;
                     int eqStr = Poe2LootTriageEngine.GetStatSumMatching(eq, "Strength");
@@ -672,7 +701,17 @@ namespace ForbiddenRitesSuite.Bot
                     int eqInt = Poe2LootTriageEngine.GetStatSumMatching(eq, "Intelligence");
                     int eqSpirit = eq != null && eq.IsValid ? Poe2LootTriageEngine.GetItemSpiritContribution(eq) : 0;
                     var eqEleRes = eq != null && eq.IsValid ? Poe2LootTriageEngine.GetItemElementalResistances(eq) : (Fire: 0, Cold: 0, Lightning: 0);
-                    int eqResist = Poe2LootTriageEngine.GetStatSumMatching(eq, "Resistance");
+                    int eqResist = Math.Max(
+                        Poe2LootTriageEngine.GetStatSumMatching(eq, "Resistance"),
+                        eqEleRes.Fire + eqEleRes.Cold + eqEleRes.Lightning);
+
+                    int rawMaxStr = Math.Max(0, totalStr - eqStr);
+                    int rawMaxDex = Math.Max(0, totalDex - eqDex);
+                    int rawMaxInt = Math.Max(0, totalInt - eqInt);
+                    bool applyGiantsBlood = isGiantsBlood && Poe2BuildProfileEngine.IsMartialWeaponCategory(s.TradeCategory);
+                    int maxUsableStr = applyGiantsBlood ? rawMaxStr / 3 : rawMaxStr;
+                    int maxUsableDex = applyGiantsBlood ? rawMaxDex / 3 : rawMaxDex;
+                    int maxUsableInt = applyGiantsBlood ? rawMaxInt / 3 : rawMaxInt;
 
                     var statLines = new List<string>();
                     if (eq != null && eq.IsValid && eq.Stats != null)
@@ -698,9 +737,9 @@ namespace ForbiddenRitesSuite.Bot
                         GrantedFireRes = eqEleRes.Fire,
                         GrantedColdRes = eqEleRes.Cold,
                         GrantedLightningRes = eqEleRes.Lightning,
-                        MaxUsableStr = Math.Max(0, totalStr - eqStr),
-                        MaxUsableDex = Math.Max(0, totalDex - eqDex),
-                        MaxUsableInt = Math.Max(0, totalInt - eqInt),
+                        MaxUsableStr = maxUsableStr,
+                        MaxUsableDex = maxUsableDex,
+                        MaxUsableInt = maxUsableInt,
                         RequiredMinSpirit = Math.Max(0, eqSpirit - spFree),
                         RequiredMinTotalResist = charLevel >= 20 && eqResist > 15 ? eqResist - 10 : 0,
                         StatLines = statLines
@@ -771,6 +810,7 @@ namespace ForbiddenRitesSuite.Bot
                     EffectiveGoldReserveFloor = effectiveGoldFloor,
                     ActiveBuildProfile = activeProfile?.ProfileName ?? string.Empty,
                     ActiveBuildStage = activeStage?.StageName ?? string.Empty,
+                    PreferredArmourDefense = activeStage?.PreferredArmourDefense ?? string.Empty,
                     EternalLifeAllocated = eternalLifeAllocated,
                     ChaosInoculationAllocated = ciAllocated,
                     ActiveSlotMinGates = activeSlotMinGates,

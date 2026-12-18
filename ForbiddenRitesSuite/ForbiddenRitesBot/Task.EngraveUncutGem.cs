@@ -42,6 +42,25 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly HashSet<int> _unusableUncutGemIds = new HashSet<int>();
         internal static bool IsCutGemFailedToSocket(string gemName) => !string.IsNullOrEmpty(gemName) && _failedCutGemNames.Contains(gemName);
         internal static bool IsUncutGemUnusable(int localId) => _unusableUncutGemIds.Contains(localId);
+
+        private static readonly System.Reflection.PropertyInfo SkillGemEntryCanActivateProp =
+            typeof(LokiPoe.InGameState.SkillGemPanelUi.SkillGemEntry).GetProperty("CanActivate", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+
+        public static bool SafeCanActivateGemEntry(object entry)
+        {
+            if (entry == null)
+                return false;
+            if (SkillGemEntryCanActivateProp == null)
+                return true; // Fallback on DPB2 0.4.5.104 where CanActivate is absent
+            try
+            {
+                return SkillGemEntryCanActivateProp.GetValue(entry) is bool b ? b : true;
+            }
+            catch
+            {
+                return true;
+            }
+        }
         private static readonly HashSet<string> _cachedSocketedGemNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private static readonly HashSet<string> _cachedSocketedSupportGemNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private sealed class CachedHostGemInfo
@@ -2912,7 +2931,7 @@ namespace ForbiddenRitesSuite.Bot
                     bool isActive = false;
                     try
                     {
-                        canToggle = entry.CanToggle && entry.CanActivate;
+                        canToggle = entry.CanToggle && SafeCanActivateGemEntry(entry);
                         isActive = entry.IsActive == true;
                     }
                     catch { continue; }

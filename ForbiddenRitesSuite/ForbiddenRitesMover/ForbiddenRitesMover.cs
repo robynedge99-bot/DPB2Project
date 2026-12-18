@@ -228,6 +228,149 @@ namespace ForbiddenRitesSuite.Mover
         private float _lastSteerDirY;
         private int _consecutiveSharpTurnTicks;
 
+        public sealed class DestinationStallState
+        {
+            public uint AreaHash { get; set; }
+            public Vector2i Destination { get; set; }
+            public Vector2i LastStallPos { get; set; }
+            public int StallCount { get; set; }
+            public long LastStallMs { get; set; }
+        }
+
+        private const float DestinationStallClusterRadius = 35f;
+        private const long DestinationStallWindowMs = 25000L;
+        private const int DestinationStallPerturbThreshold = 2;
+        private const int DestinationStallBlacklistThreshold = 3;
+        private const int MaxDestinationStallEntries = 32;
+        private static readonly List<DestinationStallState> _destinationStalls = new List<DestinationStallState>();
+        private static readonly Stopwatch _destinationStallClock = Stopwatch.StartNew();
+        private readonly Stopwatch _stallBlacklistLogSw = new Stopwatch();
+
+        public static void ClearDestinationStallsForTests()
+        {
+            _destinationStalls.Clear();
+            try
+            {
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_LastGlobalStall", null);
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_DestinationStallFeedback", null);
+            }
+            catch { }
+        }
+
+        public static int RecordDestinationStall(
+            uint areaHash,
+            Vector2i myPosition,
+            Vector2i destination,
+            long? nowMsOverride = null)
+        {
+            if (destination == Vector2i.Zero)
+                return 0;
+
+            long nowMs = nowMsOverride ?? _destinationStallClock.ElapsedMilliseconds;
+            _destinationStalls.RemoveAll(s =>
+                (nowMs - s.LastStallMs) >= DestinationStallWindowMs ||
+                (nowMs - s.LastStallMs) < 0L);
+
+            for (int i = 0; i < _destinationStalls.Count; i++)
+            {
+                var existing = _destinationStalls[i];
+                if (existing.AreaHash == areaHash && existing.Destination.Distance(destination) <= DestinationStallClusterRadius)
+                {
+                    existing.StallCount++;
+                    existing.LastStallPos = myPosition;
+                    existing.LastStallMs = nowMs;
+                    return existing.StallCount;
+                }
+            }
+
+            if (_destinationStalls.Count >= MaxDestinationStallEntries)
+                _destinationStalls.RemoveAt(0);
+
+            _destinationStalls.Add(new DestinationStallState
+            {
+                AreaHash = areaHash,
+                Destination = destination,
+                LastStallPos = myPosition,
+                StallCount = 1,
+                LastStallMs = nowMs
+            });
+            return 1;
+        }
+
+        public static int GetDestinationStallCount(
+            uint areaHash,
+            Vector2i destination,
+            long? nowMsOverride = null)
+        {
+            if (destination == Vector2i.Zero)
+                return 0;
+
+            long nowMs = nowMsOverride ?? _destinationStallClock.ElapsedMilliseconds;
+            _destinationStalls.RemoveAll(s =>
+                (nowMs - s.LastStallMs) >= DestinationStallWindowMs ||
+                (nowMs - s.LastStallMs) < 0L);
+
+            for (int i = 0; i < _destinationStalls.Count; i++)
+            {
+                var s = _destinationStalls[i];
+                if (s.AreaHash == areaHash && s.Destination.Distance(destination) <= DestinationStallClusterRadius)
+                    return s.StallCount;
+            }
+            return 0;
+        }
+
+        public static bool IsDestinationStallBlacklisted(
+            uint areaHash,
+            Vector2i destination,
+            long? nowMsOverride = null)
+        {
+            return GetDestinationStallCount(areaHash, destination, nowMsOverride) >= DestinationStallBlacklistThreshold;
+        }
+
+        public static bool TryComputePerturbedDestination(
+            Vector2i myPosition,
+            Vector2i destination,
+            int stallCount,
+            Func<Vector2i, bool> isValidCandidate,
+            out Vector2i perturbed)
+        {
+            perturbed = Vector2i.Zero;
+            if (stallCount < DestinationStallPerturbThreshold || destination == Vector2i.Zero)
+                return false;
+
+            float dx = destination.X - myPosition.X;
+            float dy = destination.Y - myPosition.Y;
+            float dist = (float)Math.Sqrt((double)dx * dx + (double)dy * dy);
+            if (dist <= 24f)
+                return false;
+
+            double baseAngle = Math.Atan2(dy, dx);
+            int sign = (stallCount % 2 == 0) ? 1 : -1;
+            double[] angleOffsetsDeg = { 45.0 * sign, -45.0 * sign, 75.0 * sign, -75.0 * sign, 105.0 * sign, -105.0 * sign };
+            float primaryRadius = Math.Clamp(dist * 0.55f, 36f, 90f);
+            float[] radii = { primaryRadius, 45f };
+
+            foreach (float radius in radii)
+            {
+                foreach (double deg in angleOffsetsDeg)
+                {
+                    double ang = baseAngle + deg * (Math.PI / 180.0);
+                    var cand = new Vector2i(
+                        myPosition.X + (int)Math.Round(Math.Cos(ang) * radius),
+                        myPosition.Y + (int)Math.Round(Math.Sin(ang) * radius));
+                    if (cand == Vector2i.Zero || cand.Distance(destination) <= 8f)
+                        continue;
+                    if (isValidCandidate == null || isValidCandidate(cand))
+                    {
+                        perturbed = cand;
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
         public string Name => "ForbiddenRitesMover";
         public string Description => "Path of Exile 2 ExilePather campaign & endgame mover with automatic AreaHash reload, door handling, and stuck recovery.";
         public string Author => "Antigravity";
@@ -281,6 +424,7 @@ namespace ForbiddenRitesSuite.Mover
             _hasLastSteerDir = false;
             _consecutiveSharpTurnTicks = 0;
             _isMoving = false;
+            ClearDestinationStallsForTests();
             SetSprintState(false);
             EnsurePatherReady();
 
@@ -346,10 +490,11 @@ namespace ForbiddenRitesSuite.Mover
             _findPathFailSw.Reset();
             _consecutiveFindPathFails = 0;
             _postDodgeGuardSw.Reset();
+            ClearDestinationStallsForTests();
             try
             {
                 if (LokiPoe.ProcessHookManager.IsEnabled)
-                    ResetMoveAndSprintState();
+                    ReleaseAllKeysOnShutdown();
                 else
                 {
                     _isMoving = false;
@@ -441,6 +586,19 @@ namespace ForbiddenRitesSuite.Mover
             _isMoving = false;
         }
 
+        private static void ReleaseAllKeysOnShutdown()
+        {
+            ResetMoveAndSprintState();
+            try
+            {
+                LokiPoe.Input.ResetKeysState();
+                typeof(LokiPoe.Input)
+                    .GetMethod("ReleaseAllKeys", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+                    ?.Invoke(null, null);
+            }
+            catch { }
+        }
+
         private void EnsurePatherReady()
         {
             if (!LokiPoe.IsInGame || LokiPoe.Me == null)
@@ -480,6 +638,8 @@ namespace ForbiddenRitesSuite.Mover
                             AppDomain.CurrentDomain.SetData("ForbiddenRites_ExilePatherAreaHash", currentHash);
                     }
                     AppDomain.CurrentDomain.SetData("ForbiddenRites_LastGlobalStall", null);
+                    AppDomain.CurrentDomain.SetData("ForbiddenRites_DestinationStallFeedback", null);
+                    _destinationStalls.RemoveAll(s => s.AreaHash != currentHash);
                     bool isZoneTransition = _lastAreaHash != 0 && currentHash != _lastAreaHash;
                     _lastAreaHash = currentHash;
                     _patherLoaded = true;
@@ -551,6 +711,47 @@ namespace ForbiddenRitesSuite.Mover
 
             var settings = ForbiddenRitesMoverSettings.Instance;
             Vector2i myPosition = LokiPoe.MyPosition;
+
+            uint currentAreaHash = 0;
+            try { currentAreaHash = LokiPoe.LocalData.AreaHash; } catch { }
+            int destStallCount = GetDestinationStallCount(currentAreaHash, destination);
+            if (destStallCount >= DestinationStallBlacklistThreshold && myPosition.Distance(destination) > 16f)
+            {
+                if (!_stallBlacklistLogSw.IsRunning || _stallBlacklistLogSw.ElapsedMilliseconds >= 2000)
+                {
+                    _stallBlacklistLogSw.Restart();
+                    Log.WarnFormat("[ForbiddenRitesMover] Destination {0} blacklisted after {1} stalls (pos={2}, caller={3}); returning false.",
+                        destination, destStallCount, myPosition, GetMoverCallerName());
+                }
+                ResetMoveAndSprintState();
+                return false;
+            }
+
+            Vector2i pathDestination = destination;
+            if (destStallCount >= DestinationStallPerturbThreshold && myPosition.Distance(destination) > 30f &&
+                TryComputePerturbedDestination(
+                    myPosition,
+                    destination,
+                    destStallCount,
+                    cand =>
+                    {
+                        try
+                        {
+                            var w = ExilePather.IsWalkable(cand) ? cand : ExilePather.FastWalkablePositionFor(cand, 18, true);
+                            return w != Vector2i.Zero && ExilePather.PathExistsBetween(myPosition, w);
+                        }
+                        catch { return false; }
+                    },
+                    out Vector2i perturbedDest))
+            {
+                try
+                {
+                    var w = ExilePather.IsWalkable(perturbedDest) ? perturbedDest : ExilePather.FastWalkablePositionFor(perturbedDest, 18, true);
+                    if (w != Vector2i.Zero)
+                        pathDestination = w;
+                }
+                catch { }
+            }
 
             if (!_telemetrySw.IsRunning || (_telemetrySw.ElapsedMilliseconds >= 4000 && myPosition.Distance(destination) > 15f && destination.Distance(_lastTelemetryDest) >= 25f))
             {
@@ -720,7 +921,7 @@ namespace ForbiddenRitesSuite.Mover
 
             bool needNewPath =
                 _currentCmd.Path == null ||
-                _lastRequestedDest != destination ||
+                (_lastRequestedDest != destination && _lastRequestedDest != pathDestination) ||
                 !_pathRefreshSw.IsRunning ||
                 _pathRefreshSw.ElapsedMilliseconds > settings.PathRefreshRateMs ||
                 _currentCmd.Path.Count == 0 ||
@@ -732,12 +933,16 @@ namespace ForbiddenRitesSuite.Mover
                 if (startPos == Vector2i.Zero)
                     startPos = myPosition;
 
-                _currentCmd = ExilePather.FindPath(startPos, destination, true, 18);
+                _currentCmd = ExilePather.FindPath(startPos, pathDestination, true, 18);
+                if ((!_currentCmd.Success || _currentCmd.Path == null || _currentCmd.Path.Count == 0) && pathDestination != destination)
+                {
+                    _currentCmd = ExilePather.FindPath(startPos, destination, true, 18);
+                }
                 if (!_currentCmd.Success || _currentCmd.Path == null || _currentCmd.Path.Count == 0)
                 {
                     // Fallback: try FastWalkablePositionFor destination
-                    Vector2i walkableDest = ExilePather.FastWalkablePositionFor(destination, 25, true);
-                    if (walkableDest != Vector2i.Zero && walkableDest != destination)
+                    Vector2i walkableDest = ExilePather.FastWalkablePositionFor(pathDestination, 25, true);
+                    if (walkableDest != Vector2i.Zero && walkableDest != pathDestination)
                     {
                         _currentCmd = ExilePather.FindPath(startPos, walkableDest, true, 18);
                     }
@@ -1560,6 +1765,28 @@ namespace ForbiddenRitesSuite.Mover
                 repathTarget = _currentCmd.Path[0];
             }
             AddTemporaryRepathBlock(myPosition, repathTarget);
+            if (destination != Vector2i.Zero && destination != repathTarget)
+                AddTemporaryRepathBlock(myPosition, destination);
+
+            uint stallAreaHash = 0;
+            try { stallAreaHash = LokiPoe.LocalData.AreaHash; } catch { }
+            int destStallCount = RecordDestinationStall(stallAreaHash, myPosition, destination);
+            try
+            {
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_LastGlobalStall",
+                    $"{stallAreaHash}|{myPosition.X},{myPosition.Y}|{destination.X},{destination.Y}");
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_DestinationStallFeedback",
+                    $"{stallAreaHash}|{myPosition.X},{myPosition.Y}|{destination.X},{destination.Y}|{destStallCount}");
+            }
+            catch { }
+            if (destStallCount >= DestinationStallPerturbThreshold)
+            {
+                _currentCmd = default;
+                _lastRequestedDest = Vector2i.Zero;
+                Log.WarnFormat("[ForbiddenRitesMover] Destination stall #{0} for dest={1} near {2} (area=0x{3:X}); {4}.",
+                    destStallCount, destination, myPosition, stallAreaHash,
+                    destStallCount >= DestinationStallBlacklistThreshold ? "blacklisting destination" : "perturbing approach");
+            }
 
             if (_lastRecoveryPos != Vector2i.Zero && myPosition.Distance(_lastRecoveryPos) <= 28f && _repeatRecoverySw.ElapsedMilliseconds <= 20000)
                 _repeatRecoveryCount++;

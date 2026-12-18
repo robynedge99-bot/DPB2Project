@@ -39,11 +39,11 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
         private int _vendorDialogOpenAttempts;
         private static readonly Regex TownVendorExclusionRegex = new Regex(
-            @"\b(Bench|Salvage|Salvaging|Stash|Waypoint|Reforging|Forgemaster|Disenchant|Disenchanting|Well|Altar|Portal|Journal|Map|Makoru|Kanu|Hooded)\b",
+            @"\b(Bench|Salvage|Salvaging|Stash|Waypoint|Reforging|Forgemaster|Disenchant|Disenchanting|Well|Altar|Portal|Journal|Map|Makoru|Kanu|Hooded|Varric)\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
         private static readonly Regex TownVendorNameRegex = new Regex(
-            @"\b(Renly|Una|Finn|Shambrin|Zarka|Risu|Oswald|Servi|Alva|Rog|Tujen|Dannig|Ange|Hilda|Delwyn|Doryani|Trader|Faustus|Vendor|Blacksmith|Jeweller|Armourer|Weaponsmith|Shop)\b",
+            @"\b(Renly|Una|Finn|Shambrin|Zarka|Risu|Oswald|Servi|Alva|Rog|Tujen|Dannig|Ange|Hilda|Delwyn|Doryani|Cedrus|Elwynian|Zolin|Zelina|Trader|Faustus|Vendor|Blacksmith|Jeweller|Armourer|Weaponsmith|Shop)\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
         public static bool IsTownVendorNpcName(string name)
@@ -263,7 +263,67 @@ namespace ForbiddenRitesSuite.Bot
         private readonly HashSet<int> _failedVendorItemIds = new HashSet<int>();
         private readonly HashSet<int> _failedVendorNpcIds = new HashSet<int>();
         private int _lastInteractedVendorNpcId;
-        private int _pendingVendorDialogNpcId;
+        private static readonly Stopwatch _pendingVendorDialogSw = new Stopwatch();
+        public const long PendingVendorDialogTimeoutMs = 15000;
+        public static int PendingVendorDialogNpcId { get; private set; }
+        public static string PendingVendorDialogNpcName { get; private set; } = string.Empty;
+
+        public static void SetPendingVendorDialog(int npcId, string npcName = null)
+        {
+            PendingVendorDialogNpcId = npcId;
+            PendingVendorDialogNpcName = npcName ?? string.Empty;
+            if (npcId != 0)
+                _pendingVendorDialogSw.Restart();
+            else
+                _pendingVendorDialogSw.Reset();
+        }
+
+        public static void ClearPendingVendorDialog()
+        {
+            PendingVendorDialogNpcId = 0;
+            PendingVendorDialogNpcName = string.Empty;
+            _pendingVendorDialogSw.Reset();
+        }
+
+        public static bool HasActivePendingVendorDialog(long timeoutMs = PendingVendorDialogTimeoutMs)
+        {
+            if (PendingVendorDialogNpcId == 0)
+                return false;
+            if (!_pendingVendorDialogSw.IsRunning || _pendingVendorDialogSw.ElapsedMilliseconds > timeoutMs)
+            {
+                ClearPendingVendorDialog();
+                return false;
+            }
+            return true;
+        }
+
+        public static bool IsPendingVendorDialogForTitle(string npcTitle, long timeoutMs = PendingVendorDialogTimeoutMs)
+        {
+            if (!HasActivePendingVendorDialog(timeoutMs))
+                return false;
+            if (string.IsNullOrWhiteSpace(PendingVendorDialogNpcName) || string.IsNullOrWhiteSpace(npcTitle))
+                return true;
+            return npcTitle.Contains(PendingVendorDialogNpcName, StringComparison.OrdinalIgnoreCase) ||
+                   PendingVendorDialogNpcName.Contains(npcTitle, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool ShouldSuppressNpcGoodbyeForVendorHandoff(
+            string npcTitle,
+            bool hasIdentifyTopic,
+            bool? needsVendorOverride = null,
+            bool? hasUnidentifiedOverride = null,
+            long pendingTimeoutMs = PendingVendorDialogTimeoutMs)
+        {
+            if (IsPendingVendorDialogForTitle(npcTitle, pendingTimeoutMs))
+                return true;
+
+            bool needsVendor = needsVendorOverride ?? NeedsVendorVisit;
+            bool hasUnid = hasUnidentifiedOverride ?? (hasIdentifyTopic && HasUnidentifiedBackpackItems());
+            if (IsTownVendorNpcName(npcTitle) && (needsVendor || (hasIdentifyTopic && hasUnid)))
+                return true;
+
+            return false;
+        }
         private int _stashOpenFailAttempts;
         private readonly Stopwatch _vendorHubWalkSw = new Stopwatch();
         private int _fallbackStashTabIdx;
@@ -583,7 +643,7 @@ namespace ForbiddenRitesSuite.Bot
             _failedVendorItemIds.Clear();
             _failedVendorNpcIds.Clear();
             _lastInteractedVendorNpcId = 0;
-            _pendingVendorDialogNpcId = 0;
+            ClearPendingVendorDialog();
             _stashOpenFailAttempts = 0;
             _vendorHubWalkSw.Reset();
             _fallbackStashTabIdx = 0;
@@ -633,7 +693,7 @@ namespace ForbiddenRitesSuite.Bot
                 string npcDlgTitle = LokiPoe.InGameState.NpcDialogUi.Title ?? string.Empty;
                 bool isVendorOrHoodedDialog =
                     IsTownVendorNpcName(npcDlgTitle) ||
-                    (_pendingVendorDialogNpcId != 0 && !_vendoredThisVisit) ||
+                    (IsPendingVendorDialogForTitle(npcDlgTitle) && !_vendoredThisVisit) ||
                     (!_identifiedAtHoodedOneThisVisit && npcDlgTitle.Contains("Hooded", StringComparison.OrdinalIgnoreCase));
                 if (LokiPoe.InGameState.NpcDialogUi.DialogDepth != 1 || !isVendorOrHoodedDialog)
                     return false;
@@ -728,7 +788,7 @@ namespace ForbiddenRitesSuite.Bot
                 _ranZeroRngCraftThisVisit = false;
                 _loggedSkipReturnPortal = false;
                 SkipNextReturnPortal = false;
-                _pendingVendorDialogNpcId = 0;
+                ClearPendingVendorDialog();
                 _stashOpenFailAttempts = 0;
                 IsTownChoresDoneThisVisit = false;
 
@@ -949,7 +1009,7 @@ namespace ForbiddenRitesSuite.Bot
                 _failedVendorItemIds.Clear();
                 _failedVendorNpcIds.Clear();
                 _lastInteractedVendorNpcId = 0;
-                _pendingVendorDialogNpcId = 0;
+                ClearPendingVendorDialog();
                 _stashOpenFailAttempts = 0;
                 _vendorHubWalkSw.Reset();
                 if (_sustainPassAreaHash != currentHash)
@@ -1087,11 +1147,24 @@ namespace ForbiddenRitesSuite.Bot
                           portalNode != null && portalNode.Act == 4 &&
                           !Poe2CampaignSpeedrunRouter.GetActiveQuestTrackerTexts().Any(q =>
                               q.Contains("Return to Kingsmarch", StringComparison.OrdinalIgnoreCase) ||
+                              q.Contains("The Hooded One", StringComparison.OrdinalIgnoreCase) ||
+                              q.Contains("Speak to", StringComparison.OrdinalIgnoreCase) ||
+                              q.Contains("Talk to", StringComparison.OrdinalIgnoreCase) ||
                               q.Contains("offered you a reward", StringComparison.OrdinalIgnoreCase)));
+                    bool hasTownFloatingQuestNpc = LokiPoe.ObjectManager.GetObjectsByType<Npc>()
+                        .Any(n => n != null && n.IsValid && n.IsTargetable && n.HasNpcFloatingIcon &&
+                                  !string.IsNullOrWhiteSpace(n.Name) &&
+                                  (n.Name.Contains("Hooded One", StringComparison.OrdinalIgnoreCase) ||
+                                   n.Name.Contains("Rhodri", StringComparison.OrdinalIgnoreCase) ||
+                                   n.Name.Contains("Doryani", StringComparison.OrdinalIgnoreCase) ||
+                                   n.Name.Contains("Alva", StringComparison.OrdinalIgnoreCase) ||
+                                   n.Name.Contains("Kanu", StringComparison.OrdinalIgnoreCase)));
                     bool portalIsBehindTarget = !string.IsNullOrEmpty(returnPortal.Name) &&
                         Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(returnPortal.Name);
+                    bool portalIsClearedAbyssalDepths = !string.IsNullOrEmpty(returnPortal.Name) &&
+                        returnPortal.Name.Contains("Abyssal Depths", StringComparison.OrdinalIgnoreCase);
                     bool portalIsCompletedZone = !farmSkipPortal &&
-                        (portalShouldSkipForWp || portalMismatchWithTownTarget || portalIsBehindTarget);
+                        (portalShouldSkipForWp || portalMismatchWithTownTarget || portalIsBehindTarget || hasTownFloatingQuestNpc || portalIsClearedAbyssalDepths);
 
                     if ((FarmFallbackCoordinator.IsFarmModeActive || ForbiddenRitesSettings.Instance.EnableDedicatedFarm) &&
                         !string.Equals(returnPortal.Name, "Arastas", StringComparison.OrdinalIgnoreCase) &&
@@ -1195,12 +1268,13 @@ namespace ForbiddenRitesSuite.Bot
                         if (isDoryaniVendor && !_vendoredThisVisit && hasSellableAfterId && LokiPoe.InGameState.NpcDialogUi.IsOpened)
                         {
                             _lastInteractedVendorNpcId = hooded.Id;
-                            _pendingVendorDialogNpcId = hooded.Id;
+                            SetPendingVendorDialog(hooded.Id, hooded.Name);
                             _vendorDialogOpenAttempts = 0;
                             Log.Info("[TownVendorAndStashTask] Chaining Doryani 'Identify Items' -> Buy/Sell shop in a single stop...");
                         }
                         else
                         {
+                            ClearPendingVendorDialog();
                             await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.NpcDialogUi.IsOpened, 200, 1, "TownVendorAndStashTask.HoodedOneId");
                             return true;
                         }
@@ -1220,14 +1294,17 @@ namespace ForbiddenRitesSuite.Bot
                         if (++_hoodedIdAttemptsThisVisit > 3)
                         {
                             Log.WarnFormat("[TownVendorAndStashTask] Skipping free item identification after {0} attempts to prevent loop.", _hoodedIdAttemptsThisVisit - 1);
+                            ClearPendingVendorDialog();
                             _identifiedAtHoodedOneThisVisit = true;
                             return false;
                         }
+                        SetPendingVendorDialog(hooded.Id, hooded.Name);
                         Log.InfoFormat("[TownVendorAndStashTask] Interacting with '{0}' for free item identification...", hooded.Name);
                         await Coroutines.InteractWith(hooded, false);
                         await Coroutine.Sleep(500);
                         if (!LokiPoe.InGameState.NpcDialogUi.IsOpened)
                         {
+                            ClearPendingVendorDialog();
                             await CloseBlockingTownUisAsync(TownInteractionContext.HoodedIdentify, "TownVendorAndStashTask.HoodedPostInteractFail", allowVendorOrHoodedNpcDialog: false);
                         }
                         return true;
@@ -1270,14 +1347,14 @@ namespace ForbiddenRitesSuite.Bot
                         Log.Debug("[TownVendorAndStashTask] Skipping vendor shop in Endgame hub (0 sellable unwanted items in backpack).");
                         _vendoredThisVisit = true;
                         _needsVendorVisit = false;
-                        _pendingVendorDialogNpcId = 0;
+                        ClearPendingVendorDialog();
                     }
                 }
 
                 if (!_vendoredThisVisit && (isBuySellOpen || isDisenchantOpen))
                 {
                     _vendorDialogOpenAttempts = 0;
-                    _pendingVendorDialogNpcId = 0;
+                    ClearPendingVendorDialog();
                     var mainCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
                     var sellableItems = mainCtrl?.Inventory?.Items
                         .Where(i => i != null && !_failedVendorItemIds.Contains(i.LocalId) && ShouldVendorItem(i))
@@ -1473,7 +1550,7 @@ namespace ForbiddenRitesSuite.Bot
                     _vendoredThisVisit = true;
                     _needsVendorVisit = false;
                     _needEmergencyDoryaniWaystones = false;
-                    _pendingVendorDialogNpcId = 0;
+                    ClearPendingVendorDialog();
                     _lastVendorWasUna = !_lastVendorWasUna;
                     await UiEscapeGuard.SafeCloseUiAsync(
                         () => LokiPoe.InGameState.NPCBuyWindowUi.IsOpened ||
@@ -1500,7 +1577,7 @@ namespace ForbiddenRitesSuite.Bot
                                 _vendoredThisVisit = true;
                                 _needsVendorVisit = false;
                             }
-                            _pendingVendorDialogNpcId = 0;
+                            ClearPendingVendorDialog();
                             _lastInteractedVendorNpcId = 0;
                             await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.NpcDialogUi.IsOpened, 300, 1, "TownVendorAndStashTask.VendorDialogTimeout");
                             return true;
@@ -1534,7 +1611,7 @@ namespace ForbiddenRitesSuite.Bot
 
                         if (_lastInteractedVendorNpcId != 0)
                             _failedVendorNpcIds.Add(_lastInteractedVendorNpcId);
-                        _pendingVendorDialogNpcId = 0;
+                        ClearPendingVendorDialog();
                         _lastInteractedVendorNpcId = 0;
                         _vendorDialogOpenAttempts = 0;
                         await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.NpcDialogUi.IsOpened, 300, 1, "TownVendorAndStashTask.NonTradeDialog");
@@ -1612,7 +1689,7 @@ namespace ForbiddenRitesSuite.Bot
                         _vendoredThisVisit = true;
                         _needsVendorVisit = false;
                         _needEmergencyDoryaniWaystones = false;
-                        _pendingVendorDialogNpcId = 0;
+                        ClearPendingVendorDialog();
                         return false;
                     }
 
@@ -1639,9 +1716,26 @@ namespace ForbiddenRitesSuite.Bot
                         return true;
                     }
 
+                    if (_lastInteractedVendorNpcId == vendor.Id)
+                    {
+                        _vendorDialogOpenAttempts++;
+                        if (_vendorDialogOpenAttempts >= 2)
+                        {
+                            Log.WarnFormat("[TownVendorAndStashTask] Vendor '{0}' (Id={1}) did not open Buy/Sell after {2} attempts; blacklisting for this visit.",
+                                vendor.Name, vendor.Id, _vendorDialogOpenAttempts);
+                            _failedVendorNpcIds.Add(vendor.Id);
+                            _lastInteractedVendorNpcId = 0;
+                            ClearPendingVendorDialog();
+                            _vendorDialogOpenAttempts = 0;
+                            return true;
+                        }
+                    }
+                    else
+                    {
+                        _vendorDialogOpenAttempts = 0;
+                    }
                     _lastInteractedVendorNpcId = vendor.Id;
-                    _pendingVendorDialogNpcId = vendor.Id;
-                    _vendorDialogOpenAttempts = 0;
+                    SetPendingVendorDialog(vendor.Id, vendor.Name);
                     Log.InfoFormat("[TownVendorAndStashTask] Interacting with vendor '{0}' to trade & inspect stock...", vendor.Name);
                     await Coroutines.InteractWith(vendor, false);
                     await Coroutine.Sleep(500);
@@ -1649,6 +1743,7 @@ namespace ForbiddenRitesSuite.Bot
                         !LokiPoe.InGameState.NPCBuyWindowUi.IsOpened &&
                         !LokiPoe.InGameState.DisenchantUi.IsOpened)
                     {
+                        ClearPendingVendorDialog();
                         await CloseBlockingTownUisAsync(TownInteractionContext.TownVendor, "TownVendorAndStashTask.VendorPostInteractFail", allowVendorOrHoodedNpcDialog: false);
                     }
                     return true;
@@ -1981,7 +2076,7 @@ namespace ForbiddenRitesSuite.Bot
                         Poe2MarketAndMerchantEngine.GenerateAndExportBiSSecurableLinks(ForbiddenRitesSettings.Instance, forceExport: false);
                     }
 
-                    if (inEndgameHubActive && ForbiddenRitesSettings.Instance.EnableAutoCrafting)
+                    if (ForbiddenRitesSettings.Instance.EnableAutoCrafting)
                     {
                         await Poe2AutoCraftingEngine.TryExecuteBatchedStashCraftingPassAsync(ForbiddenRitesSettings.Instance);
                     }
@@ -2282,7 +2377,7 @@ namespace ForbiddenRitesSuite.Bot
                     .Select(t => t.TabType)
                     .ToHashSet();
 
-                var expected = new (InventoryTabType Tab, LokiPoe.StashTabAffinitiesEnum Affinity, string Label)[]
+                var expected = new List<(InventoryTabType Tab, LokiPoe.StashTabAffinitiesEnum Affinity, string Label)>
                 {
                     (InventoryTabType.Currency, LokiPoe.StashTabAffinitiesEnum.Corrency, "Currency"),
                     (InventoryTabType.Map, LokiPoe.StashTabAffinitiesEnum.Map, "Waystone/Map"),
@@ -2297,6 +2392,10 @@ namespace ForbiddenRitesSuite.Bot
                     (InventoryTabType.AbyssStash, LokiPoe.StashTabAffinitiesEnum.Abyss, "Abyss"),
                     (InventoryTabType.Flask, LokiPoe.StashTabAffinitiesEnum.Flask, "Flask"),
                 };
+                if (Enum.TryParse<LokiPoe.StashTabAffinitiesEnum>("Relics", out var relicsAffinity))
+                {
+                    expected.Add((InventoryTabType.RelicStash, relicsAffinity, "Relics"));
+                }
 
                 var missing = new List<string>();
                 foreach (var (tab, affinity, label) in expected)
@@ -2507,15 +2606,16 @@ namespace ForbiddenRitesSuite.Bot
                         .OrderByDescending(i => EngraveUncutGemTask.GetGemBuildPriority(i.FullName ?? i.Name))
                         .ThenByDescending(i => i.RequiredLevel)
                         .FirstOrDefault();
-                    if (cutSkillOrSpirit != null && stashCtrl != null)
+                    if (cutSkillOrSpirit != null && (stashCtrl != null || tab.TabType == InventoryTabType.Gem))
                     {
                         string gn = cutSkillOrSpirit.FullName ?? cutSkillOrSpirit.Name ?? string.Empty;
                         Log.InfoFormat("[TownVendorAndStashTask] Withdrawing cut build gem '{0}' (ReqLvl={1}) from stash tab '{2}'.",
                             gn, cutSkillOrSpirit.RequiredLevel, tab.DisplayName);
-                        stashCtrl.FastMove(cutSkillOrSpirit.LocalId);
-                        await Coroutine.Sleep(220);
-                        ownedOrSocketedGems.Add(gn);
-                        withdrawnCount++;
+                        if (await TryFastMoveFromStashOrGemTabAsync(stashCtrl, tab.TabType, cutSkillOrSpirit, tab.DisplayName))
+                        {
+                            ownedOrSocketedGems.Add(gn);
+                            withdrawnCount++;
+                        }
                     }
                 }
 
@@ -2545,15 +2645,16 @@ namespace ForbiddenRitesSuite.Bot
                             return idx >= 0 ? idx : int.MaxValue;
                         })
                         .FirstOrDefault();
-                    if (cutSupport != null && stashCtrl != null)
+                    if (cutSupport != null && (stashCtrl != null || tab.TabType == InventoryTabType.Gem))
                     {
                         string gn = cutSupport.FullName ?? cutSupport.Name ?? string.Empty;
                         Log.InfoFormat("[TownVendorAndStashTask] Withdrawing cut support gem '{0}' (ReqLvl={1}) from stash tab '{2}'.",
                             gn, cutSupport.RequiredLevel, tab.DisplayName);
-                        stashCtrl.FastMove(cutSupport.LocalId);
-                        await Coroutine.Sleep(220);
-                        ownedOrSocketedGems.Add(gn);
-                        withdrawnCount++;
+                        if (await TryFastMoveFromStashOrGemTabAsync(stashCtrl, tab.TabType, cutSupport, tab.DisplayName))
+                        {
+                            ownedOrSocketedGems.Add(gn);
+                            withdrawnCount++;
+                        }
                     }
                 }
 
@@ -2566,14 +2667,15 @@ namespace ForbiddenRitesSuite.Bot
                                     i.RequiredLevel <= playerLevel)
                         .OrderByDescending(i => i.RequiredLevel)
                         .FirstOrDefault();
-                    if (uncutSkill != null && stashCtrl != null)
+                    if (uncutSkill != null && (stashCtrl != null || tab.TabType == InventoryTabType.Gem))
                     {
                         Log.InfoFormat("[TownVendorAndStashTask] Withdrawing '{0}' (ReqLvl={1}) from stash tab '{2}' for missing unlocked core skill.",
                             uncutSkill.FullName ?? uncutSkill.Name, uncutSkill.RequiredLevel, tab.DisplayName);
-                        stashCtrl.FastMove(uncutSkill.LocalId);
-                        await Coroutine.Sleep(220);
-                        needActive = false;
-                        withdrawnCount++;
+                        if (await TryFastMoveFromStashOrGemTabAsync(stashCtrl, tab.TabType, uncutSkill, tab.DisplayName))
+                        {
+                            needActive = false;
+                            withdrawnCount++;
+                        }
                     }
                 }
 
@@ -2584,14 +2686,15 @@ namespace ForbiddenRitesSuite.Bot
                                     i.RequiredLevel <= playerLevel)
                         .OrderByDescending(i => i.RequiredLevel)
                         .FirstOrDefault();
-                    if (uncutSpirit != null && stashCtrl != null)
+                    if (uncutSpirit != null && (stashCtrl != null || tab.TabType == InventoryTabType.Gem))
                     {
                         Log.InfoFormat("[TownVendorAndStashTask] Withdrawing '{0}' (ReqLvl={1}) from stash tab '{2}' for missing unlocked spirit skill.",
                             uncutSpirit.FullName ?? uncutSpirit.Name, uncutSpirit.RequiredLevel, tab.DisplayName);
-                        stashCtrl.FastMove(uncutSpirit.LocalId);
-                        await Coroutine.Sleep(220);
-                        needSpirit = false;
-                        withdrawnCount++;
+                        if (await TryFastMoveFromStashOrGemTabAsync(stashCtrl, tab.TabType, uncutSpirit, tab.DisplayName))
+                        {
+                            needSpirit = false;
+                            withdrawnCount++;
+                        }
                     }
                 }
 
@@ -2602,14 +2705,15 @@ namespace ForbiddenRitesSuite.Bot
                                     i.RequiredLevel <= playerLevel)
                         .OrderByDescending(i => i.RequiredLevel)
                         .FirstOrDefault();
-                    if (uncutSupport != null && stashCtrl != null)
+                    if (uncutSupport != null && (stashCtrl != null || tab.TabType == InventoryTabType.Gem))
                     {
                         Log.InfoFormat("[TownVendorAndStashTask] Withdrawing '{0}' (ReqLvl={1}) from stash tab '{2}' for open support socket.",
                             uncutSupport.FullName ?? uncutSupport.Name, uncutSupport.RequiredLevel, tab.DisplayName);
-                        stashCtrl.FastMove(uncutSupport.LocalId);
-                        await Coroutine.Sleep(220);
-                        needSupport = false;
-                        withdrawnCount++;
+                        if (await TryFastMoveFromStashOrGemTabAsync(stashCtrl, tab.TabType, uncutSupport, tab.DisplayName))
+                        {
+                            needSupport = false;
+                            withdrawnCount++;
+                        }
                     }
                 }
             }
@@ -2622,6 +2726,535 @@ namespace ForbiddenRitesSuite.Bot
                 _stashGemScanCooldownSw.Reset();
             }
             return withdrawnCount;
+        }
+
+        private static readonly Regex GemTabLevelHeaderRegex = new Regex(
+            @"^Level\s+(\d+)$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        public sealed class GemTabUiNode
+        {
+            public bool IsVisible { get; init; }
+            public bool IsItemTransparent { get; init; }
+            public string Text { get; init; }
+            public float Width { get; set; }
+            public float Height { get; set; }
+            public Vector2i ClickLocation { get; init; }
+            public Func<Vector2i> GetClickLocation { get; init; }
+            public IReadOnlyList<GemTabUiNode> Children { get; init; }
+            public Element NativeElement { get; init; }
+
+            public Vector2i ResolveClickLocation()
+            {
+                if (GetClickLocation != null)
+                    return GetClickLocation();
+                return ClickLocation;
+            }
+        }
+
+        private static string FindGemTabRowLevelText(GemTabUiNode node, int maxDepth = 3)
+        {
+            if (node == null || !node.IsVisible || maxDepth < 0)
+                return null;
+
+            if (!string.IsNullOrWhiteSpace(node.Text))
+            {
+                string trimmed = node.Text.Trim();
+                if (GemTabLevelHeaderRegex.IsMatch(trimmed))
+                    return trimmed;
+            }
+
+            if (maxDepth == 0 || node.Children == null)
+                return null;
+
+            for (int i = 0; i < node.Children.Count; i++)
+            {
+                string found = FindGemTabRowLevelText(node.Children[i], maxDepth - 1);
+                if (!string.IsNullOrEmpty(found))
+                    return found;
+            }
+            return null;
+        }
+
+        private static bool TryParseGemTabRow(
+            GemTabUiNode row,
+            out int rowLevel,
+            out GemTabUiNode itemsContainer)
+        {
+            rowLevel = 0;
+            itemsContainer = null;
+
+            if (row == null || !row.IsVisible || row.Children == null || row.Children.Count < 2)
+                return false;
+
+            int headerIndex = -1;
+            string headerText = null;
+            for (int i = 0; i < row.Children.Count; i++)
+            {
+                string candidateText = FindGemTabRowLevelText(row.Children[i], 3);
+                if (!string.IsNullOrEmpty(candidateText))
+                {
+                    headerIndex = i;
+                    headerText = candidateText;
+                    break;
+                }
+            }
+
+            if (headerIndex < 0 || string.IsNullOrEmpty(headerText))
+                return false;
+
+            var match = GemTabLevelHeaderRegex.Match(headerText);
+            if (!match.Success || !int.TryParse(match.Groups[1].Value, out rowLevel))
+                return false;
+
+            // Prefer row.Children[1] when header is Children[0] (canonical layout), otherwise first visible sibling container with children.
+            if (headerIndex == 0 && row.Children.Count > 1 &&
+                row.Children[1] != null && row.Children[1].IsVisible && row.Children[1].Children != null)
+            {
+                itemsContainer = row.Children[1];
+                return true;
+            }
+
+            for (int i = 0; i < row.Children.Count; i++)
+            {
+                if (i == headerIndex)
+                    continue;
+                var sibling = row.Children[i];
+                if (sibling != null && sibling.IsVisible && sibling.Children != null && sibling.Children.Count > 0)
+                {
+                    itemsContainer = sibling;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsGemTabGridContainer(GemTabUiNode candidate)
+        {
+            if (candidate == null || !candidate.IsVisible || candidate.Children == null || candidate.Children.Count == 0)
+                return false;
+
+            for (int i = 0; i < candidate.Children.Count; i++)
+            {
+                if (TryParseGemTabRow(candidate.Children[i], out _, out _))
+                    return true;
+            }
+            return false;
+        }
+
+        private static (GemTabUiNode Slot, Vector2i Pos) FindClickableSlotInItemsContainer(GemTabUiNode itemsCont, int maxWrapDepth = 2)
+        {
+            if (itemsCont == null || !itemsCont.IsVisible || itemsCont.Children == null || maxWrapDepth < 0)
+                return (null, default);
+
+            // If itemsCont wraps a single visible sub-container holding child slots, recurse into it first
+            // so we never click a panel wrapper center (e.g. 626,392) instead of the actual gem icon slot.
+            if (maxWrapDepth > 0 && itemsCont.Children.Count == 1 &&
+                itemsCont.Children[0] != null && itemsCont.Children[0].IsVisible &&
+                itemsCont.Children[0].Children != null && itemsCont.Children[0].Children.Count > 0)
+            {
+                var nested = FindClickableSlotInItemsContainer(itemsCont.Children[0], maxWrapDepth - 1);
+                if (nested.Slot != null)
+                    return nested;
+            }
+
+            for (int i = 0; i < itemsCont.Children.Count; i++)
+            {
+                var slot = itemsCont.Children[i];
+                if (slot == null || !slot.IsVisible || slot.IsItemTransparent)
+                    continue;
+
+                // Oversized row/panel wrappers (>140px) are never single gem icon slots (~50px); recurse into children.
+                if (slot.Width > 140f || slot.Height > 140f)
+                {
+                    if (maxWrapDepth > 0 && slot.Children != null && slot.Children.Count > 0)
+                    {
+                        var nested = FindClickableSlotInItemsContainer(slot, maxWrapDepth - 1);
+                        if (nested.Slot != null)
+                            return nested;
+                    }
+                    continue;
+                }
+
+                var pos = slot.ResolveClickLocation();
+                if (pos.X > 0 && pos.Y > 0)
+                    return (slot, pos);
+            }
+
+            return (null, default);
+        }
+
+        private static (GemTabUiNode Slot, Vector2i Pos) FindMatchingSlotInGrid(GemTabUiNode grid, int targetUncutLevel)
+        {
+            if (grid == null || !grid.IsVisible || grid.Children == null)
+                return (null, default);
+
+            for (int i = 0; i < grid.Children.Count; i++)
+            {
+                if (!TryParseGemTabRow(grid.Children[i], out int rowLevel, out var itemsCont))
+                    continue;
+
+                if (targetUncutLevel > 0 && rowLevel != targetUncutLevel)
+                    continue;
+
+                var hit = FindClickableSlotInItemsContainer(itemsCont);
+                if (hit.Slot != null)
+                    return hit;
+            }
+
+            return (null, default);
+        }
+
+        public static GemTabUiNode ResolveGemTabTargetSlot(
+            IEnumerable<GemTabUiNode> candidateRoots,
+            int targetUncutLevel,
+            out Vector2i targetPos,
+            out bool foundAnyGrid)
+        {
+            targetPos = default;
+            foundAnyGrid = false;
+
+            if (candidateRoots == null)
+                return null;
+
+            foreach (var root in candidateRoots)
+            {
+                if (root == null || !root.IsVisible)
+                    continue;
+
+                // 1. Fast-path legacy [1][0][1] check (only accepted when structurally verified as a Gem level-row grid)
+                var legacyGrid = root.Children?.Count > 1 &&
+                                 root.Children[1]?.Children?.Count > 0 &&
+                                 root.Children[1].Children[0]?.Children?.Count > 1
+                    ? root.Children[1].Children[0].Children[1]
+                    : null;
+
+                if (IsGemTabGridContainer(legacyGrid))
+                {
+                    foundAnyGrid = true;
+                    var hit = FindMatchingSlotInGrid(legacyGrid, targetUncutLevel);
+                    if (hit.Slot != null)
+                    {
+                        targetPos = hit.Pos;
+                        return hit.Slot;
+                    }
+                }
+
+                // 2. Resilient BFS structural search across visible descendants (handles DPB2 0.4.6.14+ child-index shifts & wrapper roots)
+                var queue = new Queue<GemTabUiNode>();
+                var visited = new HashSet<GemTabUiNode>(ReferenceEqualityComparer.Instance);
+                queue.Enqueue(root);
+                visited.Add(root);
+
+                int steps = 0;
+                const int maxBfsNodes = 1200;
+                while (queue.Count > 0 && steps < maxBfsNodes)
+                {
+                    steps++;
+                    var node = queue.Dequeue();
+                    if (node == null || !node.IsVisible)
+                        continue;
+
+                    if (node != legacyGrid && IsGemTabGridContainer(node))
+                    {
+                        foundAnyGrid = true;
+                        var hit = FindMatchingSlotInGrid(node, targetUncutLevel);
+                        if (hit.Slot != null)
+                        {
+                            targetPos = hit.Pos;
+                            return hit.Slot;
+                        }
+                    }
+
+                    if (node.Children == null)
+                        continue;
+
+                    for (int i = 0; i < node.Children.Count; i++)
+                    {
+                        var child = node.Children[i];
+                        if (child != null && child.IsVisible && visited.Add(child))
+                            queue.Enqueue(child);
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static Vector2i SafeElementCenterClick(Element el)
+        {
+            if (el == null)
+                return default;
+            try { return el.CenterClickLocation(); }
+            catch { return default; }
+        }
+
+        private static GemTabUiNode BuildGemTabUiNode(Element root)
+        {
+            if (root == null)
+                return null;
+
+            bool rootVisible;
+            try { rootVisible = root.IsVisible; }
+            catch { return null; }
+            if (!rootVisible)
+                return null;
+
+            var visited = new HashSet<long>();
+            int totalNodes = 0;
+            const int maxNodes = 1500;
+            const int maxDepth = 12;
+
+            GemTabUiNode Convert(Element el, int depth)
+            {
+                if (el == null || depth > maxDepth || totalNodes >= maxNodes)
+                    return null;
+
+                long addr = 0;
+                bool visible;
+                try
+                {
+                    addr = el.Address;
+                    visible = el.IsVisible;
+                }
+                catch { return null; }
+
+                if (!visible)
+                    return null;
+                if (addr != 0 && !visited.Add(addr))
+                    return null;
+
+                totalNodes++;
+
+                string text = null;
+                bool transparent = false;
+                float width = 0f;
+                float height = 0f;
+                try { text = el.Text; } catch { }
+                try { transparent = el.IsItemTransparent; } catch { }
+                try { width = el.Width; height = el.Height; } catch { }
+
+                List<GemTabUiNode> convertedChildren = null;
+                try
+                {
+                    var children = el.Children;
+                    if (children != null && children.Count > 0 && depth < maxDepth)
+                    {
+                        convertedChildren = new List<GemTabUiNode>(children.Count);
+                        for (int i = 0; i < children.Count; i++)
+                        {
+                            var childNode = Convert(children[i], depth + 1);
+                            if (childNode != null)
+                                convertedChildren.Add(childNode);
+                        }
+                    }
+                }
+                catch { }
+
+                return new GemTabUiNode
+                {
+                    IsVisible = true,
+                    IsItemTransparent = transparent,
+                    Text = text,
+                    Width = width,
+                    Height = height,
+                    GetClickLocation = () => SafeElementCenterClick(el),
+                    Children = convertedChildren,
+                    NativeElement = el
+                };
+            }
+
+            return Convert(root, 0);
+        }
+
+        private static List<Element> CollectGemTabCandidateRootElements()
+        {
+            var innerRoots = new List<Element>();
+            var panelRoots = new List<Element>();
+            var seenAddresses = new HashSet<long>();
+
+            void AddCandidate(Element el, bool preferInner)
+            {
+                if (el == null)
+                    return;
+                try
+                {
+                    if (!el.IsVisible)
+                        return;
+                    long addr = el.Address;
+                    if (addr != 0 && !seenAddresses.Add(addr))
+                        return;
+
+                    if (preferInner && !(el is DreamPoeBot.Loki.Elements.StashElement))
+                        innerRoots.Add(el);
+                    else
+                        panelRoots.Add(el);
+                }
+                catch { }
+            }
+
+            // 1. Collect ALL 0-parameter Element-returning static methods on StashUi (handles 0.4.6.14 where StashElement method precedes active-tab method)
+            try
+            {
+                var methods = typeof(LokiPoe.InGameState.StashUi)
+                    .GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                    .Where(m => m.ReturnType == typeof(Element) && m.GetParameters().Length == 0);
+
+                foreach (var m in methods)
+                {
+                    try
+                    {
+                        var el = m.Invoke(null, null) as Element;
+                        AddCandidate(el, preferInner: true);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            // 2. Public SDK fallback: IngameUi.StashPannel -> StashInventoryPanel / GetStashInventoryPanel / MainControl
+            try
+            {
+                var stashPanel = DreamPoeBot.Loki.Controllers.GameController.Instance?.Game?.IngameState?.IngameUi?.StashPannel;
+                if (stashPanel != null)
+                {
+                    Element invPanel = null;
+                    try { invPanel = stashPanel.StashInventoryPanel ?? stashPanel.GetStashInventoryPanel; } catch { }
+                    if (invPanel != null)
+                    {
+                        try
+                        {
+                            if (invPanel.Children != null)
+                            {
+                                foreach (var c in invPanel.Children)
+                                    AddCandidate(c, preferInner: true);
+                            }
+                        }
+                        catch { }
+                        AddCandidate(invPanel, preferInner: true);
+                    }
+
+                    try { AddCandidate(stashPanel.MainControl, preferInner: false); } catch { }
+                    AddCandidate(stashPanel, preferInner: false);
+                }
+            }
+            catch { }
+
+            innerRoots.AddRange(panelRoots);
+            return innerRoots;
+        }
+
+        private static async Task<bool> TryFastMoveFromStashOrGemTabAsync(
+            InventoryControlWrapper stashCtrl,
+            InventoryTabType tabType,
+            Item item,
+            string tabDisplayName)
+        {
+            if (item == null || !item.IsValid)
+                return false;
+
+            if (stashCtrl != null)
+            {
+                stashCtrl.FastMove(item.LocalId);
+                await Coroutine.Sleep(220);
+                return true;
+            }
+
+            if (tabType != InventoryTabType.Gem)
+                return false;
+
+            if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead ||
+                !LokiPoe.ProcessHookManager.IsEnabled || !LokiPoe.InGameState.StashUi.IsOpened)
+                return false;
+
+            string rawName = item.FullName ?? item.Name ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(rawName))
+                return false;
+
+            int targetUncutLevel = 0;
+            var lvlMatch = Regex.Match(rawName, @"\(Level\s+(\d+)\)\s*$", RegexOptions.IgnoreCase);
+            if (lvlMatch.Success && int.TryParse(lvlMatch.Groups[1].Value, out int parsedLvl))
+                targetUncutLevel = parsedLvl;
+
+            string keyword = Regex.Replace(rawName, @"\s*\(Level\s+\d+\)\s*$", string.Empty, RegexOptions.IgnoreCase).Trim();
+            if (string.IsNullOrWhiteSpace(keyword))
+                keyword = rawName;
+
+            try
+            {
+                LokiPoe.InGameState.StashUi.SetHighlightKeyword(keyword);
+                await Coroutine.Sleep(160);
+
+                GemTabUiNode targetSlot = null;
+                Vector2i targetPos = default;
+                bool foundAnyGrid = false;
+
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    var rootElements = CollectGemTabCandidateRootElements();
+                    var rootNodes = new List<GemTabUiNode>(rootElements.Count);
+                    foreach (var rootEl in rootElements)
+                    {
+                        var node = BuildGemTabUiNode(rootEl);
+                        if (node != null)
+                            rootNodes.Add(node);
+                    }
+
+                    targetSlot = ResolveGemTabTargetSlot(rootNodes, targetUncutLevel, out targetPos, out foundAnyGrid);
+                    if (targetSlot != null || attempt == 1)
+                        break;
+
+                    await Coroutine.Sleep(90);
+                }
+
+                if (!foundAnyGrid)
+                {
+                    Log.WarnFormat("[TownVendorAndStashTask] Gem tab UI grid unavailable while withdrawing '{0}' from '{1}'.", rawName, tabDisplayName);
+                    return false;
+                }
+
+                if (targetSlot == null)
+                {
+                    Log.WarnFormat("[TownVendorAndStashTask] Could not locate un-dimmed Gem tab slot for '{0}' (keyword='{1}', level={2}).",
+                        rawName, keyword, targetUncutLevel);
+                    return false;
+                }
+
+                int targetLocalId = item.LocalId;
+                try
+                {
+                    LokiPoe.ProcessHookManager.SetKeyState(Keys.ControlKey, -32768);
+                    await Coroutine.Sleep(40);
+                    await Humanizer.HumanClickLmbAsync(targetPos.X, targetPos.Y, 2);
+                    await Coroutine.Sleep(60);
+                }
+                finally
+                {
+                    LokiPoe.ProcessHookManager.SetKeyState(Keys.ControlKey, 0);
+                    LokiPoe.ProcessHookManager.ClearAllKeyStates();
+                }
+
+                await Coroutine.Sleep(220);
+                bool stillInStash = LokiPoe.InGameState.StashUi.AllItems?.Any(i => i != null && i.IsValid && i.LocalId == targetLocalId) == true;
+                if (stillInStash)
+                {
+                    Log.WarnFormat("[TownVendorAndStashTask] Ctrl+Click on Gem tab slot ({0},{1}) did not move '{2}' out of stash.",
+                        targetPos.X, targetPos.Y, rawName);
+                    return false;
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.WarnFormat("[TownVendorAndStashTask] Gem tab Ctrl+Click withdrawal error for '{0}': {1}", rawName, ex.Message);
+                return false;
+            }
+            finally
+            {
+                try { LokiPoe.InGameState.StashUi.SetHighlightKeyword(string.Empty); } catch { }
+            }
         }
 
         public static List<Item> GetProtectedReforgeIngredients(IEnumerable<Item> bpItems)

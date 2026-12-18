@@ -369,5 +369,17 @@
   "Sanctum*": {
     "Metadata/Monsters/MarakethSanctumTrial/Hazards/HourglassLethal": "Crystal",
     "Metadata/Terrain/Gallows/Leagues/Sanctum/Objects/SanctumGenericLever": "Lever"
+  },
+  "G5_3_1": {
+    "Metadata/Terrain/Oriath/Cistern/Features/Plaza_Exit_Transition": "Plaza of Patrons",
+    "Metadata/Terrain/Oriath/Cistern/Features/Cistern_bossroom_01": "The Vermin Lord (Boss)",
+    "Metadata/Terrain/Oriath/Cistern/Features/waterwheel_landmark": "Waterwheel (Roach Nests)"
+  },
+  "G5_5": {
+    "Metadata/Terrain/Oriath/Plaza/Feature/PlazaCisternEntrance": "The Cisterns",
+    "Metadata/Terrain/Oriath/Plaza/Feature/PlazaMiniBossFountain": "Plaza MiniBoss (Boss)"
+  },
+  "G5_6": {
+    "Metadata/Terrain/Oriath/Arena/Feature/ArenaArena_01": "Thrax, Cyclops of Trarthus (Boss)"
   }
 }

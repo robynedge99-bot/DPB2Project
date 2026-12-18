@@ -243,6 +243,12 @@ namespace ForbiddenRitesSuite.Bot
             if (!LokiPoe.IsInGame || LokiPoe.Me == null)
                 return false;
 
+            // Only seek Sekhemas from Act 2/3 or when G2_13 waypoint is actually available (never block Act 4-6 campaign portals)
+            int curAct = LokiPoe.CurrentWorldArea?.Act ?? 0;
+            bool inSekhemasArea = string.Equals(LokiPoe.CurrentWorldArea?.Id, "G2_13", StringComparison.OrdinalIgnoreCase);
+            if (curAct >= 4 && !inSekhemasArea)
+                return false;
+
             var s = ForbiddenRitesSettings.Instance;
             if (s == null || (!s.EnableSekhemasTrial && !s.AutoRunCampaignSekhemasAscendancy))
                 return false;

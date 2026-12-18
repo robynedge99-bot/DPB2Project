@@ -1714,6 +1714,8 @@ namespace ForbiddenRitesSuite.Bot
                         if (!itemCls.Contains("Quest", StringComparison.OrdinalIgnoreCase) &&
                             !itemMeta.Contains("Quest", StringComparison.OrdinalIgnoreCase))
                             continue;
+                        if (AutoIdentifyAndEquipTask.IsStalePriorActQuestItem(item))
+                            continue;
                         Vector2i wiPos = wi.Position;
                         if (CombatTask.IsBlockedByClosedBlockage(myPosForInteract, wiPos, closedBlockages95))
                             continue;
@@ -1931,7 +1933,8 @@ namespace ForbiddenRitesSuite.Bot
                                 qMeta.Contains("Platform", StringComparison.OrdinalIgnoreCase) ||
                                 qMeta.Contains("Bridge", StringComparison.OrdinalIgnoreCase) ||
                                 qMeta.Contains("Door", StringComparison.OrdinalIgnoreCase) ||
-                                qMeta.Contains("Lever", StringComparison.OrdinalIgnoreCase);
+                                qMeta.Contains("Lever", StringComparison.OrdinalIgnoreCase) ||
+                                qMeta.Contains("BossElevatorTransition", StringComparison.OrdinalIgnoreCase);
 
                             Log.InfoFormat("[LootAndInteractTask] Interacting with priority quest mechanism '{0}' ({1}) at dist={2:F1} (attempt {3}/2).",
                                 qName, qMeta, qDist, tries);
@@ -1960,6 +1963,7 @@ namespace ForbiddenRitesSuite.Bot
 
                                 if (clickX > 0 && clickY > 0)
                                 {
+                                    (clickX, clickY) = global::ForbiddenRitesBot.Humanizer.NormalizeWorldToScreenForClient(clickX, clickY, coordinateIsViewportRelative: false);
                                     Log.InfoFormat("[LootAndInteractTask] KeyPedestal fallback click (interactOk={0}) at screen ({1}, {2}) for '{3}'.",
                                         interactOk, clickX, clickY, qName);
                                     MouseManager.SetMousePosition(new Vector2i(clickX, clickY), false);
@@ -2780,6 +2784,7 @@ namespace ForbiddenRitesSuite.Bot
                             LokiPoe.ClientFunctions.WorldToScreen(targetX, targetY, targetZ, out int sx, out int sy);
                             if (sx > 0 && sy > 0)
                             {
+                                (sx, sy) = global::ForbiddenRitesBot.Humanizer.NormalizeWorldToScreenForClient(sx, sy, coordinateIsViewportRelative: false);
                                 Log.InfoFormat("[LootAndInteractTask] Clicking Ritual Altar at screen ({0}, {1})...", sx, sy);
                                 MouseManager.SetMousePosition(new Vector2i(sx, sy), false);
                                 await Coroutine.Sleep(50);
@@ -3273,6 +3278,7 @@ namespace ForbiddenRitesSuite.Bot
                                     {
                                         LokiPoe.ClientFunctions.WorldToScreen(pt, out int sx, out int sy);
                                         if (sx <= 10 || sy <= 10) continue;
+                                        (sx, sy) = global::ForbiddenRitesBot.Humanizer.NormalizeWorldToScreenForClient(sx, sy, coordinateIsViewportRelative: false);
                                         if (clickX == 0) { clickX = sx; clickY = sy; }
                                         MouseManager.SetMousePosition(new Vector2i(sx, sy), false);
                                         await Coroutine.Sleep(85);
@@ -3289,12 +3295,13 @@ namespace ForbiddenRitesSuite.Bot
                                         int[] dxOffsets = new[] { -24, 24, -48, 48 };
                                         foreach (int dx in dxOffsets)
                                         {
-                                            MouseManager.SetMousePosition(new Vector2i(clickX + dx, clickY - 25), false);
+                                            var (probeX, probeY) = global::ForbiddenRitesBot.Humanizer.NormalizeWorldToScreenForClient(clickX + dx, clickY - 25, coordinateIsViewportRelative: false);
+                                            MouseManager.SetMousePosition(new Vector2i(probeX, probeY), false);
                                             await Coroutine.Sleep(85);
                                             if (LokiPoe.InGameState.CurrentTarget?.Id == interactiveObj.Id)
                                             {
-                                                clickX += dx;
-                                                clickY -= 25;
+                                                clickX = probeX;
+                                                clickY = probeY;
                                                 hoverMatched = true;
                                                 break;
                                             }
@@ -4281,6 +4288,25 @@ namespace ForbiddenRitesSuite.Bot
                 return !IsStateMachineActivated(obj);
             }
 
+            // Act 5 Oriath Harbour (G5_1): "Stranded Man" (CedrusCrossInteract) lowers CedrusForcewall
+            if (meta.Contains("CedrusCrossInteract", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Stranded Man", StringComparison.OrdinalIgnoreCase))
+            {
+                return obj.IsTargetable && !IsStateMachineActivated(obj);
+            }
+
+            // Act 5 The Undercroft (G5_12) & Cradle of the Nine (G5_13): Rafe / Deranged Man & Cedrus
+            if (IsAct5InZoneQuestNpcNameOrMeta(name, meta))
+            {
+                return obj.IsTargetable && !IsStateMachineActivated(obj);
+            }
+
+            // Act 5 The Grand Arena (G5_6): BossElevatorTransitionUp ("Arena") descends into Thrax's arena
+            if (meta.Contains("BossElevatorTransition", StringComparison.OrdinalIgnoreCase))
+            {
+                return obj.IsTargetable && !IsStateMachineActivated(obj);
+            }
+
             // Act 3 Jiquani's Machinarium / Sanctum: clickable "Summon Alva" pedestal, "Stone Altar" / KeyPedestal, & "Generator" (MachinariumGeneratorButton)
             if (name.Contains("Summon Alva", StringComparison.OrdinalIgnoreCase) ||
                 meta.Contains("SummonAlly", StringComparison.OrdinalIgnoreCase) ||
@@ -4295,11 +4321,31 @@ namespace ForbiddenRitesSuite.Bot
             return false;
         }
 
+        public static bool IsAct5QuestApproachMarker(string name, string metadata)
+        {
+            string meta = metadata ?? string.Empty;
+            string n = name ?? string.Empty;
+            return meta.Contains("PrisonMinimapIcon", StringComparison.OrdinalIgnoreCase) ||
+                   n.Contains("PrisonMinimapIcon", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsAct5InZoneQuestNpcNameOrMeta(string name, string metadata)
+        {
+            string n = name ?? string.Empty;
+            string meta = metadata ?? string.Empty;
+            return n.Contains("Deranged Man", StringComparison.OrdinalIgnoreCase) ||
+                   n.Contains("Rafe", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("PrisonerUndergroundPassage", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("CedrusCradleOfTheNine", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsLeagueEncounterMarker(NetworkObject obj)
         {
             if (obj == null) return false;
             string name = obj.Name ?? string.Empty;
             string meta = obj.Metadata ?? string.Empty;
+            if (IsAct5QuestApproachMarker(name, meta))
+                return !IsStateMachineActivated(obj);
             return meta.Contains("FarrowEncounterMarker", StringComparison.OrdinalIgnoreCase) ||
                    meta.Contains("Expedition2EncounterQuest", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("FarrowEncounterMarker", StringComparison.OrdinalIgnoreCase);
@@ -4364,6 +4410,7 @@ namespace ForbiddenRitesSuite.Bot
             return name.Contains("Stone Altar", StringComparison.OrdinalIgnoreCase) ||
                    meta.Contains("KeyPedestal", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Summon Alva", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Summon Cedrus", StringComparison.OrdinalIgnoreCase) ||
                    meta.Contains("SummonAlly", StringComparison.OrdinalIgnoreCase) ||
                    name.Equals("Generator", StringComparison.OrdinalIgnoreCase) ||
                    meta.Contains("MachinariumGeneratorButton", StringComparison.OrdinalIgnoreCase) ||
@@ -4634,6 +4681,19 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
 
+            // Act 5 Oriath Harbour (G5_1): Stranded Man (CedrusCrossInteract)
+            if (m.Contains("CedrusCrossInteract", StringComparison.OrdinalIgnoreCase) ||
+                n.Equals("Stranded Man", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            // Act 5 The Grand Arena (G5_6): BossElevatorTransition ("Arena")
+            if (m.Contains("BossElevatorTransition", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
             if (m.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase) ||
                 n.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("RitualRuneObject", StringComparison.OrdinalIgnoreCase) ||
@@ -4787,7 +4847,19 @@ namespace ForbiddenRitesSuite.Bot
         private static bool IsLongDetourSpeedrunDrop(Item item)
         {
             if (item == null) return false;
+            if (AutoIdentifyAndEquipTask.IsStalePriorActQuestItem(item)) return false;
             if (item.Rarity == Rarity.Unique) return true;
+            if (item.Rarity == Rarity.Rare && LokiPoe.Me != null && LokiPoe.Me.Level <= 68)
+            {
+                string rCls = item.Class ?? string.Empty;
+                if (Poe2LootTriageEngine.IsWitchEquipCandidate(item) ||
+                    rCls.Contains("Ring", StringComparison.OrdinalIgnoreCase) ||
+                    rCls.Contains("Amulet", StringComparison.OrdinalIgnoreCase) ||
+                    rCls.Contains("Belt", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
             string name = item.FullName ?? item.Name ?? string.Empty;
             string cls = item.Class ?? string.Empty;
             string meta = item.Metadata ?? string.Empty;
@@ -4913,7 +4985,19 @@ namespace ForbiddenRitesSuite.Bot
             {
                 return false;
             }
+            if (AutoIdentifyAndEquipTask.IsStalePriorActQuestItem(item)) return false;
             if (item.Rarity == Rarity.Unique) return true;
+            if (item.Rarity == Rarity.Rare && LokiPoe.Me != null && LokiPoe.Me.Level <= 68)
+            {
+                string rCls = item.Class ?? string.Empty;
+                if (Poe2LootTriageEngine.IsWitchEquipCandidate(item) ||
+                    rCls.Contains("Ring", StringComparison.OrdinalIgnoreCase) ||
+                    rCls.Contains("Amulet", StringComparison.OrdinalIgnoreCase) ||
+                    rCls.Contains("Belt", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
             return cls.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
                    meta.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Uncut", StringComparison.OrdinalIgnoreCase) ||
@@ -5043,6 +5127,9 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
+            if (AutoIdentifyAndEquipTask.IsStalePriorActQuestItem(item))
+                return false;
+
             // 1. Quest Items, Uncut Gems, Currency, Socketables (Runes / Soul Cores / Talismans), Waystones, Tablets, Relics, Ultimatums, Exotic/Chance Bases, & Special Keys
             if (cls.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
                 meta.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
@@ -5095,8 +5182,11 @@ namespace ForbiddenRitesSuite.Bot
             {
                 if ((isRushPastLv18 || endgameRichSkipWhiteBlueGear) && item.Rarity < Rarity.Rare)
                 {
+                    bool keepForCampaignWeakSlot = !isEndgameAreaForLoot &&
+                        Poe2AutoCraftingEngine.IsCampaignWeakSlotCraftCandidate(item, s);
                     int cellArea = Math.Max(1, item.Size.X * item.Size.Y);
-                    if (cellArea > 2 || Poe2LootTriageEngine.IsOffClassMartialWeapon(item) || (endgameRichSkipWhiteBlueGear && item.SocketCount == 0 && item.Quality < 10))
+                    if (!keepForCampaignWeakSlot &&
+                        (cellArea > 2 || Poe2LootTriageEngine.IsOffClassMartialWeapon(item) || (endgameRichSkipWhiteBlueGear && item.SocketCount == 0 && item.Quality < 10)))
                         return false;
                 }
                 return true;
@@ -5128,14 +5218,16 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
 
-            // 4. Witch Caster Bases (Wands, Sceptres, Focuses, Spirit/Caster Amulets & Rings) — skip white/blue bases in Endgame once Gold >= 25k so maps finish in 1 trip!
-            if (!isRushPastLv18 && !endgameRichSkipWhiteBlueGear &&
-                (cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
-                 cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
-                 cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
-                 cls.Contains("Amulet", StringComparison.OrdinalIgnoreCase) ||
-                 cls.Contains("Ring", StringComparison.OrdinalIgnoreCase) ||
-                 cls.Contains("Belt", StringComparison.OrdinalIgnoreCase)))
+            // 4. Witch Caster & Weak-Slot Bases (Wands, Sceptres, Focuses, Spirit/Caster Amulets & Rings, or weak-slot craft bases)
+            if (!endgameRichSkipWhiteBlueGear &&
+                ((!isRushPastLv18 &&
+                  (cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Amulet", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Ring", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Belt", StringComparison.OrdinalIgnoreCase))) ||
+                 (!isEndgameAreaForLoot && Poe2AutoCraftingEngine.IsCampaignWeakSlotCraftCandidate(item, s))))
             {
                 return true;
             }

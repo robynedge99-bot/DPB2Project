@@ -160,6 +160,19 @@ namespace ForbiddenRitesSuite.Bot
             return node != null && IsLegacyInterludeAreaId(node.AreaId);
         }
 
+        public static bool IsAct5Or6AreaId(string areaId)
+        {
+            if (string.IsNullOrWhiteSpace(areaId))
+                return false;
+            string trimmed = areaId.Trim();
+            return trimmed.StartsWith("G5_", StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.StartsWith("G6_", StringComparison.OrdinalIgnoreCase) ||
+                   IsConfiguredAct5Or6Town(trimmed);
+        }
+
+        public static int ComputeWaypointAreaNotFoundCooldownSeconds(string destinationAreaId)
+            => IsAct5Or6AreaId(destinationAreaId) ? 60 : 1800;
+
         public static bool IsConfiguredAct5Or6Town(string areaId)
         {
             if (string.IsNullOrWhiteSpace(areaId))
@@ -1523,6 +1536,241 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly Dictionary<string, (uint AreaHash, Stopwatch Sw)> _bossCorpseSeenTimers =
             new Dictionary<string, (uint, Stopwatch)>(StringComparer.OrdinalIgnoreCase);
 
+        public const long TownReturnDwellHysteresisMs = 30000;
+        public const long FieldArrivalTownSuppressionMs = 45000;
+        public const long TownFieldBounceWindowMs = 120000;
+
+        public sealed class TownFieldTransitionGuardState
+        {
+            public string CurrentAreaId { get; set; } = string.Empty;
+            public string LastTargetAreaId { get; set; } = string.Empty;
+            public string LastAreaQuestSig { get; set; } = string.Empty;
+            public string LastTransitionFromAreaId { get; set; } = string.Empty;
+            public string LastTransitionToAreaId { get; set; } = string.Empty;
+            public string LastTransitionQuestSig { get; set; } = string.Empty;
+            public bool LastTransitionWasRouterDirectedToTown { get; set; }
+            public long LastTransitionTimeMs { get; set; }
+            public string OscillatingPairKey { get; set; } = string.Empty;
+            public int OscillatingBounceCount { get; set; }
+            public long OscillatingWindowStartMs { get; set; }
+            public string LastPairFieldQuestSig { get; set; } = string.Empty;
+            public string LastPairTownQuestSig { get; set; } = string.Empty;
+            public string LastNonEmptyQuestSig { get; set; } = string.Empty;
+
+            public void Reset()
+            {
+                CurrentAreaId = string.Empty;
+                LastTargetAreaId = string.Empty;
+                LastAreaQuestSig = string.Empty;
+                LastTransitionFromAreaId = string.Empty;
+                LastTransitionToAreaId = string.Empty;
+                LastTransitionQuestSig = string.Empty;
+                LastTransitionWasRouterDirectedToTown = false;
+                LastTransitionTimeMs = 0;
+                OscillatingPairKey = string.Empty;
+                OscillatingBounceCount = 0;
+                OscillatingWindowStartMs = 0;
+                LastPairFieldQuestSig = string.Empty;
+                LastPairTownQuestSig = string.Empty;
+                LastNonEmptyQuestSig = string.Empty;
+            }
+        }
+
+        private static readonly TownFieldTransitionGuardState _transitionGuardState = new TownFieldTransitionGuardState();
+        private static readonly Stopwatch _transitionGuardSw = Stopwatch.StartNew();
+
+        private static string BuildQuestStateSignature(IReadOnlyList<string> questTexts)
+        {
+            if (questTexts == null || questTexts.Count == 0)
+                return string.Empty;
+
+            return string.Join("|", questTexts
+                .Where(q => !string.IsNullOrWhiteSpace(q))
+                .Select(q => q.Trim())
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(q => q, StringComparer.Ordinal));
+        }
+
+        private static string MakeOrderedAreaPairKey(string areaA, string areaB)
+        {
+            string a = NormalizeRouterAreaAlias(areaA ?? string.Empty).Trim();
+            string b = NormalizeRouterAreaAlias(areaB ?? string.Empty).Trim();
+            return string.Compare(a, b, StringComparison.OrdinalIgnoreCase) <= 0
+                ? $"{a}|{b}"
+                : $"{b}|{a}";
+        }
+
+        private static SpeedrunNode ResolveStayInCurrentAreaNode(
+            string curAreaId,
+            bool currentAreaIsTown,
+            SpeedrunNode referenceNode,
+            Func<string, SpeedrunNode> fallbackNodeResolver)
+        {
+            var resolved = (fallbackNodeResolver ?? FindNodeByAreaNameOrId)?.Invoke(curAreaId);
+            if (resolved != null && string.Equals(NormalizeRouterAreaAlias(resolved.AreaId), curAreaId, StringComparison.OrdinalIgnoreCase))
+                return resolved;
+
+            int act = referenceNode?.Act ?? (curAreaId.StartsWith("G6_", StringComparison.OrdinalIgnoreCase) ? 6 : curAreaId.StartsWith("G5_", StringComparison.OrdinalIgnoreCase) ? 5 : 1);
+            return new SpeedrunNode
+            {
+                StepIndex = referenceNode?.StepIndex ?? (act >= 5 ? act * 100 : 1),
+                Act = act,
+                AreaId = curAreaId,
+                AreaName = curAreaId,
+                ParentWaypointAreaId = curAreaId,
+                QuestKeywords = Array.Empty<string>(),
+                PrimaryLandmark = string.Empty,
+                Description = $"Transition hysteresis stay node for {curAreaId}.",
+                IsTown = currentAreaIsTown
+            };
+        }
+
+        /// <summary>
+        /// Prevents Town <-> Field target oscillation (e.g. G5_7 <-> G5_town) across consecutive ticks and area transitions
+        /// while allowing genuine new quest progression and non-router-directed Town Portal visits (vendor/stash/death) to resume immediately.
+        /// </summary>
+        public static SpeedrunNode ApplyTownFieldTransitionGuard(
+            TownFieldTransitionGuardState state,
+            string currentAreaId,
+            bool currentAreaIsTown,
+            SpeedrunNode candidateTarget,
+            IReadOnlyList<string> questTexts,
+            long nowMs,
+            Func<string, SpeedrunNode> fallbackNodeResolver = null)
+        {
+            if (state == null)
+                return candidateTarget;
+
+            string curId = NormalizeRouterAreaAlias(currentAreaId ?? string.Empty).Trim();
+            string rawSig = BuildQuestStateSignature(questTexts);
+            if (!string.IsNullOrEmpty(rawSig))
+                state.LastNonEmptyQuestSig = rawSig;
+            string effectiveSig = !string.IsNullOrEmpty(rawSig) ? rawSig : state.LastNonEmptyQuestSig;
+
+            if (!string.IsNullOrEmpty(curId))
+            {
+                if (!string.IsNullOrEmpty(state.CurrentAreaId) &&
+                    !string.Equals(state.CurrentAreaId, curId, StringComparison.OrdinalIgnoreCase))
+                {
+                    string prevArea = state.CurrentAreaId;
+                    string prevQuestSig = state.LastAreaQuestSig;
+                    bool routerDirectedToTown = currentAreaIsTown &&
+                        string.Equals(state.LastTargetAreaId, curId, StringComparison.OrdinalIgnoreCase);
+
+                    string pairKey = MakeOrderedAreaPairKey(prevArea, curId);
+                    bool samePairLatchedOrWithinWindow =
+                        string.Equals(state.OscillatingPairKey, pairKey, StringComparison.OrdinalIgnoreCase) &&
+                        (state.OscillatingBounceCount >= 2 || (nowMs - state.OscillatingWindowStartMs) <= TownFieldBounceWindowMs);
+
+                    bool isBrandNewPairQuest = !string.IsNullOrEmpty(effectiveSig) &&
+                        !string.Equals(effectiveSig, state.LastTransitionQuestSig, StringComparison.Ordinal) &&
+                        !string.Equals(effectiveSig, state.LastPairFieldQuestSig, StringComparison.Ordinal) &&
+                        !string.Equals(effectiveSig, state.LastPairTownQuestSig, StringComparison.Ordinal);
+
+                    bool isImmediateTownBounceOnArrival = !currentAreaIsTown &&
+                        candidateTarget != null &&
+                        candidateTarget.IsTown &&
+                        string.Equals(NormalizeRouterAreaAlias(candidateTarget.AreaId ?? string.Empty).Trim(), prevArea, StringComparison.OrdinalIgnoreCase);
+
+                    if (samePairLatchedOrWithinWindow && (!isBrandNewPairQuest || isImmediateTownBounceOnArrival))
+                    {
+                        state.OscillatingBounceCount++;
+                    }
+                    else
+                    {
+                        state.OscillatingPairKey = pairKey;
+                        state.OscillatingBounceCount = 1;
+                        state.OscillatingWindowStartMs = nowMs;
+                        state.LastPairFieldQuestSig = string.Empty;
+                        state.LastPairTownQuestSig = string.Empty;
+                    }
+
+                    if (currentAreaIsTown)
+                    {
+                        if (!string.IsNullOrEmpty(prevQuestSig))
+                            state.LastPairFieldQuestSig = prevQuestSig;
+                        if (!string.IsNullOrEmpty(effectiveSig))
+                            state.LastPairTownQuestSig = effectiveSig;
+                    }
+                    else
+                    {
+                        if (!string.IsNullOrEmpty(prevQuestSig))
+                            state.LastPairTownQuestSig = prevQuestSig;
+                        if (!string.IsNullOrEmpty(effectiveSig))
+                            state.LastPairFieldQuestSig = effectiveSig;
+                    }
+
+                    state.LastTransitionFromAreaId = prevArea;
+                    state.LastTransitionToAreaId = curId;
+                    state.LastTransitionQuestSig = effectiveSig;
+                    state.LastTransitionWasRouterDirectedToTown = routerDirectedToTown;
+                    state.LastTransitionTimeMs = nowMs;
+                }
+
+                state.CurrentAreaId = curId;
+            }
+
+            if (candidateTarget == null || string.IsNullOrEmpty(curId))
+            {
+                state.LastAreaQuestSig = effectiveSig;
+                if (candidateTarget != null && !string.IsNullOrEmpty(candidateTarget.AreaId))
+                    state.LastTargetAreaId = NormalizeRouterAreaAlias(candidateTarget.AreaId).Trim();
+                return candidateTarget;
+            }
+
+            string candId = NormalizeRouterAreaAlias(candidateTarget.AreaId ?? string.Empty).Trim();
+            bool candidateIsDifferentZone = !string.IsNullOrEmpty(candId) &&
+                !string.Equals(candId, curId, StringComparison.OrdinalIgnoreCase);
+
+            SpeedrunNode result = candidateTarget;
+            if (candidateIsDifferentZone)
+            {
+                bool isImmediateReverseToPrevious =
+                    string.Equals(state.LastTransitionToAreaId, curId, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(state.LastTransitionFromAreaId, candId, StringComparison.OrdinalIgnoreCase);
+
+                bool sameAsTransitionQuest = string.Equals(effectiveSig, state.LastTransitionQuestSig, StringComparison.Ordinal);
+                bool sameAsPairQuest = !string.IsNullOrEmpty(effectiveSig) &&
+                    (string.Equals(effectiveSig, state.LastPairFieldQuestSig, StringComparison.Ordinal) ||
+                     string.Equals(effectiveSig, state.LastPairTownQuestSig, StringComparison.Ordinal));
+                bool questUnchanged = string.IsNullOrEmpty(effectiveSig) || sameAsTransitionQuest || sameAsPairQuest;
+
+                long sinceTransitionMs = Math.Max(0, nowMs - state.LastTransitionTimeMs);
+                string candPairKey = MakeOrderedAreaPairKey(curId, candId);
+                bool confirmedPairRoundTrip =
+                    string.Equals(state.OscillatingPairKey, candPairKey, StringComparison.OrdinalIgnoreCase) &&
+                    state.OscillatingBounceCount >= 2;
+
+                if (!currentAreaIsTown && candidateTarget.IsTown)
+                {
+                    if (questUnchanged &&
+                        ((isImmediateReverseToPrevious && sinceTransitionMs < FieldArrivalTownSuppressionMs) ||
+                         confirmedPairRoundTrip))
+                    {
+                        Log.WarnFormat("[Poe2CampaignSpeedrunRouter] Suppressing field->town bounce {0} -> {1} (reverse={2}, roundTrip={3}, bounces={4}, elapsedMs={5}).",
+                            curId, candId, isImmediateReverseToPrevious, confirmedPairRoundTrip, state.OscillatingBounceCount, sinceTransitionMs);
+                        result = ResolveStayInCurrentAreaNode(curId, false, candidateTarget, fallbackNodeResolver);
+                    }
+                }
+                else if (currentAreaIsTown && !candidateTarget.IsTown)
+                {
+                    if (questUnchanged &&
+                        isImmediateReverseToPrevious &&
+                        state.LastTransitionWasRouterDirectedToTown &&
+                        sinceTransitionMs < TownReturnDwellHysteresisMs)
+                    {
+                        Log.InfoFormat("[Poe2CampaignSpeedrunRouter] Holding town dwell in {0} before returning to {1} (elapsedMs={2}/{3}).",
+                            curId, candId, sinceTransitionMs, TownReturnDwellHysteresisMs);
+                        result = ResolveStayInCurrentAreaNode(curId, true, candidateTarget, fallbackNodeResolver);
+                    }
+                }
+            }
+
+            state.LastAreaQuestSig = effectiveSig;
+            state.LastTargetAreaId = NormalizeRouterAreaAlias(result?.AreaId ?? string.Empty).Trim();
+            return result;
+        }
+
         /// <summary>
         /// Resets cached quest target and waypoint interaction timers (called on Bot Start).
         /// </summary>
@@ -1534,6 +1782,8 @@ namespace ForbiddenRitesSuite.Bot
             _completedMausoleumThisSession = false;
             _completedTombThisSession = false;
             _bossCorpseSeenTimers.Clear();
+            _transitionGuardState.Reset();
+            _transitionGuardSw.Restart();
             WpInteractSw.Reset();
         }
 
@@ -1740,6 +1990,7 @@ namespace ForbiddenRitesSuite.Bot
                 (root.Equals("G4_3_1", StringComparison.OrdinalIgnoreCase) ||
                  root.Equals("G4_7", StringComparison.OrdinalIgnoreCase) ||
                  root.Equals("G4_1_1", StringComparison.OrdinalIgnoreCase) ||
+                 root.Equals("G4_4_1", StringComparison.OrdinalIgnoreCase) ||
                  root.Equals("G4_2_1", StringComparison.OrdinalIgnoreCase)) &&
                 !hasExplicitChainFieldQuest)
             {
@@ -1754,6 +2005,15 @@ namespace ForbiddenRitesSuite.Bot
                 availableWps.Contains(terminalAreaId) &&
                 fieldQuestTexts.Count > 0 &&
                 !hasExplicitChainFieldQuest)
+            {
+                MarkAct4IslandChainCompleted(root);
+                return true;
+            }
+
+            // Once Ngakanu (G4_11_1a/b) or Heart of the Tribe (G4_11_2) is unlocked, Arastas/The Excavation (G4_8b) is guaranteed complete.
+            if (root.Equals("G4_8b", StringComparison.OrdinalIgnoreCase) &&
+                !hasExplicitChainFieldQuest &&
+                (availableWps.Contains("G4_11_1a") || availableWps.Contains("G4_11_1b") || availableWps.Contains("G4_11_2")))
             {
                 MarkAct4IslandChainCompleted(root);
                 return true;
@@ -1939,13 +2199,43 @@ namespace ForbiddenRitesSuite.Bot
             }
             var availableWps = GetAvailableWaypointAreaIds();
             var questTexts = GetActiveQuestTrackerTexts();
-            string curAreaId = NormalizeRouterAreaAlias(LokiPoe.CurrentWorldArea?.Id ?? string.Empty);
-            if (LokiPoe.CurrentWorldArea?.IsMap == true ||
+            var curWorldArea = LokiPoe.CurrentWorldArea;
+            string curAreaId = NormalizeRouterAreaAlias(curWorldArea?.Id ?? string.Empty);
+            if (curWorldArea?.IsMap == true ||
                 curAreaId.Equals("G_Endgame_Town", StringComparison.OrdinalIgnoreCase) ||
                 availableWps.Contains("G_Endgame_Town"))
                 return null;
-            int curAct = LokiPoe.CurrentWorldArea?.Act ?? 0;
-            bool isHideout = LokiPoe.CurrentWorldArea?.IsHideoutArea ?? false;
+
+            int curAct = curWorldArea?.Act ?? 0;
+            bool isHideout = curWorldArea?.IsHideoutArea ?? false;
+            bool isTown = (curWorldArea?.IsTown == true) ||
+                          curAreaId.EndsWith("_town", StringComparison.OrdinalIgnoreCase) ||
+                          IsConfiguredAct5Or6Town(curAreaId);
+
+            var rawTarget = ResolveRawSpeedrunTarget(availableWps, questTexts, curAreaId, curAct, isHideout);
+            var guardedTarget = ApplyTownFieldTransitionGuard(
+                _transitionGuardState,
+                curAreaId,
+                isTown,
+                rawTarget,
+                questTexts,
+                _transitionGuardSw.ElapsedMilliseconds,
+                FindNodeByAreaNameOrId);
+            if (guardedTarget != null &&
+                (rawTarget == null || !string.Equals(guardedTarget.AreaId, rawTarget.AreaId, StringComparison.OrdinalIgnoreCase)))
+            {
+                _lastMatchedQuestTarget = guardedTarget;
+            }
+            return guardedTarget;
+        }
+
+        private static SpeedrunNode ResolveRawSpeedrunTarget(
+            HashSet<string> availableWps,
+            List<string> questTexts,
+            string curAreaId,
+            int curAct,
+            bool isHideout)
+        {
             int curInterlude = (EnableLegacyInterludeRoutes && curAct == 6) ? GetInterludeIndex(curAreaId) : 0;
 
             // Invalidate cached quest target whenever the player advances into a later Act or different Interlude,
@@ -2734,29 +3024,41 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
-            // 2. Configured Acts5And6Nodes keyword match
-            if (hooks.Acts5And6Nodes != null && hooks.Acts5And6Nodes.Count > 0 && !string.IsNullOrWhiteSpace(combined))
+            // 2. Configured Acts5And6Nodes keyword match (check field quests first, then allQuestTexts fallback)
+            if (hooks.Acts5And6Nodes != null && hooks.Acts5And6Nodes.Count > 0)
             {
-                for (int i = hooks.Acts5And6Nodes.Count - 1; i >= 0; i--)
+                string allCombined = allQuestTexts != null ? string.Join(" ", allQuestTexts) : string.Empty;
+                foreach (string searchCorpus in new[] { combined, allCombined })
                 {
-                    var node = hooks.Acts5And6Nodes[i];
-                    if (node == null || node.IsTown || IsLegacyInterludeNode(node))
+                    if (string.IsNullOrWhiteSpace(searchCorpus))
                         continue;
-                    if (curAct >= 1 && curAct <= 6 && !isHideout && node.Act < curAct)
-                        continue;
-                    if (node.QuestKeywords != null && node.QuestKeywords.Any(kw =>
-                        !string.IsNullOrWhiteSpace(kw) && combined.Contains(kw, StringComparison.OrdinalIgnoreCase)))
+
+                    for (int i = hooks.Acts5And6Nodes.Count - 1; i >= 0; i--)
                     {
-                        return node;
+                        var node = hooks.Acts5And6Nodes[i];
+                        if (node == null || node.IsTown || IsLegacyInterludeNode(node))
+                            continue;
+                        if (curAct >= 1 && curAct <= 6 && !isHideout && node.Act < curAct)
+                            continue;
+                        if (node.QuestKeywords != null && node.QuestKeywords.Any(kw =>
+                            !string.IsNullOrWhiteSpace(kw) && searchCorpus.Contains(kw, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            return node;
+                        }
                     }
                 }
             }
 
-            // 3. Post-Kingsmarch (G4_town) transition keyword fallback when Acts5And6Nodes are still unpopulated
-            bool inKingsmarchOrAct5Plus = string.Equals(curAreaId, "G4_town", StringComparison.OrdinalIgnoreCase) ||
-                                          IsConfiguredAct5Or6Town(curAreaId) ||
-                                          curAct >= 5;
-            if (!isHideout && inKingsmarchOrAct5Plus && hooks.TransitionKeywordsAfterG4 != null && hooks.TransitionKeywordsAfterG4.Count > 0)
+            // 3. Post-Kingsmarch (G4_town) transition keyword fallback when still in Act 4 (never bounce Act 5+ zones or Act 5+ waypoint sessions back to G5_town)
+            bool inAct5Or6Area = IsAct5Or6AreaId(curAreaId) || curAct >= 5;
+            bool hasAct5Or6FieldWp = availableWps.Any(w =>
+                !string.IsNullOrWhiteSpace(w) &&
+                !IsConfiguredAct5Or6Town(w) &&
+                !w.EndsWith("_town", StringComparison.OrdinalIgnoreCase) &&
+                IsAct5Or6AreaId(w));
+            bool inKingsmarchPreAct5 = !inAct5Or6Area && !hasAct5Or6FieldWp &&
+                (string.Equals(curAreaId, "G4_town", StringComparison.OrdinalIgnoreCase) || (curAct >= 1 && curAct < 5));
+            if (!isHideout && inKingsmarchPreAct5 && hooks.TransitionKeywordsAfterG4 != null && hooks.TransitionKeywordsAfterG4.Count > 0)
             {
                 bool hasAct4QuestStillActive = Act4Route.Any(n => !n.IsTown && n.QuestKeywords != null &&
                     n.QuestKeywords.Any(kw => combined.Contains(kw, StringComparison.OrdinalIgnoreCase)));
@@ -2909,6 +3211,9 @@ namespace ForbiddenRitesSuite.Bot
                     .Where(n => n != null && !IsLegacyInterludeNode(n) &&
                                 n.Act <= targetNode.Act &&
                                 (n.Act < targetNode.Act || n.StepIndex <= targetNode.StepIndex) &&
+                                (string.Equals(n.AreaId, targetNode.AreaId, StringComparison.OrdinalIgnoreCase) ||
+                                 (!IsDeadEndSideZone(n.AreaId) &&
+                                  !(targetNode.Act == 5 && targetNode.StepIndex >= 502 && string.Equals(n.AreaId, "G5_1", StringComparison.OrdinalIgnoreCase)))) &&
                                 !string.IsNullOrEmpty(n.ParentWaypointAreaId) &&
                                 availableWps.Contains(n.ParentWaypointAreaId) &&
                                 !IsWaypointUnreached(n.ParentWaypointAreaId))
@@ -2950,7 +3255,7 @@ namespace ForbiddenRitesSuite.Bot
             return bestPrior?.ParentWaypointAreaId;
         }
 
-        private static bool IsDeadEndSideZone(string areaId)
+        public static bool IsDeadEndSideZone(string areaId)
         {
             if (string.IsNullOrEmpty(areaId))
                 return false;
@@ -2983,6 +3288,9 @@ namespace ForbiddenRitesSuite.Bot
                 string.Equals(areaId, "G4_7", StringComparison.OrdinalIgnoreCase) ||        // Shrike Island -> Kingsmarch
                 string.Equals(areaId, "G4_5_2", StringComparison.OrdinalIgnoreCase) ||      // Solitary Confinement -> Kingsmarch
                 string.Equals(areaId, "G4_1_2", StringComparison.OrdinalIgnoreCase) ||      // Volcanic Warrens -> Kingsmarch
+                // Act 5
+                string.Equals(areaId, "G5_6", StringComparison.OrdinalIgnoreCase) ||      // The Grand Arena -> The Hideaway / Plaza of Patrons
+                string.Equals(areaId, "G5_8_2", StringComparison.OrdinalIgnoreCase) ||    // Blighted Crypt -> The Hallowed Tombs (dead-end off G5_8_1)
                 string.Equals(areaId, "G4_4_3", StringComparison.OrdinalIgnoreCase) ||      // Trial of the Ancestors -> Kingsmarch
                 string.Equals(areaId, "G4_2_2", StringComparison.OrdinalIgnoreCase) ||      // Journey's End -> Kingsmarch
                 string.Equals(areaId, "G4_13", StringComparison.OrdinalIgnoreCase) ||       // Plunder's Point -> Kingsmarch
@@ -3193,6 +3501,10 @@ namespace ForbiddenRitesSuite.Bot
             if (wpAreaId.EndsWith("_town", StringComparison.OrdinalIgnoreCase))
                 return false;
 
+            // Never treat a dead-end side zone (e.g. G5_6 The Grand Arena) as a stepping-stone waypoint toward a different target zone.
+            if (IsDeadEndSideZone(wpAreaId) && !string.Equals(wpAreaId, targetNode.AreaId, StringComparison.OrdinalIgnoreCase))
+                return false;
+
             if (targetNode.Act == 4)
             {
                 string targetRoot = GetAct4IslandChainRoot(targetNode.AreaId);
@@ -3229,6 +3541,14 @@ namespace ForbiddenRitesSuite.Bot
 
             if (targetNode.Act == 5)
             {
+                // G5_1 (Oriath Harbour) is the intro dock zone before G5_town (The Hideaway);
+                // once targeting Slums of Theopolis (StepIndex >= 502) or later, never warp back to G5_1.
+                if (string.Equals(wpAreaId, "G5_1", StringComparison.OrdinalIgnoreCase) &&
+                    targetNode.StepIndex >= 502)
+                {
+                    return false;
+                }
+
                 var hooks = Loaded1_0Hooks;
                 bool wpInAct5Nodes = hooks?.Acts5And6Nodes != null &&
                     hooks.Acts5And6Nodes.Any(n => n != null && !n.IsTown && n.Act == 5 &&
@@ -3243,7 +3563,7 @@ namespace ForbiddenRitesSuite.Bot
             return wpNode != null && !wpNode.IsTown && wpNode.Act == targetNode.Act && wpNode.StepIndex <= targetNode.StepIndex;
         }
 
-        private static bool IsCompletedDeadEndSideZone(
+        public static bool IsCompletedDeadEndSideZone(
             string normalizedAreaId,
             SpeedrunNode targetNode,
             HashSet<string> availableWps,
@@ -3337,6 +3657,30 @@ namespace ForbiddenRitesSuite.Bot
                 return targetNode != null &&
                        !string.Equals(targetNode.AreaId, normalizedAreaId, StringComparison.OrdinalIgnoreCase) &&
                        string.Equals(GetAct4IslandChainRoot(targetNode.AreaId), GetAct4IslandChainRoot(normalizedAreaId), StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (normalizedAreaId.Equals("G5_6", StringComparison.OrdinalIgnoreCase))
+            {
+                bool hasVeronica = false;
+                try
+                {
+                    var inv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main);
+                    hasVeronica = inv?.Items?.Any(i => i != null &&
+                        (i.Name ?? string.Empty).Contains("Veronica", StringComparison.OrdinalIgnoreCase)) ?? false;
+                }
+                catch { }
+                return hasVeronica ||
+                       (!combined.Contains("Locate Thrax", StringComparison.OrdinalIgnoreCase) &&
+                        !combined.Contains("The Grand Arena", StringComparison.OrdinalIgnoreCase) &&
+                        !combined.Contains("Grand Arena", StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (normalizedAreaId.Equals("G5_8_2", StringComparison.OrdinalIgnoreCase))
+            {
+                return !combined.Contains("Blighted Crypt", StringComparison.OrdinalIgnoreCase) &&
+                       (combined.Contains("Gardens of Cecilia", StringComparison.OrdinalIgnoreCase) ||
+                        availableWps.Any(w => w.Equals("G5_9", StringComparison.OrdinalIgnoreCase)) ||
+                        (targetNode != null && !targetNode.AreaId.Equals("G5_8_2", StringComparison.OrdinalIgnoreCase)));
             }
 
             if (normalizedAreaId.Equals("G2_13", StringComparison.OrdinalIgnoreCase) ||
@@ -3504,6 +3848,8 @@ namespace ForbiddenRitesSuite.Bot
                             !o.Name.Contains("Altar", StringComparison.OrdinalIgnoreCase) &&
                             !o.Name.Contains("Portal", StringComparison.OrdinalIgnoreCase) &&
                             !o.Name.Contains("Rogue", StringComparison.OrdinalIgnoreCase) &&
+                            !o.Name.Contains("Varric", StringComparison.OrdinalIgnoreCase) &&
+                            !o.Name.Contains("Hooded One", StringComparison.OrdinalIgnoreCase) &&
                             (LokiPoe.Me == null || ExilePather.PathExistsBetween(LokiPoe.Me.Position, o.Position)))
                 .OrderBy(o => o.Distance)
                 .ToList();
@@ -3946,6 +4292,43 @@ namespace ForbiddenRitesSuite.Bot
                 _requestedFreshInstanceAreas.Add(areaId.Trim());
         }
 
+        private static Vector2i Clamp2DElementClick(Vector2i rawLoc)
+        {
+            try
+            {
+                var client = LokiPoe.ClientWindowInfo.Client;
+                int cw = client.Right - client.Left;
+                int ch = client.Bottom - client.Top;
+                if (cw > 0 && ch > 0)
+                {
+                    return new Vector2i(
+                        Math.Clamp(rawLoc.X, 0, cw - 1),
+                        Math.Clamp(rawLoc.Y, 0, ch - 1));
+                }
+            }
+            catch { }
+            return rawLoc;
+        }
+
+        private static (DreamPoeBot.Loki.Element WorldPanel2, DreamPoeBot.Loki.Element IngameUi) ResolveWorldPanelElements()
+        {
+            try
+            {
+                var gcType = typeof(LokiPoe.InGameState.WorldUi).Assembly.GetType("DreamPoeBot.Loki.Controllers.GameController");
+                var gcInst = gcType?.GetProperty("Instance", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)?.GetValue(null);
+                var game = gcInst?.GetType().GetProperty("Game")?.GetValue(gcInst);
+                var igs = game?.GetType().GetProperty("IngameState")?.GetValue(game);
+                var igUi = igs?.GetType().GetProperty("IngameUi")?.GetValue(igs);
+                return (
+                    igUi?.GetType().GetProperty("WorldPanel2")?.GetValue(igUi) as DreamPoeBot.Loki.Element,
+                    igUi as DreamPoeBot.Loki.Element);
+            }
+            catch
+            {
+                return (null, null);
+            }
+        }
+
         private static DreamPoeBot.Loki.Element FindVisibleDescendantContainingText(DreamPoeBot.Loki.Element root, string needle, int maxDepth = 6)
         {
             if (root == null || !root.IsValid || string.IsNullOrEmpty(needle))
@@ -4199,12 +4582,13 @@ namespace ForbiddenRitesSuite.Bot
                             var endgameTab = FindVisibleDescendantContainingText(wp2Element, "Endgame", 6);
                             if (endgameTab != null)
                             {
-                                var clickLoc = endgameTab.CenterClickLocation();
+                                var clickLoc = Clamp2DElementClick(endgameTab.CenterClickLocation());
                                 Log.InfoFormat("[Poe2CampaignSpeedrunRouter] Clicking WorldPanel2 'Endgame' tab directly at {0}...", clickLoc);
-                                MouseManager.SetMousePosition(clickLoc, false);
-                                await Coroutine.Sleep(80);
-                                MouseManager.ClickLMB(clickLoc.X, clickLoc.Y);
-                                await Coroutine.Sleep(350);
+                                if (LokiPoe.IsInGame && LokiPoe.Me != null && !LokiPoe.Me.IsDead && LokiPoe.ProcessHookManager.IsEnabled)
+                                {
+                                    await global::ForbiddenRitesBot.Humanizer.HumanClickLmbAsync(clickLoc.X, clickLoc.Y, 2);
+                                    await Coroutine.Sleep(350);
+                                }
                             }
                         }
                     }
@@ -4238,11 +4622,12 @@ namespace ForbiddenRitesSuite.Bot
                     var zigBtn = FindVisibleDescendantContainingText(wp2Element ?? igUiElement, "Ziggurat Refuge", 8);
                     if (zigBtn != null)
                     {
-                        var zigLoc = zigBtn.CenterClickLocation();
+                        var zigLoc = Clamp2DElementClick(zigBtn.CenterClickLocation());
                         Log.InfoFormat("[Poe2CampaignSpeedrunRouter] Clicking 2D UI 'Ziggurat Refuge' element directly at {0}...", zigLoc);
-                        MouseManager.SetMousePosition(zigLoc, false);
-                        await Coroutine.Sleep(80);
-                        MouseManager.ClickLMB(zigLoc.X, zigLoc.Y);
+                        if (LokiPoe.IsInGame && LokiPoe.Me != null && !LokiPoe.Me.IsDead && LokiPoe.ProcessHookManager.IsEnabled)
+                        {
+                            await global::ForbiddenRitesBot.Humanizer.HumanClickLmbAsync(zigLoc.X, zigLoc.Y, 2);
+                        }
                         for (int w = 0; w < 10; w++)
                         {
                             await Coroutine.Sleep(200);
@@ -4285,13 +4670,79 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             Log.InfoFormat("[Poe2CampaignSpeedrunRouter] WorldUi opened! Taking waypoint to {0} (newInstance={1})...", destinationAreaId, newInstance);
+            bool isAct5Or6Dest = IsAct5Or6AreaId(destinationAreaId);
+            if (isAct5Or6Dest)
+            {
+                try
+                {
+                    var act56Node = FindNodeByAreaNameOrId(destinationAreaId);
+                    string act56Norm = NormalizeRouterAreaAlias(destinationAreaId);
+                    var act56Pin = LokiPoe.InGameState.WorldUi.Waypoints
+                        ?.FirstOrDefault(w => w != null && w.IsValid && w.IsVisible &&
+                                              w.ClickLocation != Vector2i.Zero &&
+                                              w.ClickLocation.X > 0 && w.ClickLocation.Y > 0 &&
+                                              (string.Equals(w.AreaId, destinationAreaId, StringComparison.OrdinalIgnoreCase) ||
+                                               string.Equals(NormalizeRouterAreaAlias(w.AreaId ?? string.Empty), act56Norm, StringComparison.OrdinalIgnoreCase) ||
+                                               (act56Node != null && !string.IsNullOrEmpty(act56Node.AreaName) &&
+                                                (w.WorldArea?.Name ?? string.Empty).Contains(act56Node.AreaName, StringComparison.OrdinalIgnoreCase))));
+                    if (act56Pin != null)
+                    {
+                        var pinLoc = Clamp2DElementClick(act56Pin.ClickLocation);
+                        Log.InfoFormat("[Poe2CampaignSpeedrunRouter] Act 5/6 direct WorldUi pin click for '{0}' at ({1}, {2})...", destinationAreaId, pinLoc.X, pinLoc.Y);
+                        if (LokiPoe.IsInGame && LokiPoe.Me != null && !LokiPoe.Me.IsDead && LokiPoe.ProcessHookManager.IsEnabled)
+                            await global::ForbiddenRitesBot.Humanizer.HumanClickLmbAsync(pinLoc.X, pinLoc.Y, 2);
+
+                        for (int w = 0; w < 10; w++)
+                        {
+                            await Coroutine.Sleep(200);
+                            if (!LokiPoe.IsInGame || LokiPoe.LocalData.AreaHash != currentHash ||
+                                (LokiPoe.CurrentWorldArea != null && LokiPoe.CurrentWorldArea.Id.Equals(destinationAreaId, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.InstanceManagerUi.IsOpened, 200, 1, "SpeedrunRouter.Act56PinInstUi");
+                                return WaypointTravelStatus.Succeeded;
+                            }
+                        }
+                    }
+                    else if (!string.IsNullOrWhiteSpace(act56Node?.AreaName))
+                    {
+                        var (wp2Act56, igUiAct56) = ResolveWorldPanelElements();
+                        var destEl = FindVisibleDescendantContainingText(wp2Act56 ?? igUiAct56, act56Node.AreaName, 8);
+                        if (destEl != null)
+                        {
+                            var elLoc = Clamp2DElementClick(destEl.CenterClickLocation());
+                            Log.InfoFormat("[Poe2CampaignSpeedrunRouter] Act 5/6 direct 2D WorldPanel2 click for '{0}' at {1}...", act56Node.AreaName, elLoc);
+                            if (LokiPoe.IsInGame && LokiPoe.Me != null && !LokiPoe.Me.IsDead && LokiPoe.ProcessHookManager.IsEnabled)
+                                await global::ForbiddenRitesBot.Humanizer.HumanClickLmbAsync(elLoc.X, elLoc.Y, 2);
+
+                            for (int w = 0; w < 10; w++)
+                            {
+                                await Coroutine.Sleep(200);
+                                if (!LokiPoe.IsInGame || LokiPoe.LocalData.AreaHash != currentHash ||
+                                    (LokiPoe.CurrentWorldArea != null && LokiPoe.CurrentWorldArea.Id.Equals(destinationAreaId, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.InstanceManagerUi.IsOpened, 200, 1, "SpeedrunRouter.Act56ElInstUi");
+                                    return WaypointTravelStatus.Succeeded;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.WarnFormat("[Poe2CampaignSpeedrunRouter] Act 5/6 direct 2D waypoint click error for '{0}': {1}", destinationAreaId, ex.Message);
+                }
+            }
+
             var result = LokiPoe.InGameState.WorldUi.TakeWaypoint(destinationAreaId, newInstance, 5, true);
             Log.InfoFormat("[Poe2CampaignSpeedrunRouter] TakeWaypoint({0}) result: {1}", destinationAreaId, result);
 
-            if (result.ToString().Equals("AreaNotFound", StringComparison.OrdinalIgnoreCase))
+            if (result.ToString().Equals("AreaNotFound", StringComparison.OrdinalIgnoreCase) ||
+                (isAct5Or6Dest && !result.ToString().Equals("None", StringComparison.OrdinalIgnoreCase)))
             {
-                _unreachedWaypoints[destinationAreaId] = DateTime.UtcNow.AddSeconds(1800);
-                Log.WarnFormat("[Poe2CampaignSpeedrunRouter] Waypoint '{0}' is not unlocked yet (AreaNotFound); suppressing waypoint attempts for 1800s so bot explores/walks from parent zone.", destinationAreaId);
+                int wpCooldownSec = ComputeWaypointAreaNotFoundCooldownSeconds(destinationAreaId);
+                _unreachedWaypoints[destinationAreaId] = DateTime.UtcNow.AddSeconds(wpCooldownSec);
+                Log.WarnFormat("[Poe2CampaignSpeedrunRouter] Waypoint '{0}' unavailable ({1}); suppressing waypoint attempts for {2}s so bot explores/walks from parent zone.",
+                    destinationAreaId, result, wpCooldownSec);
                 await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.WorldUi.IsOpened, 250, 1, "SpeedrunRouter.AreaNotFoundWorldUi");
                 return WaypointTravelStatus.UnavailableOrFailed;
             }
@@ -4406,13 +4857,12 @@ namespace ForbiddenRitesSuite.Bot
                                             (w.WorldArea?.Name ?? string.Empty).Contains(targetRouteNode.AreaName, StringComparison.OrdinalIgnoreCase))));
                 if (fallbackPin != null)
                 {
+                    var pinLoc = Clamp2DElementClick(fallbackPin.ClickLocation);
                     Log.InfoFormat("[Poe2CampaignSpeedrunRouter] Clicking fallback WorldUi pin '{0}' at ({1}, {2})...",
-                        fallbackPin.AreaId, fallbackPin.ClickLocation.X, fallbackPin.ClickLocation.Y);
-                    MouseManager.SetMousePosition(fallbackPin.ClickLocation, false);
-                    await Coroutine.Sleep(80);
+                        fallbackPin.AreaId, pinLoc.X, pinLoc.Y);
                     if (LokiPoe.IsInGame && LokiPoe.Me != null && !LokiPoe.Me.IsDead && LokiPoe.ProcessHookManager.IsEnabled)
                     {
-                        MouseManager.ClickLMB(fallbackPin.ClickLocation.X, fallbackPin.ClickLocation.Y);
+                        await global::ForbiddenRitesBot.Humanizer.HumanClickLmbAsync(pinLoc.X, pinLoc.Y, 2);
                         await Coroutine.Sleep(1000);
                     }
                     if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)

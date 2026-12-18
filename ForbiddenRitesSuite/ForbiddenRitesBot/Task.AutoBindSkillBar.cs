@@ -39,6 +39,42 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly Dictionary<uint, (Stopwatch Sw, int CooldownMs)> _failedBindCooldowns = new Dictionary<uint, (Stopwatch, int)>();
         private static uint _lastAreaHash;
 
+        private static readonly System.Reflection.PropertyInfo CanBeAssignedToSkillBarProp =
+            typeof(Skill).GetProperty("CanBeAssignedToSkillBar", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+        private static readonly System.Reflection.PropertyInfo SkillWeaponSetProp =
+            typeof(Skill).GetProperty("WeaponSet", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+
+        internal static int SafeGetSkillWeaponSet(Skill skill)
+        {
+            if (skill == null || SkillWeaponSetProp == null)
+                return 0;
+            try
+            {
+                object val = SkillWeaponSetProp.GetValue(skill);
+                return val != null ? Convert.ToInt32(val) : 0;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        internal static bool SafeCanBeAssignedToSkillBar(Skill skill)
+        {
+            if (skill == null)
+                return false;
+            if (CanBeAssignedToSkillBarProp == null)
+                return true; // Fallback on DPB2 0.4.5.104 where property is absent
+            try
+            {
+                return CanBeAssignedToSkillBarProp.GetValue(skill) is bool b ? b : true;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
         internal static void RequestRebind()
         {
             _failedBindCooldowns.Clear();
@@ -185,7 +221,7 @@ namespace ForbiddenRitesSuite.Bot
                 SafeFlag(() => s.SupportsMinionCount) ||
                 SafeFlag(() => s.SpiritReservation > 0) ||
                 SafeFlag(() => s.SpiritReservationPercent > 0) ||
-                (!SafeFlag(() => s.CanBeAssignedToSkillBar) && SafeFlag(() => s.IsManaReserving)))
+                (!SafeFlag(() => SafeCanBeAssignedToSkillBar(s)) && SafeFlag(() => s.IsManaReserving)))
             {
                 return true;
             }
@@ -404,14 +440,14 @@ namespace ForbiddenRitesSuite.Bot
                             return false;
                         if (IsPassiveOrSpiritOrCommandSkill(s))
                             return false;
-                        if (!s.CanBeAssignedToSkillBar && !(s.IsCastable || s.CanUse(false, true, true)))
+                        if (!SafeCanBeAssignedToSkillBar(s) && !(s.IsCastable || s.CanUse(false, true, true)))
                             return false;
                         return MatchesAnyAlias(s, aliases);
                     })
-                    .OrderBy(s => s.CanBeAssignedToSkillBar ? 0 : 1)
+                    .OrderBy(s => SafeCanBeAssignedToSkillBar(s) ? 0 : 1)
                     .ThenBy(s => spec.Label.Equals("Sigil of Power", StringComparison.OrdinalIgnoreCase)
-                        ? (s.WeaponSet == 2 ? 0 : 1)
-                        : (s.WeaponSet == 1 ? 0 : 1))
+                        ? (SafeGetSkillWeaponSet(s) == 2 ? 0 : 1)
+                        : (SafeGetSkillWeaponSet(s) == 1 ? 0 : 1))
                     .FirstOrDefault();
 
                 if (candidate == null)
@@ -476,14 +512,14 @@ namespace ForbiddenRitesSuite.Bot
                             return false;
                         if (IsPassiveOrSpiritOrCommandSkill(s))
                             return false;
-                        if (!s.CanBeAssignedToSkillBar && !(s.IsCastable || s.CanUse(false, true, true)))
+                        if (!SafeCanBeAssignedToSkillBar(s) && !(s.IsCastable || s.CanUse(false, true, true)))
                             return false;
                         return MatchesAnyAlias(s, aliases);
                     })
-                    .OrderBy(s => s.CanBeAssignedToSkillBar ? 0 : 1)
+                    .OrderBy(s => SafeCanBeAssignedToSkillBar(s) ? 0 : 1)
                     .ThenBy(s => spec.Label.Equals("Sigil of Power", StringComparison.OrdinalIgnoreCase)
-                        ? (s.WeaponSet == 2 ? 0 : 1)
-                        : (s.WeaponSet == 1 ? 0 : 1))
+                        ? (SafeGetSkillWeaponSet(s) == 2 ? 0 : 1)
+                        : (SafeGetSkillWeaponSet(s) == 1 ? 0 : 1))
                     .FirstOrDefault();
 
                 if (candidate == null)
@@ -529,6 +565,7 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
         private readonly Stopwatch _runSw = Stopwatch.StartNew();
 
+        public static bool SafeCanBeAssignedToSkillBar(Skill skill) => SkillBarBindHelper.SafeCanBeAssignedToSkillBar(skill);
         public string Name => "AutoBindSkillBarTask";
         public string Description => "Automatically maps usable unslotted skills (e.g. Essence Drain/Siphon, Contagion, Dark Effigy) to open skill bar hotkeys.";
         public string Author => "Antigravity";

@@ -96,7 +96,7 @@ namespace ForbiddenRitesMarketApp.Services
                     using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
                     string body = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
                     var reqJson = JObject.Parse(body);
-                    string league = reqJson["league"]?.ToString() ?? "Runes of Aldur";
+                    string league = reqJson["league"]?.ToString() ?? "Conquerors of Wraeclast";
                     var queryObj = reqJson["query"] as JObject ?? throw new ArgumentException("Missing 'query' object.");
                     int limit = reqJson["limit"]?.Value<int>() ?? 5;
 
@@ -107,7 +107,7 @@ namespace ForbiddenRitesMarketApp.Services
                     using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
                     string body = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
                     var reqJson = JObject.Parse(body);
-                    string league = reqJson["league"]?.ToString() ?? "Runes of Aldur";
+                    string league = reqJson["league"]?.ToString() ?? "Conquerors of Wraeclast";
                     string itemName = reqJson["itemName"]?.ToString() ?? string.Empty;
                     string baseType = reqJson["baseType"]?.ToString() ?? string.Empty;
                     string rarity = reqJson["rarity"]?.ToString() ?? "Rare";

@@ -1,6 +1,6 @@
 # Project Status, Needs Testing & Known Issues
 
-> Last updated: **2026-12-06** · Want to help test or fix an item? Open or comment on an [Issue](https://github.com/robynedge99-bot/DPB2Project/issues) (or use the **Testing Feedback** template).
+> Last updated: **2026-12-18** · Want to help test or fix an item? Open or comment on an [Issue](https://github.com/robynedge99-bot/DPB2Project/issues) (or use the **Testing Feedback** template).
 
 ---
 
@@ -8,7 +8,9 @@
 
 | Component | Notes |
 | :--- | :--- |
-| **`Dpb2Supervisor`** | Builds cleanly and passes all `56` unit tests in CI (`Dpb2Supervisor.Tests`). Includes HTTP control API (`:5150`), **Incidents & Antigravity Reports**, and timezone-configurable `PlayScheduler`. |
+| **`Dpb2Supervisor`** | Builds cleanly in Debug & Release and passes all `120` unit tests (`Dpb2Supervisor.Tests`). Includes HTTP control API (`:5150`), live stall/loop recovery, **Incidents & Antigravity Reports**, and timezone-configurable `PlayScheduler`. |
+| **`ForbiddenRitesSuite`** | Builds cleanly (`0` warnings / `0` errors) and passes `210` `ForbiddenRitesSuite.Tests` + `152/152` `EmpiricalTests`. Includes DPB2 `0.4.6.15` portal/click contracts, Mana Flask `(0,0)` slot fix, closed-door wing expansion, Act 5/6 2D waypoint fallback, `Convalescence` passive-regen throttle, Mover hot-path key-reset split, martial archetype support, and 2D vs. 3D click separation. |
+| **Live Observability Toolkit** | [`Watch-Dpb2Session.ps1`](scripts/Watch-Dpb2Session.ps1) zero-token sentinel plus [`Start-Dpb2FlightRecorder.ps1`](scripts/Start-Dpb2FlightRecorder.ps1), [`Capture-Poe2Screen.ps1`](scripts/Capture-Poe2Screen.ps1), and [`Watch-ManualPlaythrough.ps1`](scripts/Watch-ManualPlaythrough.ps1) (documented in `dpb2-live-observability`). |
 | **Input Humanization (`Humanizer.cs`)** | Gaussian sleeps, 4–8 step quadratic Bezier mouse paths, and 5–20s hideout micro-breaks. |
 | **Build Profile Loader & PoB2 Exporter** | `Poe2BuildProfileEngine` + `scripts/Export-Pob2BuildProfile.ps1` + 3 Witch/Sorceress profiles in `BuildProfiles/`. |
 | **CurrencyExchange Gold Fees** | `CurrencyExchangeGoldFeeService` + 687 exact `poe2db.tw/us/Currency_Exchange` per-unit fees in `ForbiddenRitesMarketApp`. |
