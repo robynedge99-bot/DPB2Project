@@ -15,6 +15,9 @@
 
 .PARAMETER JsonOutput
     Emits a single JSON summary object to stdout instead of formatted text.
+
+.PARAMETER SupervisorExePath
+    Optional explicit path to a staged Dpb2Supervisor.App.exe for smoke checking.
 #>
 param(
     [Parameter(Mandatory = $false)]
@@ -27,7 +30,10 @@ param(
     [int]$TimeoutSeconds = 20,
 
     [Parameter(Mandatory = $false)]
-    [switch]$JsonOutput
+    [switch]$JsonOutput,
+
+    [Parameter(Mandatory = $false)]
+    [string]$SupervisorExePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -379,7 +385,11 @@ if ($filterFiles.Count -lt 3) {
 }
 
 # 5. Ephemeral Dpb2Supervisor.App --smoke-check HTTP probe
-$supExeCandidates = @(
+$supExeCandidates = @()
+if (-not [string]::IsNullOrWhiteSpace($SupervisorExePath)) {
+    $supExeCandidates += (Resolve-RepoPath $SupervisorExePath)
+}
+$supExeCandidates += @(
     (Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.App\bin\Release\net10.0-windows\Dpb2Supervisor.App.exe"),
     (Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.App\bin\Release\net10.0-windows\win-x64\Dpb2Supervisor.App.exe")
 )

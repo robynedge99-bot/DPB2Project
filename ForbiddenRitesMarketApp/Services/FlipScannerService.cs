@@ -48,7 +48,7 @@ namespace ForbiddenRitesMarketApp.Services
         };
 
         private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(12) };
-        private readonly Dictionary<string, FlipTarget> _baselines = new(StringComparer.OrdinalIgnoreCase);
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, FlipTarget> _baselines = new(StringComparer.OrdinalIgnoreCase);
 
         public IReadOnlyDictionary<string, FlipTarget> Baselines => _baselines;
         public DateTime LastBaselineRefreshUtc { get; private set; } = DateTime.MinValue;
@@ -537,6 +537,8 @@ namespace ForbiddenRitesMarketApp.Services
                     double bidRateBPerA = bidH / bidW;
                     double askRateBPerA = sellH / sellW;
                     pairBook[(curA, curB)] = (bidRateBPerA, askRateBPerA, volA, volB);
+                    if (bidRateBPerA > 0 && askRateBPerA > 0)
+                        pairBook[(curB, curA)] = (1.0 / askRateBPerA, 1.0 / bidRateBPerA, volB, volA);
 
                     if (askRateBPerA <= bidRateBPerA) continue;
 
@@ -791,7 +793,7 @@ namespace ForbiddenRitesMarketApp.Services
                     GoldFee = estGoldFee,
                     ProfitPer1kGold = Math.Round(profitPer1kGold, 2),
                     HourlyVolumeEx = Math.Round(cheapest.VelocityScore, 0),
-                    StatusMessage = $"{familyLabel} Weighted Reforge: 3x {cheapest.Name} ({cost3Ex:0.##}Ex) -> EV {normalizedEvEx:0.##}Ex"
+                    StatusMessage = $"[CRAFT] {familyLabel} Weighted Reforge: 3x {cheapest.Name} ({cost3Ex:0.##}Ex) -> EV {normalizedEvEx:0.##}Ex"
                 });
             }
 
@@ -859,7 +861,7 @@ namespace ForbiddenRitesMarketApp.Services
                 GoldFee = estGoldFee,
                 ProfitPer1kGold = Math.Round(profitPer1kGold, 2),
                 HourlyVolumeEx = Math.Round(perfect.VelocityScore, 0),
-                StatusMessage = $"Rune Extraction ({sockets}S): Cost {totalCostEx:0.##}Ex -> {sockets}x Perfect Iron Rune ({totalSaleEx:0.##}Ex)"
+                StatusMessage = $"[CRAFT] Rune Extraction ({sockets}S): Cost {totalCostEx:0.##}Ex -> {sockets}x Perfect Iron Rune ({totalSaleEx:0.##}Ex)"
             });
 
             return results;
@@ -939,7 +941,7 @@ namespace ForbiddenRitesMarketApp.Services
                     GoldFee = estGoldFee,
                     ProfitPer1kGold = Math.Round(profitPer1kGold, 2),
                     HourlyVolumeEx = Math.Round(minVel, 0),
-                    StatusMessage = $"3-to-1 Reforge: 3x {lowName} ({cost3Ex:0.##}Ex) -> 1x {highName} ({high.BaselineMedianEx:0.##}Ex)"
+                    StatusMessage = $"[CRAFT] 3-to-1 Reforge: 3x {lowName} ({cost3Ex:0.##}Ex) -> 1x {highName} ({high.BaselineMedianEx:0.##}Ex)"
                 });
             }
 

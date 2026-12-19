@@ -161,6 +161,16 @@ export function OverviewPage({
             tone={status?.dpbRunning ? "ok" : "err"}
           />
           <StatusTile
+            label="PoB Redux"
+            value={status?.pobReduxRunning ? "Online" : "Offline"}
+            tone={status?.pobReduxRunning ? "ok" : "neutral"}
+          />
+          <StatusTile
+            label="MarketApp"
+            value={status?.marketAppRunning ? "Online" : "Offline"}
+            tone={status?.marketAppRunning ? "ok" : "neutral"}
+          />
+          <StatusTile
             label="ProcessHook"
             value={snap?.processHookEnabled ? "Enabled" : "Disabled"}
             tone={
@@ -252,8 +262,8 @@ export function OverviewPage({
           />
           <StatusTile
             label="Cursor Item"
-            value={snap?.cursorItem || "Empty"}
-            tone={snap?.cursorItem ? "warn" : "neutral"}
+            value={snap?.cursorItem && snap.cursorItem !== "None" ? snap.cursorItem : "Empty"}
+            tone={snap?.cursorItem && snap.cursorItem !== "None" ? "warn" : "neutral"}
           />
           <StatusTile
             label="Atlas Phase / Tier"
@@ -277,6 +287,30 @@ export function OverviewPage({
                 : "None"
             }
           />
+          {(snap?.monstersRemaining != null && snap.monstersRemaining >= 0) && (
+            <StatusTile
+              label="Monsters Remaining"
+              value={snap.monstersRemaining}
+              tone={snap.monstersRemaining > 0 ? "warn" : "ok"}
+            />
+          )}
+          {snap?.deliriumActive && (
+            <StatusTile
+              label="Delirium"
+              value={snap.deliriumBossRushActive ? "Boss Rush" : "Active"}
+              tone="warn"
+            />
+          )}
+          {(snap?.mapPoiSummary && snap.mapPoiSummary !== "None") && (
+            <StatusTile label="Map POIs" value={snap.mapPoiSummary} />
+          )}
+          {(snap?.coreAtlasPointsAllocated != null && snap.coreAtlasPointsAllocated > 0) && (
+            <StatusTile
+              label="Core Atlas Points"
+              value={`${snap.coreAtlasPointsAllocated} / 75`}
+              tone="ok"
+            />
+          )}
         </div>
       </Card>
 

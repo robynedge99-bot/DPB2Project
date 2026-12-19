@@ -1,0 +1,357 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading.Tasks;
+using DreamPoeBot.Common;
+using ForbiddenRitesSuite.Bot;
+using Xunit;
+using BotImpl = ForbiddenRitesSuite.Bot.ForbiddenRitesBot;
+
+namespace ForbiddenRitesSuite.Tests
+{
+    public class TownVendorAndGemTabTests
+    {
+        [Theory]
+        [InlineData("Cedrus", true)]
+        [InlineData("Elwynian", true)]
+        [InlineData("Cedrus, Master Armoursmith", true)]
+        [InlineData("Doryani", true)]
+        [InlineData("Zolin", true)]
+        [InlineData("Zelina", true)]
+        [InlineData("Renly", true)]
+        [InlineData("Una", true)]
+        [InlineData("Finn", true)]
+        [InlineData("Shambrin", true)]
+        [InlineData("Zarka", true)]
+        [InlineData("Servi", true)]
+        [InlineData("Oswald", true)]
+        [InlineData("Alva", true)]
+        [InlineData("Rog", true)]
+        [InlineData("Tujen", true)]
+        [InlineData("Dannig", true)]
+        [InlineData("Ange", true)]
+        [InlineData("Innocence", false)]
+        [InlineData("Varric", false)]
+        [InlineData("The Hooded One", false)]
+        [InlineData("Forgemaster's Bench", false)]
+        [InlineData("Reforging Bench", false)]
+        [InlineData("Salvage Bench", false)]
+        [InlineData("", false)]
+        [InlineData(null, false)]
+        public void IsTownVendorNpcName_MatchesActs1To6VendorsAndExcludesNonVendors(string name, bool expected)
+        {
+            Assert.Equal(expected, TownVendorAndStashTask.IsTownVendorNpcName(name));
+        }
+
+        [Fact]
+        public void PendingVendorDialogHandoff_SuppressesGoodbyeUntilClearedOrExpired()
+        {
+            TownVendorAndStashTask.ClearPendingVendorDialog();
+            try
+            {
+                // Unknown/unlisted NPC with no pending vendor dialog is NOT suppressed
+                Assert.False(TownVendorAndStashTask.ShouldSuppressNpcGoodbyeForVendorHandoff(
+                    "Innocence", hasIdentifyTopic: false, needsVendorOverride: false, hasUnidentifiedOverride: false));
+
+                // When TownVendorAndStashTask initiates interaction with Act 5 Cedrus, Goodbye must be suppressed
+                TownVendorAndStashTask.SetPendingVendorDialog(28, "Cedrus");
+                Assert.Equal(28, TownVendorAndStashTask.PendingVendorDialogNpcId);
+                Assert.True(TownVendorAndStashTask.HasActivePendingVendorDialog());
+                Assert.True(TownVendorAndStashTask.IsPendingVendorDialogForTitle("Cedrus"));
+                Assert.True(TownVendorAndStashTask.ShouldSuppressNpcGoodbyeForVendorHandoff(
+                    "Cedrus", hasIdentifyTopic: false, needsVendorOverride: false, hasUnidentifiedOverride: false));
+
+                // Unrelated NPC title is NOT suppressed by Cedrus's pending vendor handoff
+                Assert.False(TownVendorAndStashTask.IsPendingVendorDialogForTitle("The Hooded One"));
+                Assert.False(TownVendorAndStashTask.ShouldSuppressNpcGoodbyeForVendorHandoff(
+                    "The Hooded One", hasIdentifyTopic: false, needsVendorOverride: false, hasUnidentifiedOverride: false));
+
+                // Clearing pending dialog immediately releases suppression
+                TownVendorAndStashTask.ClearPendingVendorDialog();
+                Assert.Equal(0, TownVendorAndStashTask.PendingVendorDialogNpcId);
+                Assert.False(TownVendorAndStashTask.HasActivePendingVendorDialog());
+                Assert.False(TownVendorAndStashTask.ShouldSuppressNpcGoodbyeForVendorHandoff(
+                    "Cedrus", hasIdentifyTopic: false, needsVendorOverride: false, hasUnidentifiedOverride: false));
+
+                // Act 5/6 recognized vendor with NeedsVendorVisit=true still suppresses Goodbye even without pending ID
+                Assert.True(TownVendorAndStashTask.ShouldSuppressNpcGoodbyeForVendorHandoff(
+                    "Elwynian", hasIdentifyTopic: false, needsVendorOverride: true, hasUnidentifiedOverride: false));
+
+                // Identify topic + unidentified backpack items suppresses Goodbye on vendor (e.g. Doryani)
+                Assert.True(TownVendorAndStashTask.ShouldSuppressNpcGoodbyeForVendorHandoff(
+                    "Doryani", hasIdentifyTopic: true, needsVendorOverride: false, hasUnidentifiedOverride: true));
+            }
+            finally
+            {
+                TownVendorAndStashTask.ClearPendingVendorDialog();
+            }
+        }
+
+        [Fact]
+        public async Task PendingVendorDialogHandoff_ExpiresCleanlyAndClearsOnBotShutdown()
+        {
+            TownVendorAndStashTask.ClearPendingVendorDialog();
+            try
+            {
+                TownVendorAndStashTask.SetPendingVendorDialog(16, "Elwynian");
+                var sw = Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < 15)
+                {
+                    await Task.Delay(5);
+                }
+
+                // Expired pending window auto-clears PendingVendorDialogNpcId and releases Goodbye guard
+                Assert.False(TownVendorAndStashTask.ShouldSuppressNpcGoodbyeForVendorHandoff(
+                    "Elwynian", hasIdentifyTopic: false, needsVendorOverride: false, hasUnidentifiedOverride: false, pendingTimeoutMs: 1));
+                Assert.Equal(0, TownVendorAndStashTask.PendingVendorDialogNpcId);
+
+                // Bot shutdown clears active pending vendor dialog state
+                TownVendorAndStashTask.SetPendingVendorDialog(28, "Cedrus");
+                Assert.Equal(28, TownVendorAndStashTask.PendingVendorDialogNpcId);
+
+                var bot = new BotImpl();
+                bot.ExecuteShutdownSequence(new BotImpl.BotShutdownHooks());
+                Assert.Equal(0, TownVendorAndStashTask.PendingVendorDialogNpcId);
+            }
+            finally
+            {
+                TownVendorAndStashTask.ClearPendingVendorDialog();
+            }
+        }
+
+        private static TownVendorAndStashTask.GemTabUiNode MakeGemRow(
+            string levelText,
+            params (bool Visible, bool Transparent, int X, int Y)[] slots)
+        {
+            var slotNodes = new List<TownVendorAndStashTask.GemTabUiNode>();
+            foreach (var s in slots)
+            {
+                slotNodes.Add(new TownVendorAndStashTask.GemTabUiNode
+                {
+                    IsVisible = s.Visible,
+                    IsItemTransparent = s.Transparent,
+                    ClickLocation = new Vector2i(s.X, s.Y)
+                });
+            }
+
+            return new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                Children = new[]
+                {
+                    new TownVendorAndStashTask.GemTabUiNode
+                    {
+                        IsVisible = true,
+                        Children = new[]
+                        {
+                            new TownVendorAndStashTask.GemTabUiNode { IsVisible = true, Text = levelText }
+                        }
+                    },
+                    new TownVendorAndStashTask.GemTabUiNode
+                    {
+                        IsVisible = true,
+                        Children = slotNodes
+                    }
+                }
+            };
+        }
+
+        [Fact]
+        public void ResolveGemTabTargetSlot_SupportsLegacy04610LayoutAndExactLevelMatching()
+        {
+            var grid = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                Children = new[]
+                {
+                    MakeGemRow("Level 3", (true, false, 110, 200)),
+                    MakeGemRow("Level 13", (true, true, 210, 300), (true, false, 260, 300))
+                }
+            };
+
+            // Legacy root[1][0][1] path
+            var legacyRoot = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                Children = new[]
+                {
+                    new TownVendorAndStashTask.GemTabUiNode { IsVisible = true },
+                    new TownVendorAndStashTask.GemTabUiNode
+                    {
+                        IsVisible = true,
+                        Children = new[]
+                        {
+                            new TownVendorAndStashTask.GemTabUiNode
+                            {
+                                IsVisible = true,
+                                Children = new[]
+                                {
+                                    new TownVendorAndStashTask.GemTabUiNode { IsVisible = true },
+                                    grid
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+            var slot = TownVendorAndStashTask.ResolveGemTabTargetSlot(
+                new[] { legacyRoot }, targetUncutLevel: 13, out Vector2i pos, out bool foundGrid);
+
+            Assert.True(foundGrid);
+            Assert.NotNull(slot);
+            Assert.Equal(new Vector2i(260, 300), pos);
+        }
+
+        [Fact]
+        public void ResolveGemTabTargetSlot_Handles04614MultiRootAndShiftedChildIndices()
+        {
+            // First root resembles StashElement (0.4.6.14 FirstOrDefault trap) with non-grid [1][0][1]
+            var decoyStashElementRoot = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                Children = new[]
+                {
+                    new TownVendorAndStashTask.GemTabUiNode { IsVisible = true, Text = "StashHeader" },
+                    new TownVendorAndStashTask.GemTabUiNode
+                    {
+                        IsVisible = true,
+                        Children = new[]
+                        {
+                            new TownVendorAndStashTask.GemTabUiNode
+                            {
+                                IsVisible = true,
+                                Children = new[]
+                                {
+                                    new TownVendorAndStashTask.GemTabUiNode { IsVisible = true },
+                                    new TownVendorAndStashTask.GemTabUiNode { IsVisible = true, Text = "NotAGemGrid" }
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+            // Second root places the Gem grid at shifted child path [0][2] inside a scroll wrapper,
+            // plus an invisible hidden tab branch that must be ignored
+            var hiddenTabGrid = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = false,
+                Children = new[] { MakeGemRow("Level 13", (true, false, 999, 999)) }
+            };
+
+            var activeShiftedGrid = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                Children = new[]
+                {
+                    MakeGemRow("Level 1", (true, true, 120, 180)),
+                    MakeGemRow("Level 13", (false, false, 150, 220), (true, false, 0, 0), (true, false, 415, 525))
+                }
+            };
+
+            var shiftedActiveTabRoot = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                Children = new[]
+                {
+                    new TownVendorAndStashTask.GemTabUiNode
+                    {
+                        IsVisible = true,
+                        Children = new[]
+                        {
+                            hiddenTabGrid,
+                            new TownVendorAndStashTask.GemTabUiNode { IsVisible = true },
+                            new TownVendorAndStashTask.GemTabUiNode
+                            {
+                                IsVisible = true,
+                                Children = new[] { activeShiftedGrid }
+                            }
+                        }
+                    }
+                }
+            };
+
+            // Uncut gem (Level 13) skips invisible & (0,0) slots and finds (415, 525)
+            var slot13 = TownVendorAndStashTask.ResolveGemTabTargetSlot(
+                new[] { decoyStashElementRoot, shiftedActiveTabRoot }, targetUncutLevel: 13, out Vector2i pos13, out bool foundGrid13);
+
+            Assert.True(foundGrid13);
+            Assert.NotNull(slot13);
+            Assert.Equal(new Vector2i(415, 525), pos13);
+
+            // Cut gem (targetUncutLevel == 0) matches any level row with an un-dimmed visible clickable slot
+            var slotCut = TownVendorAndStashTask.ResolveGemTabTargetSlot(
+                new[] { decoyStashElementRoot, shiftedActiveTabRoot }, targetUncutLevel: 0, out Vector2i posCut, out bool foundGridCut);
+
+            Assert.True(foundGridCut);
+            Assert.NotNull(slotCut);
+            Assert.Equal(new Vector2i(415, 525), posCut);
+
+            // Requested level with only dimmed slots returns foundAnyGrid=true, slot=null
+            var slotMissing = TownVendorAndStashTask.ResolveGemTabTargetSlot(
+                new[] { shiftedActiveTabRoot }, targetUncutLevel: 1, out _, out bool foundGridMissing);
+
+            Assert.True(foundGridMissing);
+            Assert.Null(slotMissing);
+        }
+
+        [Fact]
+        public void ResolveGemTabTargetSlot_RecursesPastOversizedWrapperAndSingleChildContainer()
+        {
+            // Single-child wrapper -> 500x300 panel at (626,392) -> actual 52x52 clickable gem slot at (412,518)
+            var realSlot = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                IsItemTransparent = false,
+                Width = 52f,
+                Height = 52f,
+                ClickLocation = new Vector2i(412, 518)
+            };
+
+            var oversizedPanel = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                IsItemTransparent = false,
+                Width = 500f,
+                Height = 300f,
+                ClickLocation = new Vector2i(626, 392),
+                Children = new[] { realSlot }
+            };
+
+            var singleChildWrapper = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                IsItemTransparent = false,
+                Width = 520f,
+                Height = 320f,
+                ClickLocation = new Vector2i(626, 392),
+                Children = new[] { oversizedPanel }
+            };
+
+            var grid = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                Children = new[]
+                {
+                    new TownVendorAndStashTask.GemTabUiNode
+                    {
+                        IsVisible = true,
+                        Children = new[]
+                        {
+                            new TownVendorAndStashTask.GemTabUiNode { IsVisible = true, Text = "Level 13" },
+                            singleChildWrapper
+                        }
+                    }
+                }
+            };
+
+            var picked = TownVendorAndStashTask.ResolveGemTabTargetSlot(
+                new[] { grid }, targetUncutLevel: 13, out Vector2i pos, out bool foundGrid);
+
+            Assert.True(foundGrid);
+            Assert.NotNull(picked);
+            Assert.Equal(new Vector2i(412, 518), pos);
+        }
+    }
+}

@@ -130,7 +130,7 @@ namespace ForbiddenRitesSuite.Bot
             set { if (_lifeFlaskPercent != value) { _lifeFlaskPercent = Math.Clamp(value, 15, 95); NotifyPropertyChanged(() => LifeFlaskPercent); } }
         }
 
-        [DefaultValue(35)]
+        [DefaultValue(65)]
         public int ManaFlaskPercent
         {
             get => _manaFlaskPercent;

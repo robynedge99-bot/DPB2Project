@@ -266,23 +266,23 @@ export function MarketBuildPage({
                 </thead>
                 <tbody className="divide-y divide-[var(--border-muted)] font-mono tabular-nums">
                   {orders.map((order, idx) => (
-                    <tr key={`${order.pair}-${idx}`} className="hover:bg-white/[0.02]">
+                    <tr key={`${order.pair ?? "pair"}-${idx}`} className="hover:bg-white/[0.02]">
                       <td className="py-2.5 font-sans font-medium text-[var(--text-primary)]">
-                        {order.pair}
+                        {order.pair || "Unknown"}
                       </td>
                       <td className="py-2.5">
-                        <Badge tone={order.side.toLowerCase() === "buy" ? "ok" : "gold"}>
-                          {order.side}
+                        <Badge tone={(order.side ?? "Arb").toLowerCase() === "buy" ? "ok" : "gold"}>
+                          {order.side ?? "Arb"}
                         </Badge>
                       </td>
                       <td className="py-2.5 text-right text-[var(--text-secondary)]">
-                        {order.amount.toLocaleString()}
+                        {Number(order.amount ?? 0).toLocaleString()}
                       </td>
                       <td className="py-2.5 text-right text-[var(--text-secondary)]">
-                        {order.price.toFixed(3)}
+                        {Number(order.price ?? 0).toFixed(3)}
                       </td>
                       <td className="py-2.5 text-right font-semibold text-[var(--accent-emerald)]">
-                        +{order.expectedProfitEx.toFixed(2)} ex
+                        +{Number(order.expectedProfitEx ?? 0).toFixed(2)} ex
                       </td>
                     </tr>
                   ))}
@@ -326,18 +326,20 @@ export function MarketBuildPage({
                 </thead>
                 <tbody className="divide-y divide-[var(--border-muted)] font-mono tabular-nums">
                   {ratios.map((row, idx) => (
-                    <tr key={`${row.pair}-${idx}`} className="hover:bg-white/[0.02]">
+                    <tr key={`${row.pair ?? "pair"}-${idx}`} className="hover:bg-white/[0.02]">
                       <td className="py-2.5 font-sans font-medium text-[var(--text-primary)]">
-                        {row.pair}
+                        {row.pair || "Unknown"}
                       </td>
                       <td className="py-2.5 text-right text-[var(--accent-emerald)]">
-                        {row.bid.toFixed(3)}
+                        {Number(row.bid ?? 0).toFixed(3)}
                       </td>
                       <td className="py-2.5 text-right text-[var(--accent-amber)]">
-                        {row.ask.toFixed(3)}
+                        {Number(row.ask ?? 0).toFixed(3)}
                       </td>
                       <td className="py-2.5 text-right text-[var(--text-secondary)]">
-                        {row.spreadPct != null ? `${row.spreadPct.toFixed(1)}%` : "-"}
+                        {row.spreadPct != null && Number.isFinite(Number(row.spreadPct))
+                          ? `${Number(row.spreadPct).toFixed(1)}%`
+                          : "-"}
                       </td>
                     </tr>
                   ))}

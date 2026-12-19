@@ -120,6 +120,7 @@ export function useSupervisorData() {
       active = false;
       window.clearInterval(lrnInterval);
       window.clearInterval(mktInterval);
+      if (toastTimer.current) window.clearTimeout(toastTimer.current);
       conn.stop().catch(() => {});
     };
   }, [fetchIncidents, refreshLearner, refreshMarket]);
@@ -173,21 +174,45 @@ export function useSupervisorData() {
   }, [notify]);
 
   const clearIncidents = useCallback(async (category: string) => {
-    await fetch(`/api/incidents/clear?category=${encodeURIComponent(category)}`, { method: "POST" });
-    await fetchIncidents();
-    notify(category === "all" ? "Cleared all incidents." : "Cleared auto-handled incidents.");
+    try {
+      const res = await fetch(`/api/incidents/clear?category=${encodeURIComponent(category)}`, { method: "POST" });
+      if (!res.ok) {
+        notify(`Failed to clear incidents (HTTP ${res.status}).`);
+        return;
+      }
+      await fetchIncidents();
+      notify(category === "all" ? "Cleared all incidents." : "Cleared auto-handled incidents.");
+    } catch {
+      notify("Failed to clear incidents.");
+    }
   }, [fetchIncidents, notify]);
 
   const dismissIncident = useCallback(async (id: string) => {
-    await fetch(`/api/incidents/${id}`, { method: "DELETE" });
-    await fetchIncidents();
-  }, [fetchIncidents]);
+    try {
+      const res = await fetch(`/api/incidents/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!res.ok) {
+        notify(`Failed to dismiss incident (HTTP ${res.status}).`);
+        return;
+      }
+      await fetchIncidents();
+    } catch {
+      notify("Failed to dismiss incident.");
+    }
+  }, [fetchIncidents, notify]);
 
   const copyIncidentPrompt = useCallback(async (id: string) => {
-    const res = await fetch(`/api/incidents/${id}/prompt`);
-    const text = await res.text();
-    await navigator.clipboard.writeText(text);
-    notify("Copied incident report for Antigravity!");
+    try {
+      const res = await fetch(`/api/incidents/${encodeURIComponent(id)}/prompt`);
+      if (!res.ok) {
+        notify(`Failed to load incident prompt (HTTP ${res.status}).`);
+        return;
+      }
+      const text = await res.text();
+      await navigator.clipboard.writeText(text);
+      notify("Copied incident report for Antigravity!");
+    } catch {
+      notify("Failed to copy incident prompt.");
+    }
   }, [notify]);
 
   const clearLogs = useCallback(() => setLogs([]), []);

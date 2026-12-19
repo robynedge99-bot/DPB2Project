@@ -294,8 +294,14 @@ namespace ForbiddenRitesSuite.Bot
                                     mainCtrl.PlaceCursorInto(freeCol, freeRow, false, true);
                                     await Coroutine.Sleep(220);
                                 }
+                                else
+                                {
+                                    Log.Warn("[NpcDialogTask] Main inventory full — leaving InventoryUi open so cursor item is not stranded/dropped.");
+                                    return true;
+                                }
                             }
-                            await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.InventoryUi.IsOpened, 200, 1, "NpcDialogTask.RewardInv");
+                            if (!LokiPoe.InGameState.CursorItemOverlay.IsOpened)
+                                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.InventoryUi.IsOpened, 200, 1, "NpcDialogTask.RewardInv");
                         }
 
                         return true;
@@ -634,7 +640,7 @@ namespace ForbiddenRitesSuite.Bot
 
             // Hard blacklist: Interlude 2 Qimah trap ("Alima's Disgrace" inverts all 6 boons negatively!) & shop/exit options
             if (t.Contains("Alima's Disgrace", StringComparison.OrdinalIgnoreCase) ||
-                t.Contains("Alimaâ€™s Disgrace", StringComparison.OrdinalIgnoreCase) ||
+                t.Contains("Alima\u2019s Disgrace", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Goodbye", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Buy", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Sell", StringComparison.OrdinalIgnoreCase) ||

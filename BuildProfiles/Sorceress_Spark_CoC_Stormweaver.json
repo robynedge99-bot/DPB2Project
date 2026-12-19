@@ -2,6 +2,7 @@
   "ProfileName": "Sorceress_Spark_CoC_Stormweaver",
   "Class": "Sorceress",
   "Ascendancy": "Stormweaver",
+  "CombatStyle": "Caster",
   "Description": "Stormweaver Spark + Cast on Critical (CoC) Comet [CI + High-ES]. Levels Lv 1-70 as pure Spark (Orb of Storms / Frost Bomb / Flame Wall) and respecs into Chaos Inoculation (7500+ ES) + CoC Comet at Lv 70+. Strictly bans Atziri's Disdain on CI.",
   "PassiveTargetNotables": [
     "Constant Gale",

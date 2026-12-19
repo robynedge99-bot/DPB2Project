@@ -13,7 +13,7 @@ Use this skill whenever building or modifying DreamPoeBot2 (`DPB2`) extensions (
 
 ## 1. Zero-Dependency Compilation (`Compile-Dpb2Extension.ps1`)
 
-Compile any `.csproj` or solution folder directly against `DPB2_Live/DreamPoeBot.dll` (`0.4.5.107`) using `scripts/Compile-Dpb2Extension.ps1` (which uses the `.NET SDK` when installed or falls back to the bundled Roslyn `4.12.0` compiler):
+Compile any `.csproj` or solution folder directly against `DPB2_Live/DreamPoeBot.dll` (`0.4.6.15+`) using `scripts/Compile-Dpb2Extension.ps1` (which uses the `.NET SDK` when installed or falls back to the bundled Roslyn `4.12.0` compiler):
 
 ```powershell
 # Compile a single project (e.g., AcademyObserver)
@@ -23,7 +23,15 @@ powershell -ExecutionPolicy Bypass -File "<WORKSPACE_ROOT>\.agents\skills\dpb2-e
 powershell -ExecutionPolicy Bypass -File "<WORKSPACE_ROOT>\.agents\skills\dpb2-extension-dev\scripts\Compile-Dpb2Extension.ps1" -SolutionRoot "<WORKSPACE_ROOT>\ForbiddenRitesSuite"
 ```
 
-- Default build target is `DPB2_Live` (`0.4.5.107`, with fallback to `extracted/DPB2_0.4.5.106` / `extracted/DPB2_0.4.5.104`) so `0.4.5.107` SDK members (`UltimatumKeyComponent`, `RelicTab`, `ToggleExplosivePlacementElement`, `IsMyHideoutArea`, `IsGamePaused` / `IngameState.PausedGame`, `Element.DeltaX`/`DeltaY`, `InventoryControlWrapper.ApplyCursorTo`) resolve cleanly, and compiled `.dll`, `.cs`, and `.json` files are synced into `DPB2_Live/Plugins/<ExtensionName>/` (and `extracted/DPB2_0.4.5.106/Plugins/` + `extracted/DPB2_0.4.5.104/Plugins/` when present).
+- Default build target is `DPB2_Live` (`0.4.6.15+` native SDK baseline; legacy `extracted/DPB2_0.4.5.{104,106,107}` deploy targets are retired) and compiled `.dll`, `.cs`, and `.json` files are synced into `DPB2_Live/Plugins/<ExtensionName>/`.
+- **Verified `0.4.6.15` SDK Signatures & Gotchas**:
+  - `LokiPoe.InGameState.ReturnToShip()` and `ReturnToSurface()` return `bool` (no result enum).
+  - `EncounterDisplayContainerElement.BreachChargeLevelPct` is `[Obsolete]` — use `BreachActiveBars[i].FillPct` (`decimal`/`double`) and `string BreachWaves`.
+  - `LokiPoe.InGameState.EncounterDisplayUi` is a `static` class (cannot be stored in a local variable).
+  - `LokiPoe.InstanceInfo.AtlasPassiveSkillIds` returns `List<uint>`; `PassiveSkillGraph` dictionary values are `ServerData.PassiveSkillGraphNode`.
+  - `GameController.Instance?.Game?.IngameState` exposes `float CurFps`, `float CurFrameTime`, and `float CurLatency` (`LokiPoe.InstanceInfo` has no `IngameState` property).
+  - `Inventory.CanFitItem(Vector2i)` takes `Vector2i` (no `(int, int)` overload).
+  - Native convenience APIs: `Monster.IsMapBoss`, `DatWorldAreaWrapper.IsAbyssArea`, and `ObjectManager.TryGetObjects(out List<NetworkObject>)`.
 - Use `-DpbDirectory` (not `-Dpb2Dir`) if overriding the DPB2 folder on `Compile-Dpb2Extension.ps1`.
 - Pass `-p:SkipDeploy=true` to MSBuild (or `-NoDeploy` to `scripts/Verify-Dpb2Stack.ps1`) when compiling/verifying while `DreamPoeBot.exe` is running and locks `DPB2_Live/Plugins/`.
 - **SDK & PowerShell 5.1 Gotchas**:

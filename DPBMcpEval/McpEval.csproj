@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Library</OutputType>
+    <PlatformTarget>x64</PlatformTarget>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <DebugType>embedded</DebugType>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <DpbDirectory Condition="'$(DpbDirectory)' == ''">$(MSBuildThisFileDirectory)..\DPB2_Live</DpbDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="McpEvalGui.g.cs" />
+    <Page Include="McpEvalGui.xaml">
+      <SubType>Designer</SubType>
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="DreamPoeBot">
+      <HintPath>$(DpbDirectory)\DreamPoeBot.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="log4net">
+      <HintPath>$(DpbDirectory)\log4net.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(DpbDirectory)\Newtonsoft.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis">
+      <HintPath>$(DpbDirectory)\Microsoft.CodeAnalysis.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp">
+      <HintPath>$(DpbDirectory)\Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="DeployMcpEval" AfterTargets="Build" Condition="'$(Configuration)' == 'Release' and '$(SkipDeploy)' != 'true'">
+    <ItemGroup>
+      <OutputDlls Include="$(TargetDir)*.dll" />
+      <ExtensionSources Include="$(MSBuildProjectDirectory)\*.cs" Exclude="$(MSBuildProjectDirectory)\*.g.cs" />
+    </ItemGroup>
+    <Copy SourceFiles="@(OutputDlls)" DestinationFolder="$(MSBuildThisFileDirectory)..\DPB2_Live\Plugins\McpEval\" SkipUnchangedFiles="false" />
+    <Copy SourceFiles="@(ExtensionSources)" DestinationFolder="$(MSBuildThisFileDirectory)..\DPB2_Live\Plugins\McpEval\" SkipUnchangedFiles="false" />
+  </Target>
+</Project>

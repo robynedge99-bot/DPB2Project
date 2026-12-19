@@ -176,9 +176,10 @@ namespace ForbiddenRitesSuite.Bot
 
             if (LokiPoe.InGameState.NpcDialogUi.IsOpened ||
                 LokiPoe.InGameState.RewardUi.IsOpened ||
-                LokiPoe.InGameState.TheGenesisTreeUi.IsOpened)
+                LokiPoe.InGameState.TheGenesisTreeUi.IsOpened ||
+                LokiPoe.InGameState.VaalTempleConsoleUi.IsOpened)
             {
-                return false; // Let NpcDialogTask / LootAndInteractTask handle open NPC/UI interactions
+                return false; // Let NpcDialogTask / VaalTempleTask / LootAndInteractTask handle open interactions
             }
 
             bool isOriginTower = string.Equals(areaId, "MapUberBoss_Divinity", StringComparison.OrdinalIgnoreCase) ||
@@ -282,8 +283,12 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
 
+            // WorldUi failed to open (e.g., rebound U key or hub restriction) — try '/hideout' chat fallback directly.
             _hideoutReturnAttempts++;
-            return false;
+            Log.InfoFormat("[EndgameHubUnlockTask] WorldUi did not open in '{0}'; sending '/hideout' chat fallback (attempt {1}/3).", areaName, _hideoutReturnAttempts);
+            LokiPoe.InGameState.ChatPanel.Chat("/hideout", true, true);
+            await Coroutine.Sleep(1200);
+            return true;
         }
 
         private static bool IsKnownHubQuestNpc(string name)

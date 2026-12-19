@@ -692,7 +692,7 @@ namespace ForbiddenRitesSuite.Bot
             return score;
         }
 
-        private static double ScoreSingleNormalizedStat(string kName, double normVal, Dictionary<string, double> weights)
+        public static double ScoreSingleNormalizedStat(string kName, double normVal, Dictionary<string, double> weights)
         {
             // 1. Decompose All-Elemental Resistances into Fire + Cold + Lightning
             if (kName.Contains("AllElementalResistance", StringComparison.OrdinalIgnoreCase) ||
@@ -788,8 +788,17 @@ namespace ForbiddenRitesSuite.Bot
             {
                 return normVal * MaxWeight("MeleeSkillGemLevel", "AllAttack", "GemLevel");
             }
+            // PoE2 1.0 multiplicative "% more Spell Damage" weapon mods (e.g. StaffModAllSpellDamagePosPctFinal).
+            // Must run BEFORE the "AllSpell" gem-level branch so it never collides with +X to All Spell Skill Gems.
+            if (kName.Contains("SpellDamage", StringComparison.OrdinalIgnoreCase) &&
+                kName.Contains("PctFinal", StringComparison.OrdinalIgnoreCase))
+            {
+                return normVal * MaxWeight("SpellDamage", "ChaosDamage") * 3.0;
+            }
+
             if (kName.Contains("SpellSkillGemLevel", StringComparison.OrdinalIgnoreCase) ||
-                kName.Contains("AllSpell", StringComparison.OrdinalIgnoreCase))
+                (kName.Contains("AllSpell", StringComparison.OrdinalIgnoreCase) &&
+                 !kName.Contains("Damage", StringComparison.OrdinalIgnoreCase)))
             {
                 return normVal * MaxWeight("AllSpell", "GemLevel");
             }

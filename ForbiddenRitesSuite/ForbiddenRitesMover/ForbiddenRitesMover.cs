@@ -424,6 +424,12 @@ namespace ForbiddenRitesSuite.Mover
             _hasLastSteerDir = false;
             _consecutiveSharpTurnTicks = 0;
             _isMoving = false;
+            IsDeliriumFogSprintActive = false;
+            _sprintToggleSw.Reset();
+            _sprintActiveSw.Reset();
+            _lastSprintStopWasSharpTurn = false;
+            _cachedPerturbedForDest = Vector2i.Zero;
+            _cachedPerturbedTarget = Vector2i.Zero;
             ClearDestinationStallsForTests();
             SetSprintState(false);
             EnsurePatherReady();
@@ -490,6 +496,12 @@ namespace ForbiddenRitesSuite.Mover
             _findPathFailSw.Reset();
             _consecutiveFindPathFails = 0;
             _postDodgeGuardSw.Reset();
+            IsDeliriumFogSprintActive = false;
+            _sprintToggleSw.Reset();
+            _sprintActiveSw.Reset();
+            _lastSprintStopWasSharpTurn = false;
+            _cachedPerturbedForDest = Vector2i.Zero;
+            _cachedPerturbedTarget = Vector2i.Zero;
             ClearDestinationStallsForTests();
             try
             {
@@ -533,10 +545,13 @@ namespace ForbiddenRitesSuite.Mover
 
         private static readonly Stopwatch _sprintToggleSw = new Stopwatch();
         private static bool _lastSprintStopWasSharpTurn;
+        private Vector2i _cachedPerturbedForDest = Vector2i.Zero;
+        private Vector2i _cachedPerturbedTarget = Vector2i.Zero;
+        private int _cachedPerturbedForStallCount;
 
-        private static void SetSprintState(bool sprint, bool sharpTurnPivot = false)
+        private static void SetSprintState(bool sprint, bool sharpTurnPivot = false, bool skipHostileScan = false)
         {
-            if (sprint)
+            if (sprint && !skipHostileScan)
             {
                 try
                 {
@@ -728,8 +743,13 @@ namespace ForbiddenRitesSuite.Mover
             }
 
             Vector2i pathDestination = destination;
-            if (destStallCount >= DestinationStallPerturbThreshold && myPosition.Distance(destination) > 30f &&
-                TryComputePerturbedDestination(
+            if (destStallCount >= DestinationStallPerturbThreshold && myPosition.Distance(destination) > 30f)
+            {
+                if (_cachedPerturbedForDest == destination && _cachedPerturbedForStallCount == destStallCount && _cachedPerturbedTarget != Vector2i.Zero)
+                {
+                    pathDestination = _cachedPerturbedTarget;
+                }
+                else if (TryComputePerturbedDestination(
                     myPosition,
                     destination,
                     destStallCount,
@@ -743,14 +763,26 @@ namespace ForbiddenRitesSuite.Mover
                         catch { return false; }
                     },
                     out Vector2i perturbedDest))
-            {
-                try
                 {
-                    var w = ExilePather.IsWalkable(perturbedDest) ? perturbedDest : ExilePather.FastWalkablePositionFor(perturbedDest, 18, true);
-                    if (w != Vector2i.Zero)
-                        pathDestination = w;
+                    try
+                    {
+                        var w = ExilePather.IsWalkable(perturbedDest) ? perturbedDest : ExilePather.FastWalkablePositionFor(perturbedDest, 18, true);
+                        if (w != Vector2i.Zero)
+                        {
+                            pathDestination = w;
+                            _cachedPerturbedForDest = destination;
+                            _cachedPerturbedForStallCount = destStallCount;
+                            _cachedPerturbedTarget = w;
+                        }
+                    }
+                    catch { }
                 }
-                catch { }
+            }
+            else if (_cachedPerturbedForDest != Vector2i.Zero)
+            {
+                _cachedPerturbedForDest = Vector2i.Zero;
+                _cachedPerturbedTarget = Vector2i.Zero;
+                _cachedPerturbedForStallCount = 0;
             }
 
             if (!_telemetrySw.IsRunning || (_telemetrySw.ElapsedMilliseconds >= 4000 && myPosition.Distance(destination) > 15f && destination.Distance(_lastTelemetryDest) >= 25f))
@@ -1694,6 +1726,8 @@ namespace ForbiddenRitesSuite.Mover
             float baseGoalDist = myPosition.Distance(destination);
             float bestScore = float.MinValue;
             int[] radii = { 12, 22, 32 };
+            List<(int MinX, int MinY, int MaxX, int MaxY)> closedDoors = null;
+            try { closedDoors = CollectClosedDoorBounds(myPosition, 45f); } catch { }
 
             for (int rIdx = 0; rIdx < radii.Length; rIdx++)
             {
@@ -1707,6 +1741,8 @@ namespace ForbiddenRitesSuite.Mover
                     if (!ExilePather.IsWalkable(cand))
                         continue;
                     if (!ExilePather.Raycast(myPosition, cand, out _))
+                        continue;
+                    if (closedDoors != null && IsSegmentBlockedByClosedDoor(myPosition, cand, closedDoors))
                         continue;
 
                     float score = (baseGoalDist - cand.Distance(destination)) - (0.05f * r);
@@ -1742,16 +1778,24 @@ namespace ForbiddenRitesSuite.Mover
                 {
                     var smashSlot = Enumerable.Range(1, 13)
                         .Select(s => new { Slot = s, Skill = LokiPoe.InGameState.SkillBarHud.Slot(s) })
-                        .FirstOrDefault(x => x.Skill != null && x.Skill.CanUse(false, true, true) &&
-                            (x.Skill.Name.Contains("Contagion", StringComparison.OrdinalIgnoreCase) ||
-                             x.Skill.Name.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase) ||
-                             x.Skill.Name.Contains("Chaos Bolt", StringComparison.OrdinalIgnoreCase) ||
-                             x.Skill.Name.Contains("Unearth", StringComparison.OrdinalIgnoreCase)));
+                        .Where(x => x.Skill != null && x.Skill.CanUse(false, true, true) && !string.IsNullOrEmpty(x.Skill.Name) &&
+                                    !x.Skill.Name.Equals("Move", StringComparison.OrdinalIgnoreCase) &&
+                                    !x.Skill.Name.Contains("Convalescence", StringComparison.OrdinalIgnoreCase) &&
+                                    !x.Skill.Name.Contains("Offering", StringComparison.OrdinalIgnoreCase) &&
+                                    !x.Skill.Name.Contains("Sigil", StringComparison.OrdinalIgnoreCase))
+                        .OrderBy(x => (x.Skill.Name.Contains("Contagion", StringComparison.OrdinalIgnoreCase) ||
+                                       x.Skill.Name.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase) ||
+                                       x.Skill.Name.Contains("Chaos Bolt", StringComparison.OrdinalIgnoreCase) ||
+                                       x.Skill.Name.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) ? 0
+                                      : (x.Skill.Name.Contains("Attack", StringComparison.OrdinalIgnoreCase) ? 2 : 1))
+                        .ThenBy(x => x.Slot)
+                        .FirstOrDefault();
                     if (smashSlot != null)
                     {
                         Log.InfoFormat("[ForbiddenRitesMover] Smashing blocking '{0}' at {1} (dist={2:F1}) with '{3}' (slot={4}).",
                             breakable.Name, breakable.Position, breakable.Distance, smashSlot.Skill.Name, smashSlot.Slot);
                         LokiPoe.InGameState.SkillBarHud.UseAt(smashSlot.Slot, false, breakable.Position);
+                        _stuckCounter = 0;
                         return;
                     }
                 }
@@ -2296,7 +2340,8 @@ namespace ForbiddenRitesSuite.Mover
                 {
                     bool wasSprinting = _isSprinting;
                     MouseManager.SetMousePos("ForbiddenRitesMover.MoveTowards", point, false);
-                    SetSprintState(safeToSprint, inSharpTurnPivot);
+                    // Reuse HasSprintBlockingHostileInCone result instead of scanning all Monsters a second time.
+                    SetSprintState(safeToSprint && !hasBlockingHostile, inSharpTurnPivot, skipHostileScan: true);
                     if (wasSprinting && !safeToSprint && !keyHeld)
                     {
                         LokiPoe.InGameState.SkillBarHud.BeginUseAt(moveSlot, false, point);

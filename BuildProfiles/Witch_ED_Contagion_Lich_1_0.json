@@ -2,6 +2,7 @@
   "ProfileName": "Witch_ED_Contagion_Lich_1_0",
   "Class": "Witch",
   "Ascendancy": "Lich",
+  "CombatStyle": "Caster",
   "Description": "PoE2 1.0.0 Witch (Lich) Essence Drain + Contagion + Soul Extraction (Decay) + Dark Effigy [CI + Eternal Life + Atziri's Disdain + 10k+ ES]. SSF-viable Acts 1-6 -> Forgemaster's Bench & Trade2 endgame pivot at Lv 65-75+. WARNING: Do NOT allocate Withering Disintegration (zeroes DoT).",
   "PassiveTargetNotables": [
     "Soulless Form",
@@ -90,7 +91,7 @@
         "Enfolding Dawn",
         "Windscream"
       ],
-      "PreferredWeaponClasses": [ "Wand", "Focus", "Sceptre" ],
+      "PreferredWeaponClasses": [ "Staff", "Wand", "Focus", "Sceptre" ],
       "PreferredArmourDefense": "EnergyShield",
       "SlotMinGates": {
         "Boots": { "MovementSpeed": 25 },
@@ -143,7 +144,7 @@
         "Windscream",
         "Enfolding Dawn"
       ],
-      "PreferredWeaponClasses": [ "Wand", "Focus", "Sceptre" ],
+      "PreferredWeaponClasses": [ "Staff", "Wand", "Focus", "Sceptre" ],
       "PreferredArmourDefense": "EnergyShield",
       "SlotMinGates": {
         "Boots": { "MovementSpeed": 30, "EnergyShield": 180 },
@@ -172,6 +173,96 @@
         "ChaosResist": 0.0,
         "Intelligence": 1.5
       }
+    }
+  ],
+  "BuildGemPlan": [
+    {
+      "SkillName": "Essence Drain",
+      "Aliases": [ "Essence Drain", "Siphon", "EssenceDrain" ],
+      "WeaponSet": 1,
+      "PreferredSlot": 1,
+      "Priority": 100,
+      "MinLevel": 1,
+      "IsSpiritSkill": false,
+      "SpiritCost": 0,
+      "TargetSupports": [ "Swift Affliction II", "Swift Affliction I", "Chain III", "Chain II", "Chain I", "Execute III", "Zenith II", "Zenith I", "Considered Casting", "Rapid Casting II", "Rapid Casting I", "Chaos Mastery" ]
+    },
+    {
+      "SkillName": "Contagion",
+      "Aliases": [ "Contagion" ],
+      "WeaponSet": 1,
+      "PreferredSlot": 2,
+      "Priority": 98,
+      "MinLevel": 1,
+      "IsSpiritSkill": false,
+      "SpiritCost": 0,
+      "TargetSupports": [ "Unleash", "Magnified Area II", "Magnified Area I", "Chaotic Freeze", "Rapid Casting II", "Rapid Casting I", "Prolonged Duration II", "Prolonged Duration I" ]
+    },
+    {
+      "SkillName": "Despair",
+      "Aliases": [ "Despair" ],
+      "WeaponSet": 1,
+      "PreferredSlot": 3,
+      "Priority": 94,
+      "MinLevel": 22,
+      "IsSpiritSkill": false,
+      "SpiritCost": 0,
+      "TargetSupports": [ "Heightened Curse", "Decaying Hex", "Efficiency II", "Efficiency I", "Impending Doom", "Ritualistic Curse", "Prolonged Duration II", "Prolonged Duration I" ]
+    },
+    {
+      "SkillName": "Sigil of Power",
+      "Aliases": [ "Sigil of Power", "SigilOfPower", "CircleOfPower" ],
+      "WeaponSet": 2,
+      "PreferredSlot": 4,
+      "Priority": 80,
+      "MinLevel": 1,
+      "IsSpiritSkill": false,
+      "SpiritCost": 0,
+      "TargetSupports": [ "Magnified Area II", "Magnified Area I", "Prolonged Duration II", "Prolonged Duration I", "Clarity" ]
+    },
+    {
+      "SkillName": "Dark Effigy",
+      "Aliases": [ "Dark Effigy", "GenericDeployTotem", "DarkEffigy" ],
+      "WeaponSet": 1,
+      "PreferredSlot": 7,
+      "Priority": 96,
+      "MinLevel": 14,
+      "IsSpiritSkill": false,
+      "SpiritCost": 0,
+      "TargetSupports": [ "Controlled Destruction", "Withering Touch", "Urgent Totems III", "Urgent Totems II", "Urgent Totems I", "Overabundance II", "Overabundance I", "Rapid Casting II", "Rapid Casting I", "Execute II", "Execute I" ]
+    },
+    {
+      "SkillName": "Convalescence",
+      "Aliases": [ "Convalescence" ],
+      "WeaponSet": 1,
+      "PreferredSlot": 9,
+      "Priority": 89,
+      "MinLevel": 31,
+      "IsSpiritSkill": true,
+      "SpiritCost": 30,
+      "TargetSupports": [ "Prolonged Duration II", "Prolonged Duration I", "Cooldown Recovery II", "Cooldown Recovery I", "Second Wind II", "Second Wind I" ]
+    },
+    {
+      "SkillName": "Withering Presence",
+      "Aliases": [ "Withering Presence", "WitheringPresence" ],
+      "WeaponSet": 1,
+      "PreferredSlot": -1,
+      "Priority": 95,
+      "MinLevel": 10,
+      "IsSpiritSkill": true,
+      "SpiritCost": 30,
+      "TargetSupports": [ "Clarity I", "Clarity", "Prolonged Duration II", "Prolonged Duration I" ]
+    },
+    {
+      "SkillName": "Blasphemy",
+      "Aliases": [ "Blasphemy" ],
+      "WeaponSet": 1,
+      "PreferredSlot": -1,
+      "Priority": 84,
+      "MinLevel": 31,
+      "IsSpiritSkill": true,
+      "SpiritCost": 60,
+      "TargetSupports": [ "Temporal Chains", "Ritualistic Curse", "Magnified Area II", "Magnified Area I", "Slow Potency", "Heightened Curse" ]
     }
   ]
 }

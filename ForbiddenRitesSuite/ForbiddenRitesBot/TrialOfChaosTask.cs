@@ -680,27 +680,8 @@ namespace ForbiddenRitesSuite.Bot
             return true;
         }
 
-        private async Task<bool> HandleAscendancyUiAsync()
-        {
-            var classes = LokiPoe.InGameState.AscendancyUi.AvailableClasses;
-            if (classes == null || classes.Count == 0)
-                return false;
-
-            // Prefer Lich for Witch ED/Contagion build, otherwise first available
-            var preferred = classes.FirstOrDefault(c =>
-                c.ToString().Contains("Lich", StringComparison.OrdinalIgnoreCase));
-            if (preferred == default && classes.Count > 0)
-                preferred = classes[0];
-
-            if (_actionThrottle.ElapsedMilliseconds >= 800)
-            {
-                _actionThrottle.Restart();
-                Log.InfoFormat("[TrialOfChaosTask] Ascending to class: {0}", preferred);
-                await LokiPoe.InGameState.AscendancyUi.Ascend(preferred);
-                await Coroutine.Sleep(500);
-            }
-            return true;
-        }
+        private Task<bool> HandleAscendancyUiAsync()
+            => SharedTaskHelpers.HandleAscendancyUiAsync(_actionThrottle, "TrialOfChaosTask");
 
         private static bool TryFindTempleOfferingPanel(
             out DreamPoeBot.Loki.Element panel,

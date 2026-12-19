@@ -212,6 +212,15 @@ namespace ForbiddenRitesSuite.Bot
 
             if (area != null && area.IsTown)
             {
+                if (area.Act <= 3 && !area.Id.Contains("Hideout", StringComparison.OrdinalIgnoreCase) &&
+                    !AtlasProgressionService.IsEndgameUnlocked())
+                {
+                    Log.WarnFormat("[TradeSellerTask] Campaign Act {0} town without Endgame Hideout unlocked; aborting trade with '{1}'.",
+                        area.Act, _activeRequest.BuyerName);
+                    await WhisperTradeListener.SendChatCommandAsync($"/kick {_activeRequest.BuyerName}");
+                    ResetTradeState();
+                    return true;
+                }
                 Log.Info("[TradeSellerTask] In town — warping to Hideout via ChatPanel.Commands.hideout(true).");
                 LokiPoe.InGameState.ChatPanel.Commands.hideout(true);
                 await Coroutine.Sleep(1500);
@@ -323,19 +332,7 @@ namespace ForbiddenRitesSuite.Bot
 
             if (targetItem == null)
             {
-                try
-                {
-                    targetItem = LokiPoe.InGameState.StashUi.AllItems?
-                        .FirstOrDefault(i => i != null && i.IsValid &&
-                                             ((i.FullName ?? string.Empty).Contains(_activeRequest.ItemName, StringComparison.OrdinalIgnoreCase) ||
-                                              (i.Name ?? string.Empty).Contains(_activeRequest.ItemName, StringComparison.OrdinalIgnoreCase)));
-                }
-                catch { }
-            }
-
-            if (targetItem == null)
-            {
-                Log.WarnFormat("[TradeSellerTask] Could not find '{0}' in tab '{1}' at ({2},{3}); aborting trade.",
+                Log.WarnFormat("[TradeSellerTask] Could not find '{0}' in tab '{1}' at ({2},{3}); aborting trade (cross-tab fallback disabled).",
                     _activeRequest.ItemName, _activeRequest.StashTabName, targetX, targetY);
                 await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.StashUi.IsOpened, 250, 2, "TradeSeller.ItemNotFound");
                 await WhisperTradeListener.SendChatCommandAsync($"/kick {_activeRequest.BuyerName}");
@@ -372,7 +369,19 @@ namespace ForbiddenRitesSuite.Bot
                     .Where(i => i != null && i.IsValid)
                     .Select(i => i.LocalId));
 
-            var fmRes = LokiPoe.InGameState.StashUi.InventoryControl.FastMove(targetStashLocalId);
+            var stashInvCtrl = LokiPoe.InGameState.StashUi.InventoryControl;
+            if (stashInvCtrl == null)
+            {
+                Log.WarnFormat("[TradeSellerTask] StashUi.InventoryControl is null (specialty tab?); aborting trade for '{0}'.", _fetchedItemName);
+                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.StashUi.IsOpened, 250, 2, "TradeSeller.NullStashInvCtrl");
+                await WhisperTradeListener.SendChatCommandAsync($"/kick {_activeRequest.BuyerName}");
+                _state = _startedInMap ? TradeState.ReturnToMapPortal : TradeState.Idle;
+                if (_state == TradeState.Idle) ResetTradeState();
+                else _stateSw.Restart();
+                return true;
+            }
+
+            var fmRes = stashInvCtrl.FastMove(targetStashLocalId);
             await Coroutine.Sleep(300);
 
             var mainItemsAfterMove = (LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items ?? Enumerable.Empty<Item>())
@@ -384,14 +393,11 @@ namespace ForbiddenRitesSuite.Bot
                               (string.Equals(i.FullName, _fetchedItemName, StringComparison.OrdinalIgnoreCase) ||
                                string.Equals(i.Name, targetBaseName, StringComparison.OrdinalIgnoreCase)))
                           ?? mainItemsAfterMove.FirstOrDefault(i =>
-                              !preMoveLocalIds.Contains(i.LocalId))
-                          ?? mainItemsAfterMove.FirstOrDefault(i =>
-                              string.Equals(i.FullName, _fetchedItemName, StringComparison.OrdinalIgnoreCase) ||
-                              string.Equals(i.Name, targetBaseName, StringComparison.OrdinalIgnoreCase));
+                              !preMoveLocalIds.Contains(i.LocalId));
 
-            if (invItem == null && fmRes != DreamPoeBot.Loki.Game.FastMoveResult.None)
+            if (invItem == null)
             {
-                Log.WarnFormat("[TradeSellerTask] FastMove from stash failed ({0}) for '{1}'; aborting.", fmRes, _fetchedItemName);
+                Log.WarnFormat("[TradeSellerTask] FastMove from stash did not place '{0}' in main inventory (result={1}); aborting.", _fetchedItemName, fmRes);
                 await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.StashUi.IsOpened, 250, 2, "TradeSeller.FastMoveFail");
                 await WhisperTradeListener.SendChatCommandAsync($"/kick {_activeRequest.BuyerName}");
                 _state = _startedInMap ? TradeState.ReturnToMapPortal : TradeState.Idle;
@@ -400,7 +406,7 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
 
-            _fetchedItemLocalId = invItem?.LocalId ?? targetStashLocalId;
+            _fetchedItemLocalId = invItem.LocalId;
             await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.StashUi.IsOpened, 250, 2, "TradeSeller.CloseAfterFetch");
 
             _state = TradeState.WaitForBuyerInHideout;
@@ -538,6 +544,8 @@ namespace ForbiddenRitesSuite.Bot
                 // Trade closed externally (buyer cancelled or completed)
                 bool stillInInventory = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items?
                     .Any(i => i != null && i.IsValid && i.LocalId == _fetchedItemLocalId) == true;
+                if (!string.IsNullOrWhiteSpace(_activeRequest?.BuyerName))
+                    await WhisperTradeListener.SendChatCommandAsync($"/kick {_activeRequest.BuyerName}");
                 _state = stillInInventory ? TradeState.ReturnItemToStash : (_startedInMap ? TradeState.ReturnToMapPortal : TradeState.Idle);
                 if (_state == TradeState.Idle) ResetTradeState();
                 else _stateSw.Restart();
@@ -557,6 +565,11 @@ namespace ForbiddenRitesSuite.Bot
 
             if (settings.TradeSellerMode == TradeSellerMode.DryRunStageVerify)
             {
+                if (!offerValid && otherItems.Count == 0 && _stateSw.ElapsedMilliseconds < timeoutMs)
+                {
+                    await Coroutine.Sleep(250);
+                    return true;
+                }
                 if (offerValid)
                 {
                     Log.InfoFormat("[TradeSellerTask] [DRY-RUN PASS] Verified OtherOffer for '{0}': {1} {2} from '{3}'. Cancelling and returning item to stash.",
@@ -788,7 +801,15 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
             }
 
+            bool isFractional = Math.Abs(expectedAmount - Math.Round(expectedAmount)) > 1e-6;
+            bool allowExaltChange = isFractional &&
+                                    !string.Equals(expectedCanonicalCurrency, "Exalted Orb", StringComparison.OrdinalIgnoreCase);
+            double expectedEx = allowExaltChange
+                ? WhisperTradeListener.EstimateWhisperExaltValue(expectedAmount, expectedCanonicalCurrency)
+                : 0.0;
+            double totalEx = 0.0;
             int totalStack = 0;
+
             foreach (var (name, stackCount) in list)
             {
                 if (string.IsNullOrWhiteSpace(name))
@@ -798,14 +819,31 @@ namespace ForbiddenRitesSuite.Bot
                 }
 
                 string normalized = WhisperTradeListener.NormalizeTradeCurrencyName(name);
-                if (!string.Equals(normalized, expectedCanonicalCurrency, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(name.Trim(), expectedCanonicalCurrency, StringComparison.OrdinalIgnoreCase))
+                bool matchesExpected = string.Equals(normalized, expectedCanonicalCurrency, StringComparison.OrdinalIgnoreCase) ||
+                                       string.Equals(name.Trim(), expectedCanonicalCurrency, StringComparison.OrdinalIgnoreCase);
+                bool isExaltChange = allowExaltChange &&
+                                     string.Equals(normalized, "Exalted Orb", StringComparison.OrdinalIgnoreCase);
+                if (!matchesExpected && !isExaltChange)
                 {
                     failureReason = $"Unexpected item '{name}' in OtherOffer (expected '{expectedCanonicalCurrency}')";
                     return false;
                 }
 
-                totalStack += Math.Max(1, stackCount);
+                int amt = Math.Max(1, stackCount);
+                if (matchesExpected)
+                    totalStack += amt;
+                if (allowExaltChange)
+                    totalEx += WhisperTradeListener.EstimateWhisperExaltValue(amt, normalized);
+            }
+
+            if (allowExaltChange)
+            {
+                if (totalEx + 0.05 < expectedEx * 0.99)
+                {
+                    failureReason = $"Insufficient mixed currency value: ~{totalEx:F1} Ex < ~{expectedEx:F1} Ex ({expectedAmount} {expectedCanonicalCurrency})";
+                    return false;
+                }
+                return true;
             }
 
             int requiredAmount = (int)Math.Ceiling(expectedAmount - 1e-6);
@@ -818,8 +856,15 @@ namespace ForbiddenRitesSuite.Bot
             return true;
         }
 
+        private static readonly HashSet<string> KnownTradeCurrencies = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Exalted Orb", "Divine Orb", "Chaos Orb", "Regal Orb", "Orb of Alchemy",
+            "Vaal Orb", "Orb of Annulment", "Orb of Chance", "Mirror of Kalandra",
+            "Greater Exalted Orb", "Perfect Exalted Orb", "Greater Chaos Orb", "Perfect Chaos Orb"
+        };
+
         private static readonly Regex PriceTagRegex = new Regex(
-            @"~(?:b/o|price)\s+(?<amount>\d+(?:\.\d+)?)\s+(?<currency>[a-zA-Z\- ]+)",
+            @"~(?:b/o|price)\s+(?<amount>\d+(?:\.\d+)?)\s+(?<currency>(?:greater|perfect)\s+(?:exalted|chaos)\s+orb|orb\s+of\s+(?:alchemy|annulment|chance)|mirror\s+of\s+kalandra|(?:exalted|divine|chaos|regal|alchemy|vaal|annul|chance|mirror)(?:\s+orbs?)?|[a-zA-Z\-]+)\b",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         public static bool VerifyListedPriceMatchesOffer(
@@ -838,12 +883,29 @@ namespace ForbiddenRitesSuite.Bot
                 match = PriceTagRegex.Match(stashTabDisplayName);
 
             if (!match.Success)
-                return true; // Tab/note has no ~b/o or ~price tag
+            {
+                failureReason = "Untagged item/tab (no ~b/o or ~price tag); failing closed.";
+                return false;
+            }
 
             if (!double.TryParse(match.Groups["amount"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double listedAmount) || listedAmount <= 0)
-                return true;
+            {
+                failureReason = $"Invalid listed price amount '{match.Groups["amount"].Value}'";
+                return false;
+            }
 
-            string listedCurrency = WhisperTradeListener.NormalizeTradeCurrencyName(match.Groups["currency"].Value);
+            string rawListedCur = match.Groups["currency"].Value.Trim();
+            string listedCurrency = WhisperTradeListener.NormalizeTradeCurrencyName(rawListedCur);
+            if (!KnownTradeCurrencies.Contains(listedCurrency))
+            {
+                failureReason = $"Unrecognized listed currency '{rawListedCur}'; failing closed.";
+                return false;
+            }
+            if (!KnownTradeCurrencies.Contains(whisperedCanonicalCurrency))
+            {
+                failureReason = $"Unrecognized offered currency '{whisperedCanonicalCurrency}'; failing closed.";
+                return false;
+            }
             double listedEx = WhisperTradeListener.EstimateWhisperExaltValue(listedAmount, listedCurrency);
             double offeredEx = WhisperTradeListener.EstimateWhisperExaltValue(whisperedAmount, whisperedCanonicalCurrency);
 

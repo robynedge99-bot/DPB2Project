@@ -243,12 +243,7 @@ namespace ForbiddenRitesSuite.Bot
             if (!LokiPoe.IsInGame || LokiPoe.Me == null)
                 return false;
 
-            // Only seek Sekhemas from Act 2/3 or when G2_13 waypoint is actually available (never block Act 4-6 campaign portals)
-            int curAct = LokiPoe.CurrentWorldArea?.Act ?? 0;
-            bool inSekhemasArea = string.Equals(LokiPoe.CurrentWorldArea?.Id, "G2_13", StringComparison.OrdinalIgnoreCase);
-            if (curAct >= 4 && !inSekhemasArea)
-                return false;
-
+            // Seek Sekhemas whenever G2_13 waypoint is available and an Ascendancy Barya is ready (including Act 4+ ilvl 45/60/75!)
             var s = ForbiddenRitesSettings.Instance;
             if (s == null || (!s.EnableSekhemasTrial && !s.AutoRunCampaignSekhemasAscendancy))
                 return false;
@@ -394,25 +389,8 @@ namespace ForbiddenRitesSuite.Bot
             return false;
         }
 
-        private static async Task<bool> HandleAscendancyUiAsync()
-        {
-            var classes = LokiPoe.InGameState.AscendancyUi.AvailableClasses;
-            if (classes == null || classes.Count == 0)
-                return false;
-
-            var preferred = classes.FirstOrDefault(c => c.ToString().Contains("Lich", StringComparison.OrdinalIgnoreCase));
-            if (preferred == default && classes.Count > 0)
-                preferred = classes[0];
-
-            if (!_interactSw.IsRunning || _interactSw.ElapsedMilliseconds >= 800)
-            {
-                _interactSw.Restart();
-                Log.InfoFormat("[SekhemasTrialTask] Ascending to class: {0}", preferred);
-                await LokiPoe.InGameState.AscendancyUi.Ascend(preferred);
-                await Coroutine.Sleep(500);
-            }
-            return true;
-        }
+        private static Task<bool> HandleAscendancyUiAsync()
+            => SharedTaskHelpers.HandleAscendancyUiAsync(_interactSw, "SekhemasTrialTask");
 
         private static async Task<bool> TravelToSekhemasHubAsync()
         {
@@ -606,7 +584,9 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
 
             bool hasWard = HasActivePlayerWard();
-            bool lowHonour = hasWard; // Ward damage causes Honour loss in 1.0.0; prioritize Honour restore conservatively when Ward is active.
+            int honourRestorePct = Math.Clamp(settings.SekhemasRestoreHonourThresholdPct, 10, 95);
+            bool lowHonour = hasWard || (LokiPoe.Me?.EnergyShieldMax > 0 && LokiPoe.Me.EnergyShieldPercent <= honourRestorePct) ||
+                             (LokiPoe.Me?.MaxHealth > 1 && LokiPoe.Me.HealthPercent <= honourRestorePct);
             var best = selectable
                 .OrderByDescending(r => SekhemasRoomScorer.ScoreRoom(r, settings, lowHonour))
                 .First();
@@ -685,9 +665,20 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     _dodgeSw.Restart();
                     Log.InfoFormat("[SekhemasTrialTask] Dodging hazard '{0}' at dist {1:F1}.", hazard.Name ?? hazard.Metadata, hazard.Distance);
-                    var away = myPos + (myPos - hazard.Position);
-                    MouseManager.SetMousePos("SekhemasDodge", new Vector2(away.X, away.Y), false);
-                    LokiPoe.Input.SimulateKeyEvent(Keys.Space, true, false, false);
+                    Vector2 myWorld = LokiPoe.Me.WorldPosition;
+                    Vector2 hazWorld = hazard.WorldPosition;
+                    float myZ = LokiPoe.Me.Components?.RenderComponent?.InteractCenterWorld.Z ?? 0f;
+                    Vector3 awayWorld = new Vector3(
+                        myWorld.X + (myWorld.X - hazWorld.X),
+                        myWorld.Y + (myWorld.Y - hazWorld.Y),
+                        myZ);
+                    LokiPoe.ClientFunctions.WorldToScreen(awayWorld, out int rawSx, out int rawSy);
+                    if (rawSx > 0 || rawSy > 0)
+                    {
+                        var (normX, normY) = global::ForbiddenRitesBot.Humanizer.NormalizeWorldToScreenForClient(rawSx, rawSy, coordinateIsViewportRelative: false);
+                        MouseManager.SetMousePos("SekhemasDodge", new Vector2(normX, normY), false);
+                        LokiPoe.Input.SimulateKeyEvent(Keys.Space, true, false, false);
+                    }
                     await Coroutine.Sleep(120);
                     return true;
                 }
@@ -712,9 +703,22 @@ namespace ForbiddenRitesSuite.Bot
                         LokiPoe.InGameState.NPCBuyWindowUi.InventoryControl.FastMove(restore.LocalId);
                         await Coroutine.Sleep(250);
                     }
+                    else if (settings.SekhemasBuyBoonsFromBalbala)
+                    {
+                        var boon = items.FirstOrDefault(i => i != null && i.IsValid &&
+                            ((i.Name ?? string.Empty).Contains("Boon", StringComparison.OrdinalIgnoreCase) ||
+                             (i.Name ?? string.Empty).Contains("Gain", StringComparison.OrdinalIgnoreCase) ||
+                             (i.Name ?? string.Empty).Contains("Major", StringComparison.OrdinalIgnoreCase)));
+                        if (boon != null)
+                        {
+                            Log.InfoFormat("[SekhemasTrialTask] Purchasing Boon '{0}' from Balbala (SacredWater={1}).", boon.Name, water);
+                            LokiPoe.InGameState.NPCBuyWindowUi.InventoryControl.FastMove(boon.LocalId);
+                            await Coroutine.Sleep(250);
+                        }
+                    }
                 }
                 _balbalaVisitedThisFloor = true;
-                LokiPoe.Input.SimulateKeyEvent(Keys.Escape, true, false, false);
+                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.NPCBuyWindowUi.IsOpened, 250, 2, "SekhemasTrialTask.CloseBalbala");
                 await Coroutine.Sleep(200);
                 return true;
             }

@@ -112,6 +112,17 @@ Show
 
 Show
     Class "Stackable Currency"
+    BaseType "Forgemark" "Bloodvial" "Mark of Silas" "Preserved Vertebrae" "Preserved Rib" "Distilled" "Exotic Coinage" "Black Scythe" "Broken Circle" "Order Artifact" "Sun Artifact"
+    SetFontSize 35
+    SetTextColor 255 210 90 255
+    SetBorderColor 255 170 0 255
+    SetBackgroundColor 40 25 5 240
+    PlayAlertSound 2 300
+    PlayEffect Orange
+    MinimapIcon 1 Orange Circle
+
+Show
+    Class "Stackable Currency"
     BaseType "Lesser Jeweller's Orb" "Essence of" "Catalyst" "Shard" "Tablet" "Idol" "Jawbone" "Cranium" "Collarbone" "Ancient Rib"
     SetFontSize 31
     SetTextColor 210 180 120 255
@@ -124,6 +135,14 @@ Show
     SetTextColor 160 140 100 200
     SetBorderColor 90 80 60 170
     SetBackgroundColor 15 12 10 180
+
+# Catch-all so new PoE2 1.0.0 currencies, socketables, and omens are never hidden
+Show
+    Class "Stackable Currency" "Socketable" "Omen"
+    SetFontSize 30
+    SetTextColor 210 180 120 255
+    SetBorderColor 170 145 95 225
+    SetBackgroundColor 20 16 12 220
 
 # 4. GOLD (COMPACT LABEL FOR FAUSTUS ARBITRAGE & VENDOR FEES)
 Show
@@ -157,7 +176,7 @@ Show
 
 Show
     Class "Charm"
-    BaseType "Amethyst Charm" "Antidote Charm" "Thawing Charm" "Grounding Charm" "Staunching Charm" "Stone Charm"
+    BaseType "Antidote Charm" "Thawing Charm" "Grounding Charm" "Staunching Charm" "Stone Charm"
     Rarity >= Magic
     SetFontSize 30
     SetTextColor 160 220 255 240
@@ -281,10 +300,26 @@ Show
     SetBorderColor 110 185 235 220
     SetBackgroundColor 15 22 30 220
 
-# 13. COMPACT RARES FOR GOLD / REGAL SHARDS (SKIP BULKY OFF-CLASS RARES)
+# 13. HIGH-ILVL / QUALITY MANA FLASKS & COMPACT ES RARES FOR GOLD / REGAL SHARDS
+Show
+    Class "Mana Flasks"
+    ItemLevel >= 60
+    SetFontSize 30
+    SetTextColor 120 190 255 240
+    SetBorderColor 90 150 220 220
+    SetBackgroundColor 15 25 45 220
+
+Show
+    Class "Mana Flasks"
+    Quality >= 15
+    SetFontSize 30
+    SetTextColor 120 190 255 240
+    SetBorderColor 90 150 220 220
+    SetBackgroundColor 15 25 45 220
+
 Show
     Class "Boots" "Gloves" "Helmet" "Body Armour"
-    BaseType "Robe" "Raiment" "Tiara" "Circlet" "Sandals" "Slippers" "Wraps" "Cuffs" "Gloves"
+    BaseType "Robe" "Raiment" "Tiara" "Circlet" "Sandals" "Slippers" "Wraps" "Cuffs" "Sirenscale Gloves" "Vaal Gloves" "Opulent Gloves" "Adorned Gloves" "Grim Gloves" "Torn Gloves" "Sombre Gloves" "Stitched Gloves" "Embroidered Gloves" "Intricate Gloves" "Jewelled Gloves"
     Rarity = Rare
     ItemLevel >= 75
     SetFontSize 30

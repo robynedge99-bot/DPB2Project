@@ -91,6 +91,8 @@ namespace ForbiddenRitesSuite.Bot
         private static uint _checkpointRespawnAreaHash;
         private static int _checkpointRespawnAttemptsInZone;
         private static readonly Stopwatch _lastCheckpointRespawnSw = new Stopwatch();
+        private static readonly Stopwatch _lastStationaryScanSw = new Stopwatch();
+        private static volatile bool _pendingCheckpointRespawn;
         private static readonly Stopwatch StationarySw = new Stopwatch();
         private static int _consecutiveExploreTimeouts;
         private static Vector2i _firstTimeoutPos = Vector2i.Zero;
@@ -127,6 +129,14 @@ namespace ForbiddenRitesSuite.Bot
             StationarySw.Restart();
         }
 
+        public static bool ConsumePendingCheckpointRespawn()
+        {
+            if (!_pendingCheckpointRespawn)
+                return false;
+            _pendingCheckpointRespawn = false;
+            return true;
+        }
+
         public static void Reset()
         {
             AreaHistory.Clear();
@@ -135,7 +145,9 @@ namespace ForbiddenRitesSuite.Bot
             _anchorAreaHash = 0;
             _checkpointRespawnAreaHash = 0;
             _checkpointRespawnAttemptsInZone = 0;
+            _pendingCheckpointRespawn = false;
             _lastCheckpointRespawnSw.Reset();
+            _lastStationaryScanSw.Reset();
             StationarySw.Reset();
             _consecutiveExploreTimeouts = 0;
             _firstTimeoutPos = Vector2i.Zero;
@@ -391,9 +403,12 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // Tier 1.5 recovery: after 28s stationary in a non-town field zone (with no LoS-reachable hostiles),
-            // use PoE2's native Pause -> "Respawn at Checkpoint" (EscapeState.RespawnAtCheckpoint) before 42s Trip().
-            if (StationarySw.Elapsed.TotalSeconds >= 28.0)
+            // schedule Escape -> "Respawn at Checkpoint" on MainCoroutine (never synchronously inside Tick()).
+            // Throttle stationary diagnostic ObjectManager scans to 1 Hz instead of 33 Hz.
+            if (StationarySw.Elapsed.TotalSeconds >= 28.0 &&
+                (!_lastStationaryScanSw.IsRunning || _lastStationaryScanSw.ElapsedMilliseconds >= 1000))
             {
+                _lastStationaryScanSw.Restart();
                 bool hostileReachable = false;
                 try
                 {
@@ -457,20 +472,11 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     _checkpointRespawnAttemptsInZone++;
                     _lastCheckpointRespawnSw.Restart();
-                    try
-                    {
-                        LokiPoe.ProcessHookManager.ClearAllKeyStates();
-                        UiEscapeGuard.SuppressDismissForSeconds(3.0);
-                        var res = LokiPoe.EscapeState.RespawnAtCheckpoint(250);
-                        Log.WarnFormat("[LoopWatchdog] Field stall ({0:F1}s at {1}); triggered Escape -> RespawnAtCheckpoint(250) -> {2} (attempt {3}/2).",
-                            StationarySw.Elapsed.TotalSeconds, pos, res, _checkpointRespawnAttemptsInZone);
-                        StationarySw.Restart();
-                        return;
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Warn("[LoopWatchdog] RespawnAtCheckpoint failed: " + ex.Message);
-                    }
+                    _pendingCheckpointRespawn = true;
+                    Log.WarnFormat("[LoopWatchdog] Field stall ({0:F1}s at {1}); queuing Escape -> RespawnAtCheckpoint(250) on MainCoroutine (attempt {2}/2).",
+                        StationarySw.Elapsed.TotalSeconds, pos, _checkpointRespawnAttemptsInZone);
+                    StationarySw.Restart();
+                    return;
                 }
 
                 // Decision 6: Allow internal 30s explorer/mover recovery and 40s SupervisorEvaluator PositionStuck before LoopWatchdog kills BotManager.

@@ -140,9 +140,8 @@ namespace ForbiddenRitesSuite.Bot
             int capLimit = Math.Max(1, maxCharmSlots);
             int statCapacity = 1 + Math.Max(0, explicitBeltBonusCharmSlots) + Math.Max(0, playerBonusCharmSlots);
             int occupiedCapacity = highestOccupiedCharmSlotIndex >= 0 ? highestOccupiedCharmSlotIndex + 1 : 0;
-            int colCapacity = beltCols > BeltCharmStartCol ? Math.Min(capLimit, beltCols - BeltCharmStartCol) : 0;
-
-            int capacity = Math.Max(statCapacity, Math.Max(occupiedCapacity, colCapacity > 0 ? colCapacity : (hasCharmControl4to6 ? capLimit : 3)));
+            int legacyBeltCap = (!hasCharmControl4to6 && beltCols >= 3 && beltCols <= 5) ? (beltCols - 2) : 0;
+            int capacity = Math.Max(Math.Max(statCapacity, occupiedCapacity), legacyBeltCap);
             return Math.Clamp(capacity, 1, capLimit);
         }
 
@@ -1029,6 +1028,16 @@ namespace ForbiddenRitesSuite.Bot
                 if (targetControl == null || targetControl.Inventory == null)
                     continue;
 
+                if (string.Equals(slotName, "PrimaryOffHand", StringComparison.OrdinalIgnoreCase))
+                {
+                    var mainHandItem = LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryMainHand?.Inventory?.Items?.FirstOrDefault();
+                    if (mainHandItem != null && mainHandItem.IsValid &&
+                        Poe2LootTriageEngine.IsOffHandBlockedByTwoHandedMainHand(mainHandItem.Class, item.Class))
+                    {
+                        continue;
+                    }
+                }
+
                 var equippedItems = targetControl.Inventory.Items;
                 bool isSlotEmpty = equippedItems == null || equippedItems.Count == 0;
                 Item equipped = !isSlotEmpty ? equippedItems.FirstOrDefault() : null;
@@ -1068,14 +1077,30 @@ namespace ForbiddenRitesSuite.Bot
                         Log.InfoFormat("[AutoIdentifyAndEquipTask] Right-click did not place '{0}' in {1}; attempting Pickup -> PlaceCursorInto.", item.Name, slotName);
                         mainControl.Pickup(item.LocalId);
                         await Humanizer.SleepRangeAsync(156, 250);
-                        targetControl.PlaceCursorInto(true, true);
+                        targetControl.PlaceCursorInto(false, false);
                         await Humanizer.SleepRangeAsync(195, 312);
 
-                        if (LokiPoe.InGameState.CursorItemOverlay.Item != null)
+                        var cursorItem = LokiPoe.InGameState.CursorItemOverlay.Item;
+                        if (cursorItem != null)
                         {
-                            int placedEmptyFailId = await ClearCursorItemWithPlacedIdAsync(mainControl);
-                            if (placedEmptyFailId > 0)
-                                _failedEquipItemIds.Add(placedEmptyFailId);
+                            // Defensive recovery: if placing into a supposedly empty slot displaced a DIFFERENT item (e.g. a 2H MainHand),
+                            // immediately try to place the displaced item back into PrimaryMainHand rather than dumping it in the bag.
+                            if (cursorItem.LocalId != item.LocalId)
+                            {
+                                var mainHandCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryMainHand;
+                                if (mainHandCtrl != null && (mainHandCtrl.Inventory?.Items?.Count ?? 0) == 0)
+                                {
+                                    Log.WarnFormat("[AutoIdentifyAndEquipTask] Empty-slot equip unexpectedly displaced '{0}' (LocalId={1}); restoring to PrimaryMainHand.", cursorItem.Name, cursorItem.LocalId);
+                                    mainHandCtrl.PlaceCursorInto(false, false);
+                                    await Humanizer.SleepRangeAsync(195, 312);
+                                }
+                            }
+                            if (LokiPoe.InGameState.CursorItemOverlay.Item != null)
+                            {
+                                int placedEmptyFailId = await ClearCursorItemWithPlacedIdAsync(mainControl);
+                                if (placedEmptyFailId > 0)
+                                    _failedEquipItemIds.Add(placedEmptyFailId);
+                            }
                         }
                     }
 
@@ -1636,6 +1661,7 @@ namespace ForbiddenRitesSuite.Bot
                 meta.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Scroll", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Socketable", StringComparison.OrdinalIgnoreCase) ||
+                Poe2LootTriageEngine.IsSocketableOrRuneItem(name, cls, meta) ||
                 cls.Contains("Map", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Flask", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Charm", StringComparison.OrdinalIgnoreCase) ||
@@ -1715,7 +1741,16 @@ namespace ForbiddenRitesSuite.Bot
 
             // Pre-check against what is already equipped so we don't waste Scrolls of Wisdom or time
             // identifying items that have almost no chance of beating the currently equipped gear.
-            var targetControl = GetTargetEquipmentControl(item, out _);
+            var targetControl = GetTargetEquipmentControl(item, out string idSlotName);
+            if (string.Equals(idSlotName, "PrimaryOffHand", StringComparison.OrdinalIgnoreCase))
+            {
+                var mainHandItem = LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryMainHand?.Inventory?.Items?.FirstOrDefault();
+                if (mainHandItem != null && mainHandItem.IsValid &&
+                    Poe2LootTriageEngine.IsOffHandBlockedByTwoHandedMainHand(mainHandItem.Class, cls))
+                {
+                    return false;
+                }
+            }
             var equipped = targetControl?.Inventory?.Items?.FirstOrDefault();
             if (equipped != null && equipped.IsValid && item.Rarity == Rarity.Magic)
             {
@@ -1804,6 +1839,16 @@ namespace ForbiddenRitesSuite.Bot
                 name.Contains("Focus", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
+            }
+
+            if (cls.Contains("Staff", StringComparison.OrdinalIgnoreCase))
+            {
+                var witchStage = Poe2BuildProfileEngine.GetActiveStage(ForbiddenRitesSettings.Instance);
+                if (witchStage?.PreferredWeaponClasses != null &&
+                    witchStage.PreferredWeaponClasses.Any(wc => string.Equals(wc?.Trim(), "Staff", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
             }
 
             return false;

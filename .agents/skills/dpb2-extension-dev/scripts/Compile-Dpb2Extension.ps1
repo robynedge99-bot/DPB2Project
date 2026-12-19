@@ -2,7 +2,7 @@
 .SYNOPSIS
     Compiles DPB2 C# Extensions (IBot, IRoutine, IPlayerMover, IPlugin, ITask) against DreamPoeBot.dll.
     Automatically uses "C:\Program Files\dotnet\dotnet.exe build" when an SDK is present, with a direct
-    Roslyn (csc.dll) fallback against DPB2_Live\DreamPoeBot.dll (0.4.5.107).
+    Roslyn (csc.dll) fallback against DPB2_Live\DreamPoeBot.dll (0.4.6.15+).
 
 .PARAMETER ProjectPath
     Path to a single .csproj file or project directory (e.g., dpb2-academy-starter\AcademyObserver).
@@ -36,13 +36,13 @@ param(
 
 $ScriptRepoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)))
 if ([string]::IsNullOrWhiteSpace($DpbDirectory)) {
-    $DpbDirectory = if (Test-Path "$ScriptRepoRoot\DPB2_Live\DreamPoeBot.dll") { "$ScriptRepoRoot\DPB2_Live" } elseif (Test-Path "$ScriptRepoRoot\extracted\DPB2_0.4.5.107\DreamPoeBot.dll") { "$ScriptRepoRoot\extracted\DPB2_0.4.5.107" } elseif (Test-Path "$ScriptRepoRoot\extracted\DPB2_0.4.5.106\DreamPoeBot.dll") { "$ScriptRepoRoot\extracted\DPB2_0.4.5.106" } else { "$ScriptRepoRoot\extracted\DPB2_0.4.5.104" }
+    $DpbDirectory = "$ScriptRepoRoot\DPB2_Live"
 }
 if ([string]::IsNullOrWhiteSpace($LivePluginsDirectory)) {
     $LivePluginsDirectory = "$ScriptRepoRoot\DPB2_Live\Plugins"
 }
 if ([string]::IsNullOrWhiteSpace($ExtractedPluginsDirectory)) {
-    $ExtractedPluginsDirectory = if (Test-Path "$ScriptRepoRoot\extracted\DPB2_0.4.5.107\Plugins") { "$ScriptRepoRoot\extracted\DPB2_0.4.5.107\Plugins" } elseif (Test-Path "$ScriptRepoRoot\extracted\DPB2_0.4.5.106\Plugins") { "$ScriptRepoRoot\extracted\DPB2_0.4.5.106\Plugins" } elseif (Test-Path "$ScriptRepoRoot\extracted\DPB2_0.4.5.104\Plugins") { "$ScriptRepoRoot\extracted\DPB2_0.4.5.104\Plugins" } else { "$ScriptRepoRoot\DPB2_Live\Plugins" }
+    $ExtractedPluginsDirectory = "$ScriptRepoRoot\DPB2_Live\Plugins"
 }
 
 $ErrorActionPreference = "Stop"

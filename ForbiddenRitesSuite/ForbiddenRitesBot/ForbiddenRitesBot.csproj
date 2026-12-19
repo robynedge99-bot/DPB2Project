@@ -8,4 +8,9 @@
       <Private>false</Private>
     </ProjectReference>
   </ItemGroup>
+  <ItemGroup>
+    <Content Include="poe2_1_0_campaign_hooks.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="CustomLandmarks.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="PassiveTreeGraph.json" CopyToOutputDirectory="PreserveNewest" Condition="Exists('PassiveTreeGraph.json')" />
+  </ItemGroup>
 </Project>

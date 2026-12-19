@@ -94,15 +94,16 @@ namespace ForbiddenRitesSuite.Bot
             new PrioritySkillSpec { Label = "Essence Drain", Aliases = new[] { "Essence Drain", "Siphon", "EssenceDrain" }, PreferredSlot = 1 },
             new PrioritySkillSpec { Label = "Contagion", Aliases = new[] { "Contagion" }, PreferredSlot = 2 },
             new PrioritySkillSpec { Label = "Despair", Aliases = new[] { "Despair" }, PreferredSlot = 3 },
+            new PrioritySkillSpec { Label = "Soulrend", Aliases = new[] { "Soulrend", "SoulRend" }, PreferredSlot = 5 },
             new PrioritySkillSpec { Label = "Temporal Chains", Aliases = new[] { "Temporal Chains", "TemporalChains" }, PreferredSlot = 5 },
             new PrioritySkillSpec { Label = "Unearth", Aliases = new[] { "Unearth", "BoneCone" }, PreferredSlot = 6 },
             new PrioritySkillSpec { Label = "Dark Effigy", Aliases = new[] { "Dark Effigy", "GenericDeployTotem", "DarkEffigy" }, PreferredSlot = 7 },
             new PrioritySkillSpec { Label = "Sigil of Power", Aliases = new[] { "Sigil of Power", "SigilOfPower", "CircleOfPower" }, PreferredSlot = 4 },
             new PrioritySkillSpec { Label = "Entangle", Aliases = new[] { "Entangle" }, PreferredSlot = 9 },
-            new PrioritySkillSpec { Label = "Soul Extraction", Aliases = new[] { "Soul Extraction", "SoulExtraction" }, PreferredSlot = 10 },
+            new PrioritySkillSpec { Label = "Soul Extraction", Aliases = new[] { "Soul Extraction", "SoulExtraction" }, PreferredSlot = 6 },
             new PrioritySkillSpec { Label = "Profane Ritual", Aliases = new[] { "Profane Ritual", "ProfaneRitual" }, PreferredSlot = 11 },
             new PrioritySkillSpec { Label = "Frost Bomb", Aliases = new[] { "Frost Bomb", "FrostBomb" }, PreferredSlot = 12 },
-            new PrioritySkillSpec { Label = "Convalescence", Aliases = new[] { "Convalescence" }, PreferredSlot = 10 },
+            new PrioritySkillSpec { Label = "Convalescence", Aliases = new[] { "Convalescence" }, PreferredSlot = 9 },
             new PrioritySkillSpec { Label = "Bone Offering", Aliases = new[] { "Bone Offering", "BoneOffering" }, PreferredSlot = 11 },
             new PrioritySkillSpec { Label = "Power Siphon", Aliases = new[] { "Power Siphon", "PowerSiphon" }, PreferredSlot = 8 },
             // Early Act 1 starter fallback skills (only used if primary slots aren't holding core chaos skills)
@@ -599,8 +600,17 @@ namespace ForbiddenRitesSuite.Bot
             if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
                 return false;
 
-            // Yield to NpcDialogTask if RewardUi is open, or if NpcDialogUi is open on a non-vendor quest dialog
-            if (LokiPoe.InGameState.RewardUi.IsOpened)
+            // Yield to modal UIs so we never call SkillBarHud.SetSlot while shopping, stashing, trading, or managing Atlas/Conquerors
+            if (LokiPoe.InGameState.RewardUi.IsOpened ||
+                LokiPoe.InGameState.StashUi.IsOpened ||
+                LokiPoe.InGameState.TradeUi.IsOpened ||
+                LokiPoe.InGameState.MerchantUI.IsOpened ||
+                LokiPoe.InGameState.CurrencyExchangeUi.IsOpened ||
+                LokiPoe.InGameState.ReforgingBenchUi.IsOpened ||
+                LokiPoe.InGameState.AtlasUi.IsOpened ||
+                LokiPoe.InGameState.AtlasSkillsUi.IsOpened ||
+                LokiPoe.InGameState.SkillGemPanelUi.IsOpened ||
+                ConquerorsStrongholdTask.HasActiveConquerorsUi())
                 return false;
             if (LokiPoe.InGameState.NpcDialogUi.IsOpened &&
                 (LokiPoe.InGameState.NpcDialogUi.DialogDepth != 1 ||

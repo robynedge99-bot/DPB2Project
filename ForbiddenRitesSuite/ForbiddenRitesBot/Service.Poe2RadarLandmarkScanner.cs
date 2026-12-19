@@ -863,6 +863,8 @@ namespace ForbiddenRitesSuite.Bot
                 norm.Contains("MapBoss", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("_Boss.tdt", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("ArenaFloor", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("ArenaMiddle", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("G5_16_BossActive", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("ArenaTop", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("Arena_", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("Citadel", StringComparison.OrdinalIgnoreCase) ||
@@ -898,7 +900,9 @@ namespace ForbiddenRitesSuite.Bot
                 norm.Contains("Boss_Arena", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("BossEncounter", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("MiniBoss", StringComparison.OrdinalIgnoreCase) ||
-                norm.Contains("ArenaFloor", StringComparison.OrdinalIgnoreCase))
+                norm.Contains("ArenaFloor", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("ArenaMiddle", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("G5_16_BossActive", StringComparison.OrdinalIgnoreCase))
             {
                 return "MapBossArena";
             }
@@ -907,6 +911,21 @@ namespace ForbiddenRitesSuite.Bot
         }
 
         // POE2Radar SleepingTrackFilter.cs + full Endgame Map & Campaign static sleeping POIs
+        public static bool IsExcludedSleepingPoiMetadata(string metadata)
+        {
+            if (string.IsNullOrWhiteSpace(metadata))
+                return true;
+            return metadata.Contains("MiniMonolith", StringComparison.OrdinalIgnoreCase) ||
+                   metadata.Contains("BurningMonolith", StringComparison.OrdinalIgnoreCase) ||
+                   metadata.Contains("PossesedDaemon", StringComparison.OrdinalIgnoreCase) ||
+                   metadata.Contains("PossessedDaemon", StringComparison.OrdinalIgnoreCase) ||
+                   metadata.Contains("BossArenaBlocker", StringComparison.OrdinalIgnoreCase) ||
+                   metadata.Contains("TwilightOrderPatrol", StringComparison.OrdinalIgnoreCase) ||
+                   metadata.Contains("PatrolAbyssNode", StringComparison.OrdinalIgnoreCase) ||
+                   metadata.Contains("LumeriusBossWallRune", StringComparison.OrdinalIgnoreCase) ||
+                   metadata.Contains("ChestMinimapIcon", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static readonly string[] SleepingPoiMetadataPatterns =
         {
             "Metadata/Terrain/Gallows/Leagues/Delirium/Objects/DeliriumInitiator",
@@ -1033,11 +1052,7 @@ namespace ForbiddenRitesSuite.Bot
                     continue;
                 if (obj is Monster || obj is Effect)
                     continue;
-                if (meta.Contains("MiniMonolith", StringComparison.OrdinalIgnoreCase) ||
-                    meta.Contains("BurningMonolith", StringComparison.OrdinalIgnoreCase) ||
-                    meta.Contains("PossesedDaemon", StringComparison.OrdinalIgnoreCase) ||
-                    meta.Contains("PossessedDaemon", StringComparison.OrdinalIgnoreCase) ||
-                    meta.Contains("BossArenaBlocker", StringComparison.OrdinalIgnoreCase))
+                if (IsExcludedSleepingPoiMetadata(meta))
                     continue;
 
                 bool matches = false;

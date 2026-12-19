@@ -1020,7 +1020,7 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
             if (o is not Monster && o is not Effect &&
-                (meta.Contains("AbyssNode", StringComparison.OrdinalIgnoreCase) ||
+                (IsRealAbyssNodeMetadata(meta) ||
                  meta.Contains("AbyssChest", StringComparison.OrdinalIgnoreCase) ||
                  meta.Contains("AbyssTrove", StringComparison.OrdinalIgnoreCase) ||
                  (o.Name != null &&
@@ -1152,7 +1152,7 @@ namespace ForbiddenRitesSuite.Bot
             }
             if (o.IsBreach)
                 return IsStateMachineActivated(o);
-            if (meta.Contains("AbyssNode", StringComparison.OrdinalIgnoreCase) ||
+            if (IsRealAbyssNodeMetadata(meta) ||
                 meta.Contains("AbyssCrack", StringComparison.OrdinalIgnoreCase))
             {
                 if (IsStateMachineActivated(o)) return true;
@@ -2983,7 +2983,7 @@ namespace ForbiddenRitesSuite.Bot
                             }
                             else if (walkThroughObj.Position != Vector2i.Zero &&
                                      (((walkThroughObj.Metadata ?? string.Empty).Contains("AbyssCrack", StringComparison.OrdinalIgnoreCase)) ||
-                                      ((walkThroughObj.Metadata ?? string.Empty).Contains("AbyssNode", StringComparison.OrdinalIgnoreCase))))
+                                      IsRealAbyssNodeMetadata(walkThroughObj.Metadata)))
                             {
                                 NotifyAbyssActivated(currentHash, walkThroughObj.Position);
                             }
@@ -3058,7 +3058,7 @@ namespace ForbiddenRitesSuite.Bot
                                    (o.Metadata ?? string.Empty).Contains("RuneEncounter", StringComparison.OrdinalIgnoreCase) ||
                                    ((o.Metadata ?? string.Empty).Contains("StoneCircle/Objects/RuneRock", StringComparison.OrdinalIgnoreCase) &&
                                     !(o.Metadata ?? string.Empty).Contains("Controller", StringComparison.OrdinalIgnoreCase)) ||
-                                   (o.Metadata ?? string.Empty).Contains("AbyssNode", StringComparison.OrdinalIgnoreCase) ||
+                                   IsRealAbyssNodeMetadata(o.Metadata) ||
                                    IsGenericLever(o.Name, o.Metadata) ||
                                    (o.Metadata ?? string.Empty).Contains("PrisonLever", StringComparison.OrdinalIgnoreCase) ||
                                    (o.Metadata ?? string.Empty).Contains("CryptSecretDoorSwitch", StringComparison.OrdinalIgnoreCase) ||
@@ -3599,9 +3599,13 @@ namespace ForbiddenRitesSuite.Bot
                         bool isMapLeaguePoi = isEndgameMap &&
                             !string.Equals(p.Kind, "GroundLoot", StringComparison.OrdinalIgnoreCase) &&
                             !string.Equals(p.Kind, "SpecialChest", StringComparison.OrdinalIgnoreCase);
-                        float maxDist = isEndgameMap
-                            ? (isLongRangeMapPriority || frontierExhausted ? 2500f : (isMapLeaguePoi ? 650f : 350f))
-                            : 450f;
+                        float maxDist = ComputeMechanicReturnMaxDist(
+                            p.Kind,
+                            isEndgameMap,
+                            isLongRangeMapPriority,
+                            frontierExhausted,
+                            isMapLeaguePoi,
+                            ForbiddenRitesSettings.Instance?.RushObjectives == true);
                         long maxElapsed = isMapLeaguePoi ? 90000L : 45000L;
                         return p.ReturnElapsedMs < maxElapsed && p.Position.Distance(myPos) <= maxDist;
                     })
@@ -4086,12 +4090,29 @@ namespace ForbiddenRitesSuite.Bot
                    name.Equals("Stump", StringComparison.OrdinalIgnoreCase);
         }
 
+        public static bool IsAct6DreamCocoon(string areaId, string name, string meta)
+        {
+            string n = name ?? string.Empty;
+            if (!n.Contains("Cocoon", StringComparison.OrdinalIgnoreCase))
+                return false;
+            string a = areaId ?? string.Empty;
+            string m = meta ?? string.Empty;
+            return string.Equals(a, "G6_2", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(a, "G6_3", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(a, "G6_4", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("Act6", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("Dream", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("Quest", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsLeagueOrQuestChestMeta(Chest ch)
         {
             if (ch == null)
                 return false;
             string meta = ch.Metadata ?? string.Empty;
             string name = ch.Name ?? string.Empty;
+            if (IsAct6DreamCocoon(LokiPoe.CurrentWorldArea?.Id, name, meta))
+                return true;
             if (IsMundaneContainerName(name) && ch.Rarity < Rarity.Rare)
                 return false;
             return meta.Contains("Strongbox", StringComparison.OrdinalIgnoreCase) ||
@@ -4269,14 +4290,18 @@ namespace ForbiddenRitesSuite.Bot
                     !q.Contains("Hideout", StringComparison.OrdinalIgnoreCase) &&
                     (q.Contains($"Speak to {name}", StringComparison.OrdinalIgnoreCase) ||
                      q.Contains($"Talk to {name}", StringComparison.OrdinalIgnoreCase) ||
-                     q.Contains($"Return to {name}", StringComparison.OrdinalIgnoreCase)));
+                     q.Contains($"Return to {name}", StringComparison.OrdinalIgnoreCase) ||
+                     q.Contains($"Witness {name}", StringComparison.OrdinalIgnoreCase) ||
+                     q.Contains($"Find {name}", StringComparison.OrdinalIgnoreCase)));
                 bool matchesQuestState = !matchesTracker && (LokiPoe.InGameState.GetCurrentQuestStates()?.Values.Any(kv =>
                     kv.Value != null && kv.Value.Id != 0 && kv.Value.Id != 255 &&
                     !string.IsNullOrEmpty(kv.Value.QuestProgressText) &&
                     !kv.Value.QuestProgressText.Contains("Hideout", StringComparison.OrdinalIgnoreCase) &&
                     (kv.Value.QuestProgressText.Contains($"Speak to {name}", StringComparison.OrdinalIgnoreCase) ||
                      kv.Value.QuestProgressText.Contains($"Talk to {name}", StringComparison.OrdinalIgnoreCase) ||
-                     kv.Value.QuestProgressText.Contains($"Return to {name}", StringComparison.OrdinalIgnoreCase))) == true);
+                     kv.Value.QuestProgressText.Contains($"Return to {name}", StringComparison.OrdinalIgnoreCase) ||
+                     kv.Value.QuestProgressText.Contains($"Witness {name}", StringComparison.OrdinalIgnoreCase) ||
+                     kv.Value.QuestProgressText.Contains($"Find {name}", StringComparison.OrdinalIgnoreCase))) == true);
                 if (matchesTracker || matchesQuestState)
                     return true;
             }
@@ -4407,7 +4432,8 @@ namespace ForbiddenRitesSuite.Bot
             if (IsStateMachineActivated(obj))
                 return false;
 
-            return name.Contains("Stone Altar", StringComparison.OrdinalIgnoreCase) ||
+            return IsAct6DreamCocoon(LokiPoe.CurrentWorldArea?.Id, name, meta) ||
+                   name.Contains("Stone Altar", StringComparison.OrdinalIgnoreCase) ||
                    meta.Contains("KeyPedestal", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Summon Alva", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Summon Cedrus", StringComparison.OrdinalIgnoreCase) ||
@@ -4537,6 +4563,13 @@ namespace ForbiddenRitesSuite.Bot
         }
 
         // exCore2/WhereTheWispsAt pattern: verify StateMachineComponent does not already report "activated" == 1
+        public static bool IsRealAbyssNodeMetadata(string metadata)
+        {
+            return !string.IsNullOrEmpty(metadata) &&
+                   metadata.Contains("AbyssNode", StringComparison.OrdinalIgnoreCase) &&
+                   !Poe2RadarLandmarkScanner.IsExcludedSleepingPoiMetadata(metadata);
+        }
+
         internal static bool IsStateMachineActivated(NetworkObject obj)
         {
             try
@@ -4828,7 +4861,7 @@ namespace ForbiddenRitesSuite.Bot
                 m.Contains("Hengestone", StringComparison.OrdinalIgnoreCase) ||
                 n.Contains("Sacred Bloom", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("SacredBloom", StringComparison.OrdinalIgnoreCase) ||
-                m.Contains("AbyssNode", StringComparison.OrdinalIgnoreCase) ||
+                IsRealAbyssNodeMetadata(m) ||
                 n.Contains("Altar", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("Altar", StringComparison.OrdinalIgnoreCase) ||
                 n.Contains("Bell", StringComparison.OrdinalIgnoreCase) ||
@@ -4869,6 +4902,7 @@ namespace ForbiddenRitesSuite.Bot
                 name.Contains("Uncut", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Uncut", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Soul Core", StringComparison.OrdinalIgnoreCase) ||
+                Poe2LootTriageEngine.IsSocketableOrRuneItem(name, cls, meta) ||
                 cls.Contains("Map", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Tablet", StringComparison.OrdinalIgnoreCase) ||
@@ -5004,6 +5038,7 @@ namespace ForbiddenRitesSuite.Bot
                    cls.Contains("Uncut", StringComparison.OrdinalIgnoreCase) ||
                    cls.Contains("Currency", StringComparison.OrdinalIgnoreCase) ||
                    cls.Contains("Socketable", StringComparison.OrdinalIgnoreCase) ||
+                   Poe2LootTriageEngine.IsSocketableOrRuneItem(name, cls, meta) ||
                    cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase) ||
                    cls.Contains("Relic", StringComparison.OrdinalIgnoreCase) ||
                    cls.Contains("Charm", StringComparison.OrdinalIgnoreCase) ||
@@ -5032,29 +5067,90 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             string name = item.FullName ?? item.Name ?? string.Empty;
+            string cls = item.Class ?? string.Empty;
             int stack = Math.Max(1, item.StackCount);
-            if (name.Equals("Mirror of Kalandra", StringComparison.OrdinalIgnoreCase)) return 50000.0 * stack;
-            if (name.Equals("Divine Orb", StringComparison.OrdinalIgnoreCase)) return 300.0 * stack;
-            if (name.Equals("Perfect Exalted Orb", StringComparison.OrdinalIgnoreCase)) return 8.0 * stack;
-            if (name.Equals("Greater Exalted Orb", StringComparison.OrdinalIgnoreCase)) return 3.0 * stack;
+
+            // Live currency rates via Poe2AutoCraftingEngine (backed by LiveCurrencyRates.json with sane fallbacks)
+            if (name.Equals("Mirror of Kalandra", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Mirror of Kalandra", 250000.0) * stack;
+            if (name.Equals("Divine Orb", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Divine Orb", 380.0) * stack;
             if (name.Equals("Exalted Orb", StringComparison.OrdinalIgnoreCase)) return 1.0 * stack;
-            if (name.Equals("Perfect Chaos Orb", StringComparison.OrdinalIgnoreCase)) return 3.0 * stack;
-            if (name.Equals("Greater Chaos Orb", StringComparison.OrdinalIgnoreCase)) return 1.2 * stack;
-            if (name.Equals("Chaos Orb", StringComparison.OrdinalIgnoreCase)) return 0.35 * stack;
-            if (name.Equals("Orb of Chance", StringComparison.OrdinalIgnoreCase)) return 0.4 * stack;
-            if (name.Equals("Gemcutter's Prism", StringComparison.OrdinalIgnoreCase)) return 0.5 * stack;
-            if (name.Equals("Vaal Orb", StringComparison.OrdinalIgnoreCase)) return 0.25 * stack;
-            if (name.Equals("Artificer's Orb", StringComparison.OrdinalIgnoreCase)) return 0.15 * stack;
-            if (name.Equals("Orb of Alchemy", StringComparison.OrdinalIgnoreCase)) return 0.15 * stack;
-            if (name.Equals("Regal Orb", StringComparison.OrdinalIgnoreCase)) return 0.10 * stack;
-            if (name.Equals("Glassblower's Bauble", StringComparison.OrdinalIgnoreCase)) return 0.20 * stack;
-            if (name.Equals("Greater Jeweller's Orb", StringComparison.OrdinalIgnoreCase)) return 8.0 * stack;
-            if (name.Equals("Perfect Jeweller's Orb", StringComparison.OrdinalIgnoreCase)) return 60.0 * stack;
-            if (name.Equals("Lesser Jeweller's Orb", StringComparison.OrdinalIgnoreCase)) return 2.0 * stack;
+            if (name.Equals("Chaos Orb", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Chaos Orb", 33.5) * stack;
+            if (name.Equals("Perfect Jeweller's Orb", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Perfect Jeweller's Orb", 60.0) * stack;
+            if (name.Equals("Greater Jeweller's Orb", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Greater Jeweller's Orb", 8.0) * stack;
+            if (name.Equals("Lesser Jeweller's Orb", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Lesser Jeweller's Orb", 2.0) * stack;
+            if (name.Equals("Perfect Exalted Orb", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Perfect Exalted Orb", 8.0) * stack;
+            if (name.Equals("Greater Exalted Orb", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Greater Exalted Orb", 3.0) * stack;
+            if (name.Equals("Perfect Chaos Orb", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Perfect Chaos Orb", 60.0) * stack;
+            if (name.Equals("Greater Chaos Orb", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Greater Chaos Orb", 15.0) * stack;
+            if (name.Equals("Orb of Annulment", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Orb of Annulment", 12.0) * stack;
+            if (name.Equals("Orb of Chance", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Orb of Chance", 4.0) * stack;
+            if (name.Equals("Vaal Orb", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Vaal Orb", 8.0) * stack;
+            if (name.Equals("Gemcutter's Prism", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Gemcutter's Prism", 2.0) * stack;
+            if (name.Equals("Artificer's Orb", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Artificer's Orb", 0.5) * stack;
+            if (name.Equals("Orb of Alchemy", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Orb of Alchemy", 0.5) * stack;
+            if (name.Equals("Regal Orb", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Regal Orb", 0.25) * stack;
+            if (name.Equals("Glassblower's Bauble", StringComparison.OrdinalIgnoreCase)) return Poe2AutoCraftingEngine.GetCurrencyExaltRate("Glassblower's Bauble", 0.5) * stack;
+
+            // General live-rate lookup for Omens, Essences, Catalysts, Liquid/Distilled Emotions, Runes, Soul Cores, Splinters, Forgemarks, Bloodvials
+            if (cls.Contains("Currency", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Omen", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Socketable", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Omen", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Essence", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Catalyst", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Emotion", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Rune", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Soul Core", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Splinter", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Forgemark", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Bloodvial", StringComparison.OrdinalIgnoreCase))
+            {
+                double liveRate = Poe2AutoCraftingEngine.GetCurrencyExaltRate(name, 0.0);
+                if (liveRate > 0)
+                    return liveRate * stack;
+                if (name.Contains("Omen", StringComparison.OrdinalIgnoreCase)) return 2.0 * stack;
+                if (name.Contains("Forgemark", StringComparison.OrdinalIgnoreCase) || name.Contains("Bloodvial", StringComparison.OrdinalIgnoreCase)) return 1.5 * stack;
+                if (name.Contains("Splinter", StringComparison.OrdinalIgnoreCase)) return 0.25 * stack;
+                return 0.5 * stack;
+            }
+
+            if (cls.Contains("Waystone", StringComparison.OrdinalIgnoreCase) || name.Contains("Waystone", StringComparison.OrdinalIgnoreCase))
+            {
+                int tier = WaystoneManager.GetWaystoneTier(item);
+                return (tier >= 15 ? 3.0 : (tier >= 10 ? 1.0 : 0.35)) * stack;
+            }
+            if (cls.Contains("Tablet", StringComparison.OrdinalIgnoreCase) || name.Contains("Tablet", StringComparison.OrdinalIgnoreCase))
+                return 1.5 * stack;
+            if (name.Contains("Uncut Spirit Gem", StringComparison.OrdinalIgnoreCase))
+                return 2.0 * stack;
+            if (name.Contains("Uncut Skill Gem", StringComparison.OrdinalIgnoreCase) || name.Contains("Uncut Support Gem", StringComparison.OrdinalIgnoreCase))
+                return (item.ItemLevel >= 75 ? 1.5 : 0.3) * stack;
             if (name.Contains("Exalted", StringComparison.OrdinalIgnoreCase)) return 1.0 * stack;
             if (name.Contains("Divine", StringComparison.OrdinalIgnoreCase)) return 50.0 * stack;
 
             return 0;
+        }
+
+        public static float ComputeMechanicReturnMaxDist(
+            string kind,
+            bool isEndgameMap,
+            bool isLongRangeMapPriority,
+            bool frontierExhausted,
+            bool isMapLeaguePoi,
+            bool rushObjectives)
+        {
+            if (isEndgameMap)
+                return (isLongRangeMapPriority || frontierExhausted) ? 2500f : (isMapLeaguePoi ? 650f : 350f);
+
+            if (string.Equals(kind, "SpecialChest", StringComparison.OrdinalIgnoreCase))
+                return rushObjectives ? 120f : 180f;
+
+            return 450f;
+        }
+
+        public static bool ShouldSkipScrollOfWisdomLoot(int heldWisdomCount, bool isEndgameRich)
+        {
+            return heldWisdomCount >= (isEndgameRich ? 15 : 20);
         }
 
         internal static bool ShouldPickUpItem(Item item, ForbiddenRitesSettings s)
@@ -5089,9 +5185,8 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
             }
 
-            // 0a. Endgame Loot Hygiene: cap Scroll of Wisdom stacks & skip low-tier Uncut Gems once >= Lv 65 in Endgame
-            if (endgameRichSkipWhiteBlueGear &&
-                name.Equals("Scroll of Wisdom", StringComparison.OrdinalIgnoreCase))
+            // 0a. Loot Hygiene: cap Scroll of Wisdom stacks in all acts & skip low-tier Uncut Gems once >= Lv 65 in Endgame
+            if (name.Equals("Scroll of Wisdom", StringComparison.OrdinalIgnoreCase))
             {
                 try
                 {
@@ -5100,7 +5195,7 @@ namespace ForbiddenRitesSuite.Bot
                         .Where(i => i != null && i.IsValid &&
                                     string.Equals(i.Name, "Scroll of Wisdom", StringComparison.OrdinalIgnoreCase))
                         .Sum(i => Math.Max(1, i.StackCount)) ?? 0;
-                    if (heldWisdom >= 15)
+                    if (ShouldSkipScrollOfWisdomLoot(heldWisdom, endgameRichSkipWhiteBlueGear))
                         return false;
                 }
                 catch { }
@@ -5137,9 +5232,7 @@ namespace ForbiddenRitesSuite.Bot
                 cls.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Currency", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Socketable", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Talisman", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Talisman", StringComparison.OrdinalIgnoreCase) ||
-                meta.Contains("Talisman", StringComparison.OrdinalIgnoreCase) ||
+                Poe2LootTriageEngine.IsSocketableOrRuneItem(name, cls, meta) ||
                 cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Relic", StringComparison.OrdinalIgnoreCase) ||
                 (cls.Contains("Charm", StringComparison.OrdinalIgnoreCase) &&
@@ -5240,23 +5333,29 @@ namespace ForbiddenRitesSuite.Bot
             if (isCharm)
             {
                 var flasksInv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Flasks);
-                var eqCharm = flasksInv?.Items?.FirstOrDefault(f => f != null && f.IsValid &&
+                var equippedCharms = flasksInv?.Items?.Where(f => f != null && f.IsValid &&
                     ((f.Class ?? string.Empty).Contains("UtilityFlask", StringComparison.OrdinalIgnoreCase) ||
                      (f.Class ?? string.Empty).Contains("Charm", StringComparison.OrdinalIgnoreCase) ||
-                     (f.FullName ?? f.Name ?? string.Empty).Contains("Charm", StringComparison.OrdinalIgnoreCase)));
-                if (eqCharm == null)
+                     (f.FullName ?? f.Name ?? string.Empty).Contains("Charm", StringComparison.OrdinalIgnoreCase))).ToList()
+                    ?? new List<Item>();
+                int unlockedCharmSlots = AutoIdentifyAndEquipTask.GetUnlockedCharmSlotCapacity();
+                if (equippedCharms.Count < unlockedCharmSlots)
                     return true;
 
-                string eqName = eqCharm.FullName ?? eqCharm.Name ?? string.Empty;
-                bool eqIsCold = eqName.Contains("Sapphire Charm", StringComparison.OrdinalIgnoreCase) ||
-                                eqName.Contains("Thawing Charm", StringComparison.OrdinalIgnoreCase);
                 bool candIsCold = itemName.Contains("Sapphire Charm", StringComparison.OrdinalIgnoreCase) ||
                                   itemName.Contains("Thawing Charm", StringComparison.OrdinalIgnoreCase);
-                if (candIsCold && !eqIsCold)
+                bool hasCold = equippedCharms.Any(ec =>
+                {
+                    string en = ec.FullName ?? ec.Name ?? string.Empty;
+                    return en.Contains("Sapphire Charm", StringComparison.OrdinalIgnoreCase) ||
+                           en.Contains("Thawing Charm", StringComparison.OrdinalIgnoreCase);
+                });
+                if (candIsCold && !hasCold)
                     return true;
-                if (item.Rarity >= Rarity.Magic && (!eqIsCold || candIsCold) &&
-                    (item.RequiredLevel > eqCharm.RequiredLevel || (item.Rarity > eqCharm.Rarity && !eqIsCold)))
-                    return true;
+                if (item.Rarity >= Rarity.Magic)
+                {
+                    return equippedCharms.Any(ec => item.RequiredLevel > ec.RequiredLevel || item.Rarity > ec.Rarity);
+                }
                 return false;
             }
 

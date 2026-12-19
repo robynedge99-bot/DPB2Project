@@ -48,7 +48,7 @@
       "IsTown": false
     },
     {
-      "StepIndex": 503,
+      "StepIndex": 504,
       "Act": 5,
       "AreaId": "G5_4",
       "AreaName": "Den of Pleasure",
@@ -59,7 +59,7 @@
       "IsTown": false
     },
     {
-      "StepIndex": 504,
+      "StepIndex": 505,
       "Act": 5,
       "AreaId": "G5_5",
       "AreaName": "Plaza of Patrons",
@@ -70,7 +70,7 @@
       "IsTown": false
     },
     {
-      "StepIndex": 505,
+      "StepIndex": 506,
       "Act": 5,
       "AreaId": "G5_6",
       "AreaName": "The Grand Arena",
@@ -81,7 +81,7 @@
       "IsTown": false
     },
     {
-      "StepIndex": 506,
+      "StepIndex": 507,
       "Act": 5,
       "AreaId": "G5_7",
       "AreaName": "Eternal Pantheon",
@@ -92,7 +92,7 @@
       "IsTown": false
     },
     {
-      "StepIndex": 507,
+      "StepIndex": 508,
       "Act": 5,
       "AreaId": "G5_8_1",
       "AreaName": "The Hallowed Tombs",
@@ -103,7 +103,7 @@
       "IsTown": false
     },
     {
-      "StepIndex": 508,
+      "StepIndex": 509,
       "Act": 5,
       "AreaId": "G5_8_2",
       "AreaName": "Blighted Crypt",
@@ -114,7 +114,7 @@
       "IsTown": false
     },
     {
-      "StepIndex": 509,
+      "StepIndex": 510,
       "Act": 5,
       "AreaId": "G5_9",
       "AreaName": "Gardens of Cecilia",
@@ -125,7 +125,7 @@
       "IsTown": false
     },
     {
-      "StepIndex": 510,
+      "StepIndex": 511,
       "Act": 5,
       "AreaId": "G5_10",
       "AreaName": "Fallen Estates",
@@ -136,7 +136,7 @@
       "IsTown": false
     },
     {
-      "StepIndex": 511,
+      "StepIndex": 512,
       "Act": 5,
       "AreaId": "G5_11",
       "AreaName": "Estate of the High Templar",
@@ -147,7 +147,7 @@
       "IsTown": false
     },
     {
-      "StepIndex": 512,
+      "StepIndex": 513,
       "Act": 5,
       "AreaId": "G5_12",
       "AreaName": "The Undercroft",
@@ -158,7 +158,7 @@
       "IsTown": false
     },
     {
-      "StepIndex": 513,
+      "StepIndex": 514,
       "Act": 5,
       "AreaId": "G5_13",
       "AreaName": "Cradle of the Nine",
@@ -169,7 +169,7 @@
       "IsTown": false
     },
     {
-      "StepIndex": 514,
+      "StepIndex": 515,
       "Act": 5,
       "AreaId": "G5_14",
       "AreaName": "The Procession Hall",
@@ -180,23 +180,23 @@
       "IsTown": false
     },
     {
-      "StepIndex": 515,
+      "StepIndex": 516,
       "Act": 5,
       "AreaId": "G5_15",
       "AreaName": "Noble Terraces",
       "ParentWaypointAreaId": "G5_15",
-      "QuestKeywords": ["Noble Terraces"],
+      "QuestKeywords": ["Noble Terraces", "Find the Sea Gate", "Open the Sea Gate", "Sea Gate", "Magnus"],
       "PrimaryLandmark": "",
       "Description": "Act 5 area.",
       "IsTown": false
     },
     {
-      "StepIndex": 516,
+      "StepIndex": 517,
       "Act": 5,
       "AreaId": "G5_16",
       "AreaName": "Square of the Saviour",
       "ParentWaypointAreaId": "G5_16",
-      "QuestKeywords": ["Square of the Saviour"],
+      "QuestKeywords": ["Square of the Saviour", "Reach the Beast", "Lumerius", "Defeat Lumerius", "Confront Lumerius"],
       "PrimaryLandmark": "",
       "Description": "Act 5 area.",
       "IsTown": false
@@ -229,7 +229,7 @@
       "AreaId": "G6_2",
       "AreaName": "Asala's Dream",
       "ParentWaypointAreaId": "G6_2",
-      "QuestKeywords": ["Asala's Dream"],
+      "QuestKeywords": ["Asala's Dream", "Saving the Sekhema", "Find a way to free Asala", "free Asala", "Speak to Asala"],
       "PrimaryLandmark": "",
       "Description": "Act 6 area.",
       "IsTown": false
@@ -240,7 +240,7 @@
       "AreaId": "G6_3",
       "AreaName": "Doryani's Dream",
       "ParentWaypointAreaId": "G6_3",
-      "QuestKeywords": ["Doryani's Dream"],
+      "QuestKeywords": ["Doryani's Dream", "Saving the Thaumaturge", "Find a way to free Doryani", "free Doryani", "Speak to Doryani"],
       "PrimaryLandmark": "",
       "Description": "Act 6 area.",
       "IsTown": false
@@ -251,7 +251,7 @@
       "AreaId": "G6_4",
       "AreaName": "Tavakai's Dream",
       "ParentWaypointAreaId": "G6_4",
-      "QuestKeywords": ["Tavakai's Dream"],
+      "QuestKeywords": ["Tavakai's Dream", "Saving the Chieftain", "Find a way to free Tavakai", "free Tavakai", "Speak to Tavakai"],
       "PrimaryLandmark": "",
       "Description": "Act 6 area.",
       "IsTown": false
@@ -262,7 +262,7 @@
       "AreaId": "G6_5",
       "AreaName": "Oriana's Dream",
       "ParentWaypointAreaId": "G6_5",
-      "QuestKeywords": ["Oriana's Dream"],
+      "QuestKeywords": ["Oriana's Dream", "Church of the Fractured", "Oriana, the Fractured", "Speak to Oriana", "Find Oriana"],
       "PrimaryLandmark": "",
       "Description": "Act 6 area.",
       "IsTown": false
@@ -273,7 +273,7 @@
       "AreaId": "G6_6_1",
       "AreaName": "Domain of the Beast",
       "ParentWaypointAreaId": "G6_6_1",
-      "QuestKeywords": ["Domain of the Beast"],
+      "QuestKeywords": ["Domain of the Beast", "Locate the Beast", "Enter the Domain of the Beast"],
       "PrimaryLandmark": "",
       "Description": "Act 6 area.",
       "IsTown": false
@@ -284,7 +284,7 @@
       "AreaId": "G6_6_2",
       "AreaName": "Nexus of Nightmare",
       "ParentWaypointAreaId": "G6_6_2",
-      "QuestKeywords": ["Nexus of Nightmare"],
+      "QuestKeywords": ["Nexus of Nightmare", "Defeat the Beast", "Witness the Hooded One", "Speak to Doryani"],
       "PrimaryLandmark": "",
       "Description": "Act 6 area.",
       "IsTown": false

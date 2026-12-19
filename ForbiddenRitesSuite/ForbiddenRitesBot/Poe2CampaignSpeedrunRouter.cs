@@ -3033,6 +3033,21 @@ namespace ForbiddenRitesSuite.Bot
                     if (string.IsNullOrWhiteSpace(searchCorpus))
                         continue;
 
+                    // If already inside an active Act 6 prerequisite Dream (G6_2/G6_3/G6_4) whose quest keywords still match,
+                    // stay pinned to the current Dream instead of jumping target to a sibling Dream or locked G6_5!
+                    if (string.Equals(curAreaId, "G6_2", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(curAreaId, "G6_3", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(curAreaId, "G6_4", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var curDream = hooks.Acts5And6Nodes.FirstOrDefault(p =>
+                            p != null &&
+                            string.Equals(p.AreaId, curAreaId, StringComparison.OrdinalIgnoreCase) &&
+                            p.QuestKeywords != null &&
+                            p.QuestKeywords.Any(kw => !string.IsNullOrWhiteSpace(kw) && searchCorpus.Contains(kw, StringComparison.OrdinalIgnoreCase)));
+                        if (curDream != null)
+                            return curDream;
+                    }
+
                     for (int i = hooks.Acts5And6Nodes.Count - 1; i >= 0; i--)
                     {
                         var node = hooks.Acts5And6Nodes[i];
@@ -3043,6 +3058,43 @@ namespace ForbiddenRitesSuite.Bot
                         if (node.QuestKeywords != null && node.QuestKeywords.Any(kw =>
                             !string.IsNullOrWhiteSpace(kw) && searchCorpus.Contains(kw, StringComparison.OrdinalIgnoreCase)))
                         {
+                            // Act 6 prerequisite Dreams (G6_2 Asala, G6_3 Doryani, G6_4 Tavakai) must finish before locked G6_5 Oriana's Dream!
+                            if (string.Equals(node.AreaId, "G6_5", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var prereqMatches = hooks.Acts5And6Nodes
+                                    .Where(p => p != null &&
+                                        (string.Equals(p.AreaId, "G6_2", StringComparison.OrdinalIgnoreCase) ||
+                                         string.Equals(p.AreaId, "G6_3", StringComparison.OrdinalIgnoreCase) ||
+                                         string.Equals(p.AreaId, "G6_4", StringComparison.OrdinalIgnoreCase)) &&
+                                        p.QuestKeywords != null &&
+                                        p.QuestKeywords.Any(kw => !string.IsNullOrWhiteSpace(kw) && searchCorpus.Contains(kw, StringComparison.OrdinalIgnoreCase)))
+                                    .ToList();
+                                if (prereqMatches.Count > 0)
+                                {
+                                    var activeDream = prereqMatches.FirstOrDefault(p =>
+                                        string.Equals(p.AreaId, curAreaId, StringComparison.OrdinalIgnoreCase));
+                                    return activeDream ?? prereqMatches[0];
+                                }
+                                if (searchCorpus.Contains("Find a way to access Oriana's Dream", StringComparison.OrdinalIgnoreCase) &&
+                                    (string.Equals(curAreaId, "G6_2", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(curAreaId, "G6_3", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(curAreaId, "G6_4", StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    var curDreamNode = hooks.Acts5And6Nodes.FirstOrDefault(p =>
+                                        p != null && string.Equals(p.AreaId, curAreaId, StringComparison.OrdinalIgnoreCase));
+                                    if (curDreamNode != null)
+                                        return curDreamNode;
+                                }
+                            }
+                            if (string.Equals(node.AreaId, "G6_6_1", StringComparison.OrdinalIgnoreCase) &&
+                                (string.Equals(curAreaId, "G6_6_2", StringComparison.OrdinalIgnoreCase) ||
+                                 (availableWps != null && availableWps.Contains("G6_6_2"))))
+                            {
+                                var nexusNode = hooks.Acts5And6Nodes.FirstOrDefault(p =>
+                                    p != null && string.Equals(p.AreaId, "G6_6_2", StringComparison.OrdinalIgnoreCase));
+                                if (nexusNode != null)
+                                    return nexusNode;
+                            }
                             return node;
                         }
                     }
@@ -3291,6 +3343,10 @@ namespace ForbiddenRitesSuite.Bot
                 // Act 5
                 string.Equals(areaId, "G5_6", StringComparison.OrdinalIgnoreCase) ||      // The Grand Arena -> The Hideaway / Plaza of Patrons
                 string.Equals(areaId, "G5_8_2", StringComparison.OrdinalIgnoreCase) ||    // Blighted Crypt -> The Hallowed Tombs (dead-end off G5_8_1)
+                // Act 6 (parallel dead-end Dream spokes branching off G6_1 Corrupted Expanse)
+                string.Equals(areaId, "G6_2", StringComparison.OrdinalIgnoreCase) ||      // Asala's Dream -> Corrupted Expanse (G6_1)
+                string.Equals(areaId, "G6_3", StringComparison.OrdinalIgnoreCase) ||      // Doryani's Dream -> Corrupted Expanse (G6_1)
+                string.Equals(areaId, "G6_4", StringComparison.OrdinalIgnoreCase) ||      // Tavakai's Dream -> Corrupted Expanse (G6_1)
                 string.Equals(areaId, "G4_4_3", StringComparison.OrdinalIgnoreCase) ||      // Trial of the Ancestors -> Kingsmarch
                 string.Equals(areaId, "G4_2_2", StringComparison.OrdinalIgnoreCase) ||      // Journey's End -> Kingsmarch
                 string.Equals(areaId, "G4_13", StringComparison.OrdinalIgnoreCase) ||       // Plunder's Point -> Kingsmarch
@@ -3681,6 +3737,45 @@ namespace ForbiddenRitesSuite.Bot
                        (combined.Contains("Gardens of Cecilia", StringComparison.OrdinalIgnoreCase) ||
                         availableWps.Any(w => w.Equals("G5_9", StringComparison.OrdinalIgnoreCase)) ||
                         (targetNode != null && !targetNode.AreaId.Equals("G5_8_2", StringComparison.OrdinalIgnoreCase)));
+            }
+
+            if (normalizedAreaId.Equals("G6_2", StringComparison.OrdinalIgnoreCase) ||
+                normalizedAreaId.Equals("G6_3", StringComparison.OrdinalIgnoreCase) ||
+                normalizedAreaId.Equals("G6_4", StringComparison.OrdinalIgnoreCase))
+            {
+                string questId = normalizedAreaId.Equals("G6_2", StringComparison.OrdinalIgnoreCase) ? "A6Asala"
+                    : normalizedAreaId.Equals("G6_3", StringComparison.OrdinalIgnoreCase) ? "A6Doryani"
+                    : "A6Tavakai";
+                string npcToken = normalizedAreaId.Equals("G6_2", StringComparison.OrdinalIgnoreCase) ? "Asala"
+                    : normalizedAreaId.Equals("G6_3", StringComparison.OrdinalIgnoreCase) ? "Doryani"
+                    : "Tavakai";
+                string questTitleToken = normalizedAreaId.Equals("G6_2", StringComparison.OrdinalIgnoreCase) ? "Saving the Sekhema"
+                    : normalizedAreaId.Equals("G6_3", StringComparison.OrdinalIgnoreCase) ? "Saving the Thaumaturge"
+                    : "Saving the Chieftain";
+
+                try
+                {
+                    var qs = LokiPoe.InGameState.GetCurrentQuestStates();
+                    if (qs != null && qs.TryGetValue(questId, out var dreamQuest) &&
+                        dreamQuest.Value != null)
+                    {
+                        return dreamQuest.Value.Id == 0;
+                    }
+                }
+                catch { }
+
+                if (allQuestTexts != null && allQuestTexts.Count > 0 &&
+                    !combined.Contains(npcToken, StringComparison.OrdinalIgnoreCase) &&
+                    !combined.Contains(questTitleToken, StringComparison.OrdinalIgnoreCase) &&
+                    (combined.Contains("Dream", StringComparison.OrdinalIgnoreCase) ||
+                     combined.Contains("Domain of the Beast", StringComparison.OrdinalIgnoreCase) ||
+                     combined.Contains("Nexus of Nightmare", StringComparison.OrdinalIgnoreCase) ||
+                     (targetNode != null && !string.Equals(targetNode.AreaId, normalizedAreaId, StringComparison.OrdinalIgnoreCase))))
+                {
+                    return true;
+                }
+
+                return false;
             }
 
             if (normalizedAreaId.Equals("G2_13", StringComparison.OrdinalIgnoreCase) ||
@@ -4314,14 +4409,8 @@ namespace ForbiddenRitesSuite.Bot
         {
             try
             {
-                var gcType = typeof(LokiPoe.InGameState.WorldUi).Assembly.GetType("DreamPoeBot.Loki.Controllers.GameController");
-                var gcInst = gcType?.GetProperty("Instance", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)?.GetValue(null);
-                var game = gcInst?.GetType().GetProperty("Game")?.GetValue(gcInst);
-                var igs = game?.GetType().GetProperty("IngameState")?.GetValue(game);
-                var igUi = igs?.GetType().GetProperty("IngameUi")?.GetValue(igs);
-                return (
-                    igUi?.GetType().GetProperty("WorldPanel2")?.GetValue(igUi) as DreamPoeBot.Loki.Element,
-                    igUi as DreamPoeBot.Loki.Element);
+                var igUi = DreamPoeBot.Loki.Controllers.GameController.Instance?.Game?.IngameState?.IngameUi;
+                return (igUi?.WorldPanel2, igUi);
             }
             catch
             {
@@ -4561,19 +4650,14 @@ namespace ForbiddenRitesSuite.Bot
                 for (int w = 0; w < 6 && !LokiPoe.InGameState.AtlasUi.IsOpened; w++)
                     await Coroutine.Sleep(120);
 
-                // DPB2 0.4.5.106 obfuscation-resilient 2D fallback: locate WorldPanel2 ("endgame" tab / "Ziggurat Refuge" button) dynamically via Element tree
-                // without relying solely on hardcoded obfuscated method names!
+                // Direct DPB2 0.4.6.15 WorldPanel2 ("Endgame" tab / "Ziggurat Refuge" button) lookup
                 DreamPoeBot.Loki.Element wp2Element = null;
                 DreamPoeBot.Loki.Element igUiElement = null;
                 try
                 {
-                    var gcType = typeof(LokiPoe.InGameState.WorldUi).Assembly.GetType("DreamPoeBot.Loki.Controllers.GameController");
-                    var gcInst = gcType?.GetProperty("Instance", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)?.GetValue(null);
-                    var game = gcInst?.GetType().GetProperty("Game")?.GetValue(gcInst);
-                    var igs = game?.GetType().GetProperty("IngameState")?.GetValue(game);
-                    var igUi = igs?.GetType().GetProperty("IngameUi")?.GetValue(igs);
-                    igUiElement = igUi as DreamPoeBot.Loki.Element;
-                    wp2Element = igUi?.GetType().GetProperty("WorldPanel2")?.GetValue(igUi) as DreamPoeBot.Loki.Element;
+                    var resolvedWp = ResolveWorldPanelElements();
+                    wp2Element = resolvedWp.WorldPanel2;
+                    igUiElement = resolvedWp.IngameUi;
                     if (wp2Element != null)
                     {
                         var zigguratBtnBefore = FindVisibleDescendantContainingText(wp2Element, "Ziggurat Refuge", 7);

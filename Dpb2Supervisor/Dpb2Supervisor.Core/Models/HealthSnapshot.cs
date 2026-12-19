@@ -10,9 +10,13 @@ public sealed class HealthSnapshot
 {
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
     public bool InGame { get; set; }
+    public bool IsInLoginScreen { get; set; }
+    public bool IsCreateCharacterStateActive { get; set; }
     public bool IsSelectCharacterStateActive { get; set; }
     public bool IsAreaLoadingStateActive { get; set; }
     public bool IsLoadingStateActive { get; set; }
+    public bool IsReturnToTownButtonShowing { get; set; }
+    public string? LastDeathSummary { get; set; }
     public bool ProcessHookEnabled { get; set; }
     public bool BotRunning { get; set; }
     public string ActiveBot { get; set; } = "None";
@@ -49,4 +53,8 @@ public sealed class HealthSnapshot
     public bool DeliriumBossRushActive { get; set; }
     public string MapPoiSummary { get; set; } = "None";
     public int CoreAtlasPointsAllocated { get; set; }
+    public float CurFps { get; set; }
+    public float CurFrameTime { get; set; }
+    public int CurLatency { get; set; }
+    public float EnergyShieldRegen { get; set; }
 }

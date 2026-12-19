@@ -425,7 +425,11 @@ namespace ForbiddenRitesSuite.Bot
                    name.Contains("Withered Hollow", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Reliquary Vault", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Caer Tarth", StringComparison.OrdinalIgnoreCase) ||
-                   name.Contains("Ruins of Kingsmarch", StringComparison.OrdinalIgnoreCase);
+                   name.Contains("Ruins of Kingsmarch", StringComparison.OrdinalIgnoreCase) ||
+                   id.StartsWith("Conquerors_", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(id, "MapUberBoss_Divinity", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Origin Tower", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Stronghold", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>

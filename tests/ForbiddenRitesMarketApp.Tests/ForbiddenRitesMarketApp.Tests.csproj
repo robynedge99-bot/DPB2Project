@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <IsPackable>false</IsPackable>
+    <NoWarn>$(NoWarn);CA1416;NU1900</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\ForbiddenRitesMarketApp\ForbiddenRitesMarketApp.csproj" />
+  </ItemGroup>
+
+  <Target Name="CopyGoldFees" AfterTargets="Build">
+    <ItemGroup>
+      <GoldFeeFiles Include="$(MSBuildThisFileDirectory)..\..\ForbiddenRitesMarketApp\Data\CurrencyExchangeGoldFees.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(GoldFeeFiles)" DestinationFolder="$(TargetDir)Data\" SkipUnchangedFiles="true" Condition="'@(GoldFeeFiles)' != ''" />
+  </Target>
+
+</Project>

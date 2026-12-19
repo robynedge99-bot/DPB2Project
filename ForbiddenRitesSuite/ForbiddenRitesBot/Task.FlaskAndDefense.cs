@@ -230,8 +230,8 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
 
             uint currentHash = LokiPoe.LocalData.AreaHash;
-
-            if (LokiPoe.CurrentWorldArea.IsTown || LokiPoe.CurrentWorldArea.IsHideoutArea)
+            var currentArea = LokiPoe.CurrentWorldArea;
+            if (currentArea == null || currentArea.IsTown || currentArea.IsHideoutArea)
                 return false;
 
             var s = ForbiddenRitesSettings.Instance;
@@ -301,8 +301,10 @@ namespace ForbiddenRitesSuite.Bot
                 a.InternalName.Contains("flask_effect_life", StringComparison.OrdinalIgnoreCase)) ?? false;
 
             float jitteredLifeThreshold = Math.Clamp(Humanizer.JitterFloat(effectiveLifeThreshold, 4f), 1f, 99f);
+            bool isChaosInoculation = LokiPoe.Me.MaxHealth <= 1;
             bool needLifeFlaskOnEsZero = esJustHitZero && (LokiPoe.Me.HealthPercent <= 82f || degenName != null);
-            if (!lifeLockedByEternalLife &&
+            if (!isChaosInoculation &&
+                !lifeLockedByEternalLife &&
                 (!lifeFlaskActive || LokiPoe.Me.HealthPercent <= 45f) &&
                 (needLifeFlaskOnEsZero || (LokiPoe.Me.HealthPercent <= jitteredLifeThreshold && nowMs - _lastLifeFlaskMs >= lifeCooldownGate)))
             {
@@ -310,15 +312,18 @@ namespace ForbiddenRitesSuite.Bot
                 var lifeFlask = flasks?.FirstOrDefault(f => f != null && f.CanUse &&
                     (f.Class == ItemClasses.LifeFlask || f.FullName.Contains("Life", StringComparison.OrdinalIgnoreCase)));
 
-                int slotToUse = lifeFlask != null ? lifeFlask.LocationTopLeft.X + 1 : 1;
-                if (!LokiPoe.InGameState.QuickFlaskHud.IsFlaskInCooldown(slotToUse))
+                if (lifeFlask != null)
                 {
-                    if (LokiPoe.InGameState.QuickFlaskHud.UseFlaskInSlot(slotToUse))
+                    int slotToUse = lifeFlask.LocationTopLeft.X + 1;
+                    if (!LokiPoe.InGameState.QuickFlaskHud.IsFlaskInCooldown(slotToUse))
                     {
-                        _lastLifeFlaskMs = nowMs;
-                        Log.InfoFormat("[FlaskAndDefenseTask] Used Life Flask (HP={0:F0}%, Degen={1}).",
-                            LokiPoe.Me.HealthPercent, degenName ?? "None");
-                        await Humanizer.SleepRangeAsync(25, 55);
+                        if (LokiPoe.InGameState.QuickFlaskHud.UseFlaskInSlot(slotToUse))
+                        {
+                            _lastLifeFlaskMs = nowMs;
+                            Log.InfoFormat("[FlaskAndDefenseTask] Used Life Flask (HP={0:F0}%, Degen={1}).",
+                                LokiPoe.Me.HealthPercent, degenName ?? "None");
+                            await Humanizer.SleepRangeAsync(25, 55);
+                        }
                     }
                 }
             }
@@ -344,12 +349,11 @@ namespace ForbiddenRitesSuite.Bot
                     int slotToUse = manaFlask.LocationTopLeft.X + 1;
                     if (!LokiPoe.InGameState.QuickFlaskHud.IsFlaskInCooldown(slotToUse))
                     {
-                        await Humanizer.SleepRangeAsync(90, 190);
                         if (LokiPoe.InGameState.QuickFlaskHud.UseFlaskInSlot(slotToUse))
                         {
                             _lastManaFlaskMs = nowMs;
                             Log.InfoFormat("[FlaskAndDefenseTask] Used Mana Flask (Mana={0:F0}%).", LokiPoe.Me.ManaPercent);
-                            await Humanizer.SleepRangeAsync(45, 85);
+                            await Humanizer.SleepRangeAsync(25, 50);
                         }
                     }
                 }
@@ -401,8 +405,9 @@ namespace ForbiddenRitesSuite.Bot
                 _lastConvalescenceNoEsGain,
                 esIsRisingOrStable,
                 criticalEsDrop);
+            long sharedConvCooldownMs = (emergencyConv || degenEsConv) ? convCooldownMs : Math.Max(convCooldownMs, 5000L);
             if (!convalescenceActive &&
-                ForbiddenRitesRoutine.CanActivateConvalescenceCooldown(convCooldownMs) &&
+                ForbiddenRitesRoutine.CanActivateConvalescenceCooldown(sharedConvCooldownMs) &&
                 LokiPoe.Me.EnergyShieldMax > 20 &&
                 (emergencyConv || degenEsConv || (hasNearbyThreat45 && LokiPoe.Me.EnergyShieldPercent <= jitteredEsThreshold)) &&
                 nowMs - _lastConvalescenceMs >= convCooldownMs)

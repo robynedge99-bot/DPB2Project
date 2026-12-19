@@ -644,6 +644,15 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
 
+            if (!_missionsDispatchSw.IsRunning)
+                _missionsDispatchSw.Restart();
+            if (_missionsDispatchSw.ElapsedMilliseconds >= 10000)
+            {
+                Log.Warn("[ConquerorsStrongholdTask] MissionsUi open for 10s with no actionable sub-panel; closing cleanly.");
+                _missionsDispatchSw.Reset();
+                await UiEscapeGuard.SafeCloseUiAsync(() => ConquerorsSdkBridge.IsMissionsUiOpened(), 250, 2, "ConquerorsStronghold.MissionsIdleClose");
+                return true;
+            }
             await Coroutine.Sleep(150);
             return true;
         }
@@ -678,11 +687,16 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
 
-            // Never retry Pending blindly — wait for the pending window to settle and re-capture snapshot
-            if (_pendingCount > 0 && _pendingSw.IsRunning && _pendingSw.ElapsedMilliseconds < 2500)
+            // Never retry Pending blindly — wait for the pending window to settle, then reset _pendingCount and re-capture snapshot
+            if (_pendingCount > 0 && _pendingSw.IsRunning)
             {
-                await Coroutine.Sleep(150);
-                return true;
+                if (_pendingSw.ElapsedMilliseconds < 2500)
+                {
+                    await Coroutine.Sleep(150);
+                    return true;
+                }
+                _pendingCount = 0;
+                _pendingSw.Reset();
             }
 
             if (!ConquerorsSdkBridge.TryGetBattlefieldSnapshot(out object snapshot) || snapshot == null)
@@ -773,6 +787,13 @@ namespace ForbiddenRitesSuite.Bot
             int deployedPower = ConquerorsSdkBridge.GetInt(freshSnapshot, "DeployedPower");
             int enemyPower = ConquerorsSdkBridge.GetInt(freshSnapshot, "EnemyPower");
 
+            if (_startBattleDispatched && _pendingSw.IsRunning && _pendingSw.ElapsedMilliseconds >= 5000)
+            {
+                Log.Warn("[ConquerorsStrongholdTask] StartBattle pending timed out after 5s; clearing flag to retry.");
+                _startBattleDispatched = false;
+                _pendingSw.Reset();
+            }
+
             if (canStart && isStartEnabled && !_startBattleDispatched)
             {
                 string startRes = ConquerorsSdkBridge.StartBattle(freshSnapshot);
@@ -788,11 +809,16 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
 
-            if (!canStart && !_loggedInsufficientPower)
+            if (!canStart)
             {
-                _loggedInsufficientPower = true;
-                Log.WarnFormat("[ConquerorsStrongholdTask] BattlefieldUi waiting (CanStart={0}, StartEnabled={1}, DeployedPower={2}, EnemyPower={3}).",
-                    canStart, isStartEnabled, deployedPower, enemyPower);
+                if (!_loggedInsufficientPower)
+                {
+                    _loggedInsufficientPower = true;
+                    Log.WarnFormat("[ConquerorsStrongholdTask] BattlefieldUi cannot start (CanStart={0}, StartEnabled={1}, DeployedPower={2}, EnemyPower={3}); closing UI after deploy exhaustion.",
+                        canStart, isStartEnabled, deployedPower, enemyPower);
+                }
+                await UiEscapeGuard.SafeCloseUiAsync(() => ConquerorsSdkBridge.IsBattlefieldUiOpened(), 250, 2, "ConquerorsStronghold.InsufficientPowerClose");
+                return true;
             }
 
             await Coroutine.Sleep(350);
@@ -905,12 +931,12 @@ namespace ForbiddenRitesSuite.Bot
                 int cw = rawW > 200 ? rawW : 1920;
                 int ch = rawH > 200 ? rawH : 1080;
 
-                // Tactical X/Y bands in client space: Frontline (38-46% X), Siege (32% X), Ranged (22-30% X)
+                // Tactical X/Y bands in client-relative coordinates (matching CenterClickLocation()): Frontline (38-46% X), Siege (32% X), Ranged (22-30% X)
                 double xFrac = role == "Frontline"
                     ? (0.38 + (_placeAttempts % 3) * 0.04)
                     : (role == "Siege" ? 0.32 : (0.22 + (_placeAttempts % 3) * 0.04));
                 double yFrac = 0.34 + ((_placeAttempts % 5) * 0.07);
-                var toPt = new Vector2i(client.Left + (int)(cw * xFrac), client.Top + (int)(ch * yFrac));
+                var toPt = new Vector2i((int)(cw * xFrac), (int)(ch * yFrac));
 
                 Log.InfoFormat("[ConquerorsStrongholdTask] Placing {0} Card[{1}] (count={2}, attempt {3}/16): drag {4} -> {5}...",
                     role, idx, beforeCount, _placeAttempts + 1, fromPt, toPt);

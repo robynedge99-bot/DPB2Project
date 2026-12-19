@@ -673,6 +673,72 @@ namespace ForbiddenRitesSuite.Bot
         /// Detects high-value Pinnacle Boss Keys, Reliquary Keys, Crisis/Origin Fragments, Breach Wombgifts, Splinters,
         /// and Emergent Runes from c4Luffy/exiled-bot-pickit-generator (corrections.py) that may not be priced on poe.ninja.
         /// </summary>
+        /// <summary>
+        /// Unified PoE2 Rune / Soul Core / Talisman / Socketable detector.
+        /// Handles PoE2 1.0 items whose Class may be Socketable, SoulCore, Talisman, Rune, or Augment,
+        /// while excluding Orb of Augmentation (StackableCurrency) and Runemastered/Runeforged gear bases.
+        /// </summary>
+        public static bool IsSocketableOrRuneItem(string name, string cls, string meta)
+        {
+            string n = name ?? string.Empty;
+            string c = cls ?? string.Empty;
+            string m = meta ?? string.Empty;
+
+            if (n.Contains("Orb of Augmentation", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (m.Contains("/Weapons/", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("/Armours/", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("TwoHandWeapons/Talismans", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (c.Contains("Socketable", StringComparison.OrdinalIgnoreCase) ||
+                c.Contains("SoulCore", StringComparison.OrdinalIgnoreCase) ||
+                c.Equals("Rune", StringComparison.OrdinalIgnoreCase) ||
+                c.Equals("Runes", StringComparison.OrdinalIgnoreCase) ||
+                c.Equals("Augment", StringComparison.OrdinalIgnoreCase) ||
+                c.Equals("Augments", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (m.Contains("/SoulCores/", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("/Runes/", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("/Socketables/", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("CurrencyRune", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (n.Contains("Soul Core", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (n.Contains("Rune", StringComparison.OrdinalIgnoreCase) &&
+                !n.StartsWith("Runemastered ", StringComparison.OrdinalIgnoreCase) &&
+                !n.StartsWith("Runeforged ", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Armour", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Helmet", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Boots", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Gloves", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Shield", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Focus", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Staff", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Wand", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Bow", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Sword", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Axe", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Mace", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Spear", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
         public static bool IsHighValueSpecialDrop(string name, string cls, string meta)
         {
             string n = name ?? string.Empty;
@@ -754,9 +820,7 @@ namespace ForbiddenRitesSuite.Bot
                 cls.Contains("Currency", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Gold", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Socketable", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Talisman", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Talisman", StringComparison.OrdinalIgnoreCase) ||
-                meta.Contains("Talisman", StringComparison.OrdinalIgnoreCase) ||
+                IsSocketableOrRuneItem(name, cls, meta) ||
                 (cls.Contains("Charm", StringComparison.OrdinalIgnoreCase) &&
                  (item.Rarity == Rarity.Unique || name.Contains("Golden Charm", StringComparison.OrdinalIgnoreCase) || name.Contains("Rite of Passage", StringComparison.OrdinalIgnoreCase))) ||
                 cls.Contains("Map", StringComparison.OrdinalIgnoreCase) ||
@@ -1002,6 +1066,69 @@ namespace ForbiddenRitesSuite.Bot
                    cls.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase) ||
                    cls.Contains("Flail", StringComparison.OrdinalIgnoreCase) ||
                    cls.Contains("Quiver", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsTwoHandedWeaponClass(string itemClass)
+        {
+            if (string.IsNullOrWhiteSpace(itemClass))
+                return false;
+
+            string trimmed = itemClass.Trim();
+            string compact = trimmed.Replace(" ", string.Empty);
+
+            if (compact.Contains("OneHand", StringComparison.OrdinalIgnoreCase) ||
+                compact.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
+                compact.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
+                compact.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
+                compact.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                compact.Contains("Quiver", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return compact.Contains("TwoHand", StringComparison.OrdinalIgnoreCase) ||
+                   compact.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase) ||
+                   compact.Contains("Warstaff", StringComparison.OrdinalIgnoreCase) ||
+                   compact.Contains("Staff", StringComparison.OrdinalIgnoreCase) ||
+                   compact.Contains("Crossbow", StringComparison.OrdinalIgnoreCase) ||
+                   compact.Contains("Bow", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsOffHandBlockedByTwoHandedMainHand(string equippedMainHandClass, string candidateClass)
+        {
+            if (!IsTwoHandedWeaponClass(equippedMainHandClass))
+                return false;
+
+            string mainCompact = equippedMainHandClass.Trim().Replace(" ", string.Empty);
+            bool isBow = mainCompact.Contains("Bow", StringComparison.OrdinalIgnoreCase) &&
+                         !mainCompact.Contains("Crossbow", StringComparison.OrdinalIgnoreCase);
+
+            if (isBow &&
+                !string.IsNullOrWhiteSpace(candidateClass) &&
+                candidateClass.Contains("Quiver", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        public static bool ShouldForcePreferredWeaponReplacement(string candidateClass, string equippedClass, BuildProfileStage activeStage)
+        {
+            if (activeStage?.PreferredWeaponClasses != null && activeStage.PreferredWeaponClasses.Count > 0)
+            {
+                return MatchesPreferredWeaponClass(candidateClass, activeStage) &&
+                       !MatchesPreferredWeaponClass(equippedClass, activeStage);
+            }
+
+            if (candidateClass != null && candidateClass.Contains("Wand", StringComparison.OrdinalIgnoreCase))
+            {
+                return equippedClass != null &&
+                       !equippedClass.Contains("Wand", StringComparison.OrdinalIgnoreCase) &&
+                       !equippedClass.Contains("Staff", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return false;
         }
 
         public static bool MatchesPreferredWeaponClass(string itemClass, BuildProfileStage stage)
@@ -1852,6 +1979,20 @@ namespace ForbiddenRitesSuite.Bot
                 return res;
             }
 
+            if (string.Equals(slotName, "PrimaryOffHand", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var mainHand = LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryMainHand?.Inventory?.Items?.FirstOrDefault();
+                    if (mainHand != null && mainHand.IsValid && IsOffHandBlockedByTwoHandedMainHand(mainHand.Class, candidate.Class))
+                    {
+                        res.Summary = $"Blocked PrimaryOffHand '{candidate.Name}' ({candidate.Class}): PrimaryMainHand holds two-handed '{mainHand.Name}' ({mainHand.Class}).";
+                        return res;
+                    }
+                }
+                catch { }
+            }
+
             res.CandidateScore = ComputeWitchWeightedScore(candidate);
             res.EquippedScore = equipped != null && equipped.IsValid ? ComputeWitchWeightedScore(equipped) : 0.0;
 
@@ -1881,29 +2022,20 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // PrimaryMainHand must match the active profile's primary weapon archetype
-            // (Wand for Witch/Sorceress, or PreferredWeaponClasses for non-Witch profiles).
+            // (PreferredWeaponClasses from active stage when configured, or legacy Wand fallback).
             if (slotName == "PrimaryMainHand")
             {
-                if (HasActiveNonWitchProfile(out _, out var activeWeaponStage) &&
-                    activeWeaponStage?.PreferredWeaponClasses != null &&
-                    activeWeaponStage.PreferredWeaponClasses.Count > 0)
+                BuildProfileStage activeWeaponStage = stageOverride;
+                if (activeWeaponStage == null)
                 {
-                    if (MatchesPreferredWeaponClass(candidate.Class, activeWeaponStage) &&
-                        !MatchesPreferredWeaponClass(equipped.Class, activeWeaponStage))
-                    {
-                        res.IsValidUpgrade = true;
-                        res.Summary = $"Equipping profile weapon '{candidate.Name}' into PrimaryMainHand (replacing '{equipped.Name}').";
-                        return res;
-                    }
+                    try { activeWeaponStage = Poe2BuildProfileEngine.GetActiveStage(ForbiddenRitesSettings.Instance); } catch { }
                 }
-                else if (candidate.Class != null && candidate.Class.Contains("Wand", StringComparison.OrdinalIgnoreCase))
+
+                if (ShouldForcePreferredWeaponReplacement(candidate.Class, equipped.Class, activeWeaponStage))
                 {
-                    if (equipped.Class != null && !equipped.Class.Contains("Wand", StringComparison.OrdinalIgnoreCase))
-                    {
-                        res.IsValidUpgrade = true;
-                        res.Summary = $"Equipping Wand '{candidate.Name}' into PrimaryMainHand (replacing non-wand '{equipped.Name}').";
-                        return res;
-                    }
+                    res.IsValidUpgrade = true;
+                    res.Summary = $"Equipping profile weapon '{candidate.Name}' into PrimaryMainHand (replacing '{equipped.Name}').";
+                    return res;
                 }
             }
 
@@ -2162,6 +2294,7 @@ namespace ForbiddenRitesSuite.Bot
                 name.Contains("Uncut", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Socketable", StringComparison.OrdinalIgnoreCase) ||
+                IsSocketableOrRuneItem(name, cls, meta) ||
                 cls.Contains("Map", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("TowerAugment", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
@@ -2285,6 +2418,7 @@ namespace ForbiddenRitesSuite.Bot
                 cls.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Socketable", StringComparison.OrdinalIgnoreCase) ||
+                IsSocketableOrRuneItem(name, cls, meta) ||
                 cls.Contains("SoulCore", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Map", StringComparison.OrdinalIgnoreCase) ||
                 TabletManager.IsTablet(item) ||

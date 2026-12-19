@@ -22,7 +22,7 @@ namespace ForbiddenRitesMarketApp.Services
         }
 
         private readonly object _lock = new();
-        private readonly SemaphoreSlim _turnGate = new(1, 1);
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _policyGates = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<WindowBucket>> _policies = new(StringComparer.OrdinalIgnoreCase);
         private DateTime _blockedUntilUtc = DateTime.MinValue;
         private DateTime _lastRequestUtc = DateTime.MinValue;
@@ -49,13 +49,18 @@ namespace ForbiddenRitesMarketApp.Services
             }
         }
 
-        public Task WaitTurnAsync(string policyKey, CancellationToken ct = default)
-            => TryAcquireTurnAsync(policyKey, TimeSpan.FromMinutes(5), ct);
+        public async Task WaitTurnAsync(string policyKey, CancellationToken ct = default)
+        {
+            bool acquired = await TryAcquireTurnAsync(policyKey, TimeSpan.FromMinutes(5), ct).ConfigureAwait(false);
+            if (!acquired)
+                throw new TimeoutException($"Timed out waiting for Trade2 rate-limit turn ({policyKey}).");
+        }
 
         public async Task<bool> TryAcquireTurnAsync(string policyKey, TimeSpan maxWait, CancellationToken ct = default)
         {
             var deadline = DateTime.UtcNow + maxWait;
-            await _turnGate.WaitAsync(ct).ConfigureAwait(false);
+            var gate = _policyGates.GetOrAdd(string.IsNullOrWhiteSpace(policyKey) ? "default" : policyKey, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
                 while (true)
@@ -123,11 +128,25 @@ namespace ForbiddenRitesMarketApp.Services
                         if (delay <= TimeSpan.Zero)
                         {
                             _lastRequestUtc = now;
-                            if (_policies.TryGetValue(policyKey, out var activeBuckets))
+                            if (!_policies.TryGetValue(policyKey, out var activeBuckets))
                             {
-                                foreach (var b in activeBuckets)
-                                    b.HitTimestampsUtc.Enqueue(now);
+                                // Track initial burst timestamp even before the first response headers arrive.
+                                activeBuckets = new List<WindowBucket>
+                                {
+                                    new()
+                                    {
+                                        RuleScope = "Bootstrap",
+                                        MaxHits = 5,
+                                        WindowSeconds = 10,
+                                        ServerHits = 0,
+                                        ActivePenaltySeconds = 0,
+                                        UpdatedUtc = now
+                                    }
+                                };
+                                _policies[policyKey] = activeBuckets;
                             }
+                            foreach (var b in activeBuckets)
+                                b.HitTimestampsUtc.Enqueue(now);
                             return true;
                         }
 
@@ -140,7 +159,7 @@ namespace ForbiddenRitesMarketApp.Services
             }
             finally
             {
-                _turnGate.Release();
+                gate.Release();
             }
         }
 

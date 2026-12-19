@@ -162,11 +162,9 @@ namespace ForbiddenRitesMarketApp.Services
                 if (!IsWithinBudget(item, priceEx, options.MaxExaltBudget, options.MaxDivineBudget, out string budgetFail, rates.DivineToExaltRate))
                     failures.Add(budgetFail);
 
-                // Gold reserve floor check
+                // Gold reserve floor check (only reject when GoldFee > 0 pushes balance below floor)
                 if (item.GoldFee > 0 && character.Bankroll.Gold - item.GoldFee < goldFloor)
                     failures.Add($"GoldFee {item.GoldFee} breaches {goldFloor:N0} reserve");
-                else if (character.Bankroll.Gold > 0 && character.Bankroll.Gold - item.GoldFee < goldFloor)
-                    failures.Add($"Gold {character.Bankroll.Gold:N0} below {goldFloor:N0} reserve");
 
                 if (!HasEnoughCurrency(character.Bankroll, item.PriceAmount, item.PriceCurrency, out int ownedAmt))
                     failures.Add($"Need {item.PriceAmount:0.##} {item.PriceCurrency} (have {ownedAmt})");
@@ -648,7 +646,12 @@ namespace ForbiddenRitesMarketApp.Services
                     {
                         score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 1.5, "Minion");
                     }
-                    else if (low.Contains("spirit"))
+                    else if (low.Contains("spirit") &&
+                             !low.Contains("%") &&
+                             !low.Contains("increased spirit") &&
+                             !low.Contains("reservation efficiency") &&
+                             !low.Contains("per spirit") &&
+                             !low.Contains("maximum spirit"))
                     {
                         spirit += (int)val;
                         score += val * GetProfileOrFallbackWeight(weights, strictProfileMode, 4.5, "Spirit");

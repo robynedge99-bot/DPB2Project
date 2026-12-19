@@ -78,14 +78,23 @@ export function SchedulePage({
       ? "warn"
       : "ghost";
 
-  // Anchor timeline to UK midnight of the first window or ukNow
+  // Anchor timeline to Europe/London (UK) midnight of the first window or ukNow
   const dayStartMs = useMemo(() => {
     const refIso = windows[0]?.startUk || schedule?.ukNow;
     if (!refIso) return null;
     const d = new Date(refIso);
     if (isNaN(d.getTime())) return null;
-    const ukDateStr = d.toLocaleDateString("en-CA", { timeZone: "Europe/London" });
-    return new Date(`${ukDateStr}T00:00:00`).getTime();
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/London",
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }).formatToParts(d);
+    const h = Number(parts.find((p) => p.type === "hour")?.value ?? 0) % 24;
+    const m = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+    const s = Number(parts.find((p) => p.type === "second")?.value ?? 0);
+    return d.getTime() - ((h * 3600 + m * 60 + s) * 1000 + d.getMilliseconds());
   }, [windows, schedule?.ukNow]);
 
   return (

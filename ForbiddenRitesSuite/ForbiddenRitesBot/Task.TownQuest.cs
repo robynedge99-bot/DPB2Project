@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -33,7 +33,7 @@ using ForbiddenRitesSuite.Routine;
 
 namespace ForbiddenRitesSuite.Bot
 {
-    public sealed class TownQuestTask : ITask
+    public sealed partial class TownQuestTask : ITask
     {
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
         private readonly Stopwatch _atTargetSw = new Stopwatch();
@@ -55,82 +55,6 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly Dictionary<string, (string QuestSig, long UntilMs)> _npcNoPendingCooldowns =
             new Dictionary<string, (string QuestSig, long UntilMs)>(StringComparer.OrdinalIgnoreCase);
         private static readonly Stopwatch _npcNoPendingSw = Stopwatch.StartNew();
-
-        private static string NormalizeNpcKey(string npcName)
-        {
-            if (string.IsNullOrWhiteSpace(npcName))
-                return string.Empty;
-            int commaIdx = npcName.IndexOf(',');
-            string trimmed = commaIdx > 0 ? npcName.Substring(0, commaIdx) : npcName;
-            return trimmed.Trim();
-        }
-
-        public static string GetCurrentQuestTrackerSignature()
-        {
-            try
-            {
-                var texts = Poe2CampaignSpeedrunRouter.GetActiveQuestTrackerTexts();
-                if (texts == null || texts.Count == 0)
-                    return string.Empty;
-                return string.Join("|", texts.OrderBy(t => t, StringComparer.Ordinal));
-            }
-            catch
-            {
-                return string.Empty;
-            }
-        }
-
-        public static void ClearNpcNoPendingCooldownsForTests()
-        {
-            _npcNoPendingCooldowns.Clear();
-        }
-
-        public static void NotifyNpcHadNoPendingTopics(string npcName, string questSignature = "", long? nowMsOverride = null)
-        {
-            string key = NormalizeNpcKey(npcName);
-            if (string.IsNullOrEmpty(key))
-                return;
-            long nowMs = nowMsOverride ?? _npcNoPendingSw.ElapsedMilliseconds;
-            _npcNoPendingCooldowns[key] = (questSignature ?? string.Empty, nowMs + 600_000L);
-        }
-
-        public static bool IsNpcOnNoPendingTopicsCooldown(
-            string npcName,
-            bool hasFloatingIcon,
-            string currentQuestSignature,
-            long? nowMsOverride = null)
-        {
-            string key = NormalizeNpcKey(npcName);
-            if (string.IsNullOrEmpty(key))
-                return false;
-            if (!_npcNoPendingCooldowns.TryGetValue(key, out var entry))
-                return false;
-            long nowMs = nowMsOverride ?? _npcNoPendingSw.ElapsedMilliseconds;
-            if (nowMs >= entry.UntilMs)
-            {
-                _npcNoPendingCooldowns.Remove(key);
-                return false;
-            }
-            if (hasFloatingIcon && !string.Equals(entry.QuestSig, currentQuestSignature ?? string.Empty, StringComparison.Ordinal))
-                return false;
-            return true;
-        }
-
-        public static bool ShouldYieldToMapPortalReentry(
-            bool isEndgameHub,
-            bool isMapOpenedAndUnfinished,
-            bool hasActiveUncompletedPortal)
-        {
-            return isEndgameHub && (isMapOpenedAndUnfinished || hasActiveUncompletedPortal);
-        }
-
-        // Verified live in Clearfell Encampment (G1_town):
-        // Active RenlyIntro (IsTargetable=true): {260, 303}
-        // Active Una (IsTargetable=true): {374, 289}
-        // Active Clearfell Gate (IsTargetable=true): {453, 284}
-        private static readonly Vector2i RenlyPos = new Vector2i(260, 303);
-        private static readonly Vector2i UnaPos = new Vector2i(374, 289);
-        private static readonly Vector2i GatePos = new Vector2i(453, 284);
 
         public string Name => "TownQuestTask";
         public string Description => "Handles Act 1 Clearfell Encampment starter quest dialogs with Renly and Una and navigates to the Clearfell gate.";
@@ -164,16 +88,6 @@ namespace ForbiddenRitesSuite.Bot
         public void Stop() { }
         public MessageResult Message(Message message) => MessageResult.Unprocessed;
         public async Task<LogicResult> Logic(Logic logic) => LogicResult.Unprovided;
-
-        private static Npc FindActiveTownNpc(string nameSubstring)
-        {
-            return LokiPoe.ObjectManager.GetObjectsByType<Npc>()
-                .Where(n => n != null && n.IsValid && n.IsTargetable &&
-                            n.Name != null && n.Name.Contains(nameSubstring, StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(n => n.HasNpcFloatingIcon)
-                .ThenBy(n => n.Distance)
-                .FirstOrDefault();
-        }
 
         public async Task<bool> Run()
         {
@@ -1159,6 +1073,84 @@ namespace ForbiddenRitesSuite.Bot
                         PlayerMoverManager.Current?.MoveTowards(g3ExitHint);
                         await Coroutine.Sleep(50);
                         return true;
+                    }
+                }
+
+                // Act 6 All That Remains (G6_town) -> Corrupted Expanse (G6_1)
+                if (string.Equals(area.Id, "G6_town", StringComparison.OrdinalIgnoreCase) &&
+                    !targetWpAlreadyUnlocked)
+                {
+                    var g6Exit = LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
+                        .Where(t => t != null && t.IsValid && t.IsTargetable &&
+                                    ((t.Name ?? string.Empty).Contains("Corrupted Expanse", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(t.Destination?.Id, "G6_1", StringComparison.OrdinalIgnoreCase)))
+                        .OrderBy(t => t.Distance)
+                        .FirstOrDefault();
+
+                    if (g6Exit != null)
+                    {
+                        await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.WorldUi.IsOpened, 250, 1, "TownQuestTask.G6Exit");
+                        if (myPos.Distance(g6Exit.Position) > 16f)
+                        {
+                            if (!_townFastTravelLogSw.IsRunning || _townFastTravelLogSw.ElapsedMilliseconds >= 4000)
+                            {
+                                _townFastTravelLogSw.Restart();
+                                Log.InfoFormat("[TownQuestTask] Moving to All That Remains exit '{0}' at {1} (dist={2:F1})...",
+                                    g6Exit.Name, g6Exit.Position, g6Exit.Distance);
+                            }
+                            PlayerMoverManager.Current?.MoveTowards(g6Exit.Position);
+                            await Coroutine.Sleep(50);
+                            return true;
+                        }
+
+                        Log.InfoFormat("[TownQuestTask] Taking All That Remains exit '{0}'...", g6Exit.Name);
+                        bool interacted = await Coroutines.InteractWith(g6Exit, false);
+                        if ((!interacted || !g6Exit.IsHighlightable) && g6Exit.IsValid)
+                        {
+                            var rc = g6Exit.Components?.RenderComponent;
+                            float tx, ty, tz;
+                            if (rc != null && rc.InteractCenterWorld != Vector3.Zero)
+                            {
+                                tx = rc.InteractCenterWorld.X;
+                                ty = rc.InteractCenterWorld.Y;
+                                tz = rc.InteractCenterWorld.Z + 40f;
+                            }
+                            else
+                            {
+                                tx = g6Exit.Position.X * 10.869565f;
+                                ty = g6Exit.Position.Y * 10.869565f;
+                                tz = LokiPoe.ClientFunctions.GetHeightAt(g6Exit.Position.X, g6Exit.Position.Y) + 50f;
+                            }
+                            LokiPoe.ClientFunctions.WorldToScreen(tx, ty, tz, out int sx, out int sy);
+                            if (sx > 0 && sy > 0)
+                            {
+                                MouseManager.SetMousePosition(new Vector2i(sx, sy), false);
+                                await Coroutine.Sleep(90);
+                                MouseManager.ClickLMB(sx, sy);
+                            }
+                        }
+                        await Coroutine.Sleep(800);
+                        return true;
+                    }
+
+                    Vector2i? g6Hint = GetTownExitWalkHint(area.Id, act2Target?.AreaId);
+                    if (g6Hint.HasValue)
+                    {
+                        Vector2i walkDest = ExilePather.IsWalkable(g6Hint.Value)
+                            ? g6Hint.Value
+                            : ExilePather.FastWalkablePositionFor(g6Hint.Value, 30, true);
+                        if (walkDest != Vector2i.Zero && myPos.Distance(walkDest) > 25f && ExilePather.PathExistsBetween(myPos, walkDest))
+                        {
+                            if (!_townFastTravelLogSw.IsRunning || _townFastTravelLogSw.ElapsedMilliseconds >= 4000)
+                            {
+                                _townFastTravelLogSw.Restart();
+                                Log.InfoFormat("[TownQuestTask] All That Remains exit out of perception range; moving toward {0} (dist={1:F1})...",
+                                    walkDest, myPos.Distance(walkDest));
+                            }
+                            PlayerMoverManager.Current?.MoveTowards(walkDest);
+                            await Coroutine.Sleep(50);
+                            return true;
+                        }
                     }
                 }
 

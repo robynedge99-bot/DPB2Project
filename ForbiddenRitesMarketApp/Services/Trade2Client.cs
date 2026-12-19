@@ -49,6 +49,8 @@ namespace ForbiddenRitesMarketApp.Services
         private static readonly Regex FirstIntRegex = new(@"(\d+)", RegexOptions.Compiled);
 
         private readonly Trade2RateLimiter _limiter = new();
+        private readonly object _httpLock = new();
+        private HttpClient? _sharedHttp;
         private string _poeSessId = string.Empty;
         private string _cfClearance = string.Empty;
         private string _userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -61,26 +63,43 @@ namespace ForbiddenRitesMarketApp.Services
 
         public void UpdateSessionCookies(string poeSessId, string cfClearance = "", string userAgent = "")
         {
-            _poeSessId = poeSessId?.Trim() ?? string.Empty;
-            _cfClearance = cfClearance?.Trim() ?? string.Empty;
-            if (!string.IsNullOrWhiteSpace(userAgent))
-                _userAgent = userAgent.Trim();
+            lock (_httpLock)
+            {
+                _poeSessId = poeSessId?.Trim() ?? string.Empty;
+                _cfClearance = cfClearance?.Trim() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(userAgent))
+                    _userAgent = userAgent.Trim();
+                // Reset shared client so new cookies/UA take effect cleanly (socket pool stays healthy).
+                _sharedHttp = null;
+            }
         }
 
-        private HttpClient CreateHttpClient()
+        private HttpClient GetOrCreateHttpClient()
         {
-            var cookies = new CookieContainer();
-            var uri = new Uri("https://www.pathofexile.com");
-            if (!string.IsNullOrWhiteSpace(_poeSessId))
-                cookies.Add(uri, new Cookie("POESESSID", _poeSessId));
-            if (!string.IsNullOrWhiteSpace(_cfClearance))
-                cookies.Add(uri, new Cookie("cf_clearance", _cfClearance));
+            lock (_httpLock)
+            {
+                if (_sharedHttp != null)
+                    return _sharedHttp;
 
-            var handler = new HttpClientHandler { UseCookies = true, CookieContainer = cookies };
-            var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd(_userAgent);
-            client.DefaultRequestHeaders.Add("X-Requested-With", "XMLHttpRequest");
-            return client;
+                var cookies = new CookieContainer();
+                var uri = new Uri("https://www.pathofexile.com");
+                if (!string.IsNullOrWhiteSpace(_poeSessId))
+                    cookies.Add(uri, new Cookie("POESESSID", _poeSessId));
+                if (!string.IsNullOrWhiteSpace(_cfClearance))
+                    cookies.Add(uri, new Cookie("cf_clearance", _cfClearance));
+
+                var handler = new SocketsHttpHandler
+                {
+                    UseCookies = true,
+                    CookieContainer = cookies,
+                    PooledConnectionLifetime = TimeSpan.FromMinutes(10)
+                };
+                var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+                client.DefaultRequestHeaders.UserAgent.ParseAdd(_userAgent);
+                client.DefaultRequestHeaders.Add("X-Requested-With", "XMLHttpRequest");
+                _sharedHttp = client;
+                return client;
+            }
         }
 
         public async Task<Trade2SearchResponse> SearchSecurableAsync(
@@ -122,7 +141,7 @@ namespace ForbiddenRitesMarketApp.Services
                 await _limiter.WaitTurnAsync("trade-search-request-limit", ct);
             }
 
-            using var client = CreateHttpClient();
+            var client = GetOrCreateHttpClient();
             string url = $"https://www.pathofexile.com/api/trade2/search/poe2/{Uri.EscapeDataString(league)}";
             using var content = new StringContent(payload.ToString(Formatting.None), Encoding.UTF8, "application/json");
             using var resp = await client.PostAsync(url, content, ct);
@@ -160,7 +179,7 @@ namespace ForbiddenRitesMarketApp.Services
             if (ids.Count > 0)
             {
                 await _limiter.WaitTurnAsync("trade-fetch-request-limit", ct);
-                using var client = CreateHttpClient();
+                var client = GetOrCreateHttpClient();
                 string url = $"https://www.pathofexile.com/api/trade2/fetch/{string.Join(",", ids)}?query={Uri.EscapeDataString(search.QueryId)}";
                 using var resp = await client.GetAsync(url, ct);
                 _limiter.RecordResponse("trade-fetch-request-limit", resp.Headers, (int)resp.StatusCode);
@@ -871,7 +890,7 @@ namespace ForbiddenRitesMarketApp.Services
 
             await _limiter.WaitTurnAsync("trade-search-request-limit", ct);
 
-            using var client = CreateHttpClient();
+            var client = GetOrCreateHttpClient();
             string url = $"https://www.pathofexile.com/api/trade2/search/poe2/{Uri.EscapeDataString(league)}";
             using var content = new StringContent(payload.ToString(Formatting.None), Encoding.UTF8, "application/json");
             using var resp = await client.PostAsync(url, content, ct);
@@ -956,7 +975,7 @@ namespace ForbiddenRitesMarketApp.Services
             var idList = itemIds.Take(maxToFetch).ToList();
             if (idList.Count == 0) return results;
 
-            using var client = CreateHttpClient();
+            var client = GetOrCreateHttpClient();
             for (int i = 0; i < idList.Count; i += 10)
             {
                 var batch = idList.Skip(i).Take(10).ToList();

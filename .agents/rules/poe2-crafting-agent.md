@@ -21,3 +21,9 @@ Whenever the user asks how to craft or improve a Path of Exile 2 item, audits st
 4. **Campaign Weak-Slot Self-Upgrade Crafting & Loot Alignment**:
    - Never gate all self-upgrade crafting strictly behind Endgame (`inEndgameHubActive`, `ItemLevel >= 79/80`, `>= 5` maps, or `>= 6` `CRAFT` items) or let `RushObjectives` (`<= 22f` / `isRushPastLv18`) starve weak campaign slots of Rare upgrades or Normal/Magic crafting bases.
    - Keep `IsWeakSlotCandidateForCampaign` / `IsCampaignWeakSlotCraftCandidate` aligned across `ShouldPickUpItem`, `ShouldLootItem`, `IsWorthKeepingForCraft`, and `TryExecuteBatchedStashCraftingPassAsync` (which must also run in campaign towns, not only when `inEndgameHubActive` is `true`).
+
+5. **PoE2 `1.0` Endgame Staff, Fracture & Jewel Crafting Invariants**:
+   - **Weapon-Granted Skill 5-Linking**: Use **`Perfect Jeweller's Orb`** directly on a `Rending Staff` to 5-socket granted `Level 18 Soulrend` (`Perfect Flux` does **not** add sockets).
+   - **Fractured Quality Essence Exclusion**: Fractured items **cannot** use Quality Essences to reach `40%` quality.
+   - **Socket-Bound Rune Whittling Trap (`Thrud's Might`)**: Socket-bound runes (e.g., `Thrud's Might` for `+6 Chaos Spells`) cannot be unsocketed and risk rolling high-iLvl Mana Regen that blocks safe `Omen of Whittling` on lower-level mods (like `Wither Magnitude`). Start endgame Rending Staves on **Exceptional** bases (extra sockets for `+1 Spells` + `Aldur's Legacy`), use a normal `Regal` for whittle safety, and strip unwanted `Spirit` with `Omen of Light`.
+   - **Jewel Mod Efficiency**: Deprioritize `Cast Speed` on Jewels (low roll efficiency); prioritize `Wither Magnitude`, `Spell/Chaos Damage`, `increased ES`, and `double gain` / recover-on-kill Sapphire jewels for self-use and profit-stop listing.

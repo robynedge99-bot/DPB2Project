@@ -160,10 +160,26 @@ namespace ForbiddenRitesMarketApp.Models
         public string WantCurrency { get; set; } = string.Empty;
         public double GiveAmount { get; set; }
         public double ExpectedReceiveAmount { get; set; }
+        // Exact BotBridge / MarketBridgeService CurrencyArbitrageOrder schema properties
+        public int HaveQuantity
+        {
+            get => (int)Math.Round(GiveAmount);
+            set { if (value > 0) GiveAmount = value; }
+        }
+        public int WantQuantity
+        {
+            get => (int)Math.Round(ExpectedReceiveAmount);
+            set { if (value > 0) ExpectedReceiveAmount = value; }
+        }
         public double BidRate { get; set; }
         public double AskRate { get; set; }
         public double SpreadPct { get; set; }
         public double NetProfitEx { get; set; }
+        public double ExpectedProfitEx
+        {
+            get => NetProfitEx;
+            set { if (Math.Abs(value) > 1e-9) NetProfitEx = value; }
+        }
         public double ProfitMarginPct { get; set; }
         public int GoldFee { get; set; }
         public double ProfitPer1kGold { get; set; }
@@ -178,14 +194,34 @@ namespace ForbiddenRitesMarketApp.Models
     public sealed class ProfitLedgerEntry
     {
         public string EntryId { get; set; } = Guid.NewGuid().ToString("N");
+        public string OrderId { get; set; } = string.Empty;
         public string Kind { get; set; } = "Flip";
         public string ItemOrPair { get; set; } = string.Empty;
         public double CostEx { get; set; }
         public double RevenueEx { get; set; }
+        public double ExpectedRevenueEx
+        {
+            get => RevenueEx;
+            set { if (Math.Abs(value) > 1e-9) RevenueEx = value; }
+        }
         public double NetProfitEx { get; set; }
+        public double RealizedProfitEx
+        {
+            get => NetProfitEx;
+            set { if (Math.Abs(value) > 1e-9) NetProfitEx = value; }
+        }
         public int GoldSpent { get; set; }
         public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
         public string Notes { get; set; } = string.Empty;
+    }
+
+    public sealed class ProfitLedgerEnvelope
+    {
+        public double TotalRealizedProfitEx { get; set; }
+        public double TotalExpectedProfitEx { get; set; }
+        public int TotalGoldSpent { get; set; }
+        public int EntryCount { get; set; }
+        public List<ProfitLedgerEntry> Entries { get; set; } = new();
     }
 
     public sealed class Trade2ListingItem

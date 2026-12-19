@@ -4,7 +4,6 @@ extracted/
 inputs/
 
 # External / nested repositories
-DPBMcpEval/
 MP2-Bot-DPB-POE2/
 
 # Local captures, logs, evidence, and scratch data
@@ -17,7 +16,6 @@ reconstruction/
 reports/
 scratch/
 tools/
-tests/
 INVESTIGATION_LEDGER.md
 TEST_READY.md
 
@@ -28,6 +26,7 @@ TEST_READY.md
 *.dll
 *.exe
 *.pdb
+*.baml
 *.zip
 *.7z
 

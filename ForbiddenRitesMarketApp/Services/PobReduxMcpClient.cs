@@ -56,6 +56,7 @@ namespace ForbiddenRitesMarketApp.Services
         private readonly HttpClient _http;
         private readonly string _endpoint;
         private readonly Func<string?> _tokenProvider;
+        private readonly SemaphoreSlim _simLock = new(1, 1);
         private string _sessionId = string.Empty;
         private int _rpcId;
 
@@ -137,67 +138,75 @@ namespace ForbiddenRitesMarketApp.Services
             if (candidates == null || candidates.Count == 0)
                 return 0;
 
-            if (!await EnsureConnectedAsync())
-                return 0;
-
-            var targets = candidates
-                .Where(c => c.PassesConstraints)
-                .Take(maxToSimulate)
-                .ToList();
-
-            if (targets.Count == 0)
-                return 0;
-
-            string label = "marketapp_sim";
-            var cp = await CallToolAsync("checkpoint", new { label });
-            if (cp == null)
-                return 0;
-
-            var baseSummary = await CallToolAsync("build_summary", new { });
-            double baseMinionDps = baseSummary?["minionDPS"]?.Value<double>() ?? 0.0;
-
-            int simulated = 0;
-            foreach (var c in targets)
+            await _simLock.WaitAsync().ConfigureAwait(false);
+            try
             {
-                try
+                if (!await EnsureConnectedAsync())
+                    return 0;
+
+                var targets = candidates
+                    .Where(c => c.PassesConstraints)
+                    .Take(maxToSimulate)
+                    .ToList();
+
+                if (targets.Count == 0)
+                    return 0;
+
+                string label = "marketapp_sim";
+                var cp = await CallToolAsync("checkpoint", new { label });
+                if (cp == null)
+                    return 0;
+
+                var baseSummary = await CallToolAsync("build_summary", new { });
+                double baseMinionDps = baseSummary?["minionDPS"]?.Value<double>() ?? 0.0;
+
+                int simulated = 0;
+                foreach (var c in targets)
                 {
-                    string pobSlot = MapSlotToPob(c.SlotName);
-                    string rawText = BuildRawItemText(c.Listing);
-                    var equip = await CallToolAsync("equip_item_raw", new { slot = pobSlot, item_text = rawText });
-                    if (equip?["ok"]?.Value<bool>() == true)
+                    try
                     {
-                        var delta = equip["delta"] as JObject;
-                        double dpsDelta = delta?["CombinedDPS"]?.Value<double>() ?? 0.0;
-                        if (Math.Abs(dpsDelta) < 0.01)
-                            dpsDelta = delta?["FullDPS"]?.Value<double>() ?? 0.0;
-
-                        double minionPct = 0.0;
-                        if (Math.Abs(dpsDelta) < 0.01 && baseMinionDps > 0.0)
+                        string pobSlot = MapSlotToPob(c.SlotName);
+                        string rawText = BuildRawItemText(c.Listing);
+                        var equip = await CallToolAsync("equip_item_raw", new { slot = pobSlot, item_text = rawText });
+                        if (equip?["ok"]?.Value<bool>() == true)
                         {
-                            var afterSummary = await CallToolAsync("build_summary", new { });
-                            double afterMinion = afterSummary?["minionDPS"]?.Value<double>() ?? baseMinionDps;
-                            minionPct = ((afterMinion - baseMinionDps) / baseMinionDps) * 100.0;
-                        }
+                            var delta = equip["delta"] as JObject;
+                            double dpsDelta = delta?["CombinedDPS"]?.Value<double>() ?? 0.0;
+                            if (Math.Abs(dpsDelta) < 0.01)
+                                dpsDelta = delta?["FullDPS"]?.Value<double>() ?? 0.0;
 
-                        c.PobSummary = FormatPobDelta(delta, dpsDelta, minionPct);
-                        simulated++;
+                            double minionPct = 0.0;
+                            if (Math.Abs(dpsDelta) < 0.01 && baseMinionDps > 0.0)
+                            {
+                                var afterSummary = await CallToolAsync("build_summary", new { });
+                                double afterMinion = afterSummary?["minionDPS"]?.Value<double>() ?? baseMinionDps;
+                                minionPct = ((afterMinion - baseMinionDps) / baseMinionDps) * 100.0;
+                            }
+
+                            c.PobSummary = FormatPobDelta(delta, dpsDelta, minionPct);
+                            simulated++;
+                        }
+                        else
+                        {
+                            c.PobSummary = "Sim err";
+                        }
                     }
-                    else
+                    catch
                     {
                         c.PobSummary = "Sim err";
                     }
+                    finally
+                    {
+                        await CallToolAsync("rollback", new { label });
+                    }
                 }
-                catch
-                {
-                    c.PobSummary = "Sim err";
-                }
-                finally
-                {
-                    await CallToolAsync("rollback", new { label });
-                }
-            }
 
-            return simulated;
+                return simulated;
+            }
+            finally
+            {
+                _simLock.Release();
+            }
         }
 
         private async Task<JToken?> CallToolAsync(string toolName, object arguments)
@@ -226,7 +235,8 @@ namespace ForbiddenRitesMarketApp.Services
                 if (!resp.IsSuccessStatusCode)
                 {
                     bool isSessionHttpExpiry = resp.StatusCode == HttpStatusCode.BadRequest ||
-                                               resp.StatusCode == HttpStatusCode.NotFound;
+                                               resp.StatusCode == HttpStatusCode.NotFound ||
+                                               resp.StatusCode == HttpStatusCode.Unauthorized;
                     _sessionId = string.Empty;
                     if (isSessionHttpExpiry && attempt == 0)
                         continue;
@@ -435,19 +445,27 @@ namespace ForbiddenRitesMarketApp.Services
                 sb.AppendLine(item.Name);
             sb.AppendLine(!string.IsNullOrWhiteSpace(item.TypeLine) ? item.TypeLine : item.BaseType);
 
-            if (quality > 0) sb.AppendLine($"Quality: +{quality}%");
-            if (!string.IsNullOrWhiteSpace(physDamage)) sb.AppendLine($"Physical Damage: {physDamage}");
-            if (!string.IsNullOrWhiteSpace(elemDamage)) sb.AppendLine($"Elemental Damage: {elemDamage}");
-            if (physDps > 0) sb.AppendLine($"Physical DPS: {physDps:0.##}");
-            if (elemDps > 0) sb.AppendLine($"Elemental DPS: {elemDps:0.##}");
-            if (!string.IsNullOrWhiteSpace(critChance)) sb.AppendLine($"Critical Hit Chance: {critChance}");
-            if (!string.IsNullOrWhiteSpace(aps)) sb.AppendLine($"Attacks per Second: {aps}");
-            if (item.BaseArmour > 0) sb.AppendLine($"Armour: {item.BaseArmour}");
-            if (item.BaseEvasion > 0) sb.AppendLine($"Evasion: {item.BaseEvasion}");
-            if (item.BaseEnergyShield > 0) sb.AppendLine($"Energy Shield: {item.BaseEnergyShield}");
+            bool hasStats = quality > 0 || !string.IsNullOrWhiteSpace(physDamage) || !string.IsNullOrWhiteSpace(elemDamage) ||
+                            physDps > 0 || elemDps > 0 || !string.IsNullOrWhiteSpace(critChance) || !string.IsNullOrWhiteSpace(aps) ||
+                            item.BaseArmour > 0 || item.BaseEvasion > 0 || item.BaseEnergyShield > 0;
+            if (hasStats)
+            {
+                sb.AppendLine("--------");
+                if (quality > 0) sb.AppendLine($"Quality: +{quality}%");
+                if (!string.IsNullOrWhiteSpace(physDamage)) sb.AppendLine($"Physical Damage: {physDamage}");
+                if (!string.IsNullOrWhiteSpace(elemDamage)) sb.AppendLine($"Elemental Damage: {elemDamage}");
+                if (physDps > 0) sb.AppendLine($"Physical DPS: {physDps:0.##}");
+                if (elemDps > 0) sb.AppendLine($"Elemental DPS: {elemDps:0.##}");
+                if (!string.IsNullOrWhiteSpace(critChance)) sb.AppendLine($"Critical Hit Chance: {critChance}");
+                if (!string.IsNullOrWhiteSpace(aps)) sb.AppendLine($"Attacks per Second: {aps}");
+                if (item.BaseArmour > 0) sb.AppendLine($"Armour: {item.BaseArmour}");
+                if (item.BaseEvasion > 0) sb.AppendLine($"Evasion: {item.BaseEvasion}");
+                if (item.BaseEnergyShield > 0) sb.AppendLine($"Energy Shield: {item.BaseEnergyShield}");
+            }
 
             if (item.ReqLevel > 0 || item.ReqStr > 0 || item.ReqDex > 0 || item.ReqInt > 0)
             {
+                sb.AppendLine("--------");
                 sb.AppendLine("Requirements:");
                 if (item.ReqLevel > 0) sb.AppendLine($"Level: {item.ReqLevel}");
                 if (item.ReqStr > 0) sb.AppendLine($"Str: {item.ReqStr}");
@@ -455,14 +473,29 @@ namespace ForbiddenRitesMarketApp.Services
                 if (item.ReqInt > 0) sb.AppendLine($"Int: {item.ReqInt}");
             }
 
-            if (!string.IsNullOrWhiteSpace(sockets)) sb.AppendLine($"Sockets: {sockets}");
-            if (itemLevel > 0) sb.AppendLine($"Item Level: {itemLevel}");
+            if (!string.IsNullOrWhiteSpace(sockets))
+            {
+                sb.AppendLine("--------");
+                sb.AppendLine($"Sockets: {sockets}");
+            }
+            if (itemLevel > 0)
+            {
+                sb.AppendLine("--------");
+                sb.AppendLine($"Item Level: {itemLevel}");
+            }
 
-            foreach (string mod in remainingMods)
-                sb.AppendLine(mod);
+            if (remainingMods.Count > 0)
+            {
+                sb.AppendLine("--------");
+                foreach (string mod in remainingMods)
+                    sb.AppendLine(mod);
+            }
 
             if (item.Corrupted)
+            {
+                sb.AppendLine("--------");
                 sb.AppendLine("Corrupted");
+            }
 
             return sb.ToString();
         }

@@ -292,11 +292,24 @@ export function LayoutShell({
               <Button tone="primary" size="sm" onClick={() => onControl("restart-dpb2")}>
                 <RotateCcw className="h-3.5 w-3.5" /> Restart DPB2
               </Button>
-              <Button tone="crimson" size="sm" onClick={() => onControl("restart-all")}>
+              <Button
+                tone="crimson"
+                size="sm"
+                onClick={() => {
+                  if (window.confirm("Restart both PathOfExile.exe and DreamPoeBot.exe?")) {
+                    onControl("restart-all");
+                  }
+                }}
+              >
                 Restart All
               </Button>
-              <Button tone="ghost" size="sm" onClick={() => onControl("resume")}>
-                <ShieldCheck className="h-3.5 w-3.5" /> Auto-Heal
+              <Button
+                tone={status?.autoHealingPaused ? "amber" : "ghost"}
+                size="sm"
+                onClick={() => onControl(status?.autoHealingPaused ? "resume" : "pause")}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {status?.autoHealingPaused ? "Resume Heal" : "Pause Heal"}
               </Button>
             </div>
           </div>

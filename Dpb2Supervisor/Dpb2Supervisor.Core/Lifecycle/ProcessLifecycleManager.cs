@@ -31,6 +31,16 @@ public sealed class ProcessLifecycleManager
     public bool IsDpbRunning() =>
         _processes.IsRunning(Path.GetFileNameWithoutExtension(_config.Dpb2ExeName));
 
+    public bool IsPobReduxRunning() => _processes.IsRunning("pob-redux");
+
+    public bool IsMarketAppRunning()
+    {
+        string procName = !string.IsNullOrWhiteSpace(_config.MarketAppExePath)
+            ? Path.GetFileNameWithoutExtension(_config.MarketAppExePath)
+            : "ForbiddenRitesMarketApp";
+        return _processes.IsRunning(procName);
+    }
+
     public bool IsConflictingExternalCrafterRunning() =>
         _processes.IsRunning("EconCrafter");
 
@@ -165,6 +175,11 @@ public sealed class ProcessLifecycleManager
 
     public void EnsureMarketAppRunning()
     {
+        if (!_config.AutoLaunchMarketApp)
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(_config.MarketAppExePath) || !File.Exists(_config.MarketAppExePath))
         {
             return;

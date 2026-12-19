@@ -792,6 +792,72 @@ namespace ForbiddenRitesSuite.Bot
             return true;
         }
 
+        public static ushort ResolveClassStartNodeId(
+            System.Collections.Generic.IReadOnlyDictionary<ushort, DreamPoeBot.Loki.RemoteMemoryObjects.ServerData.PassiveSkillGraphNode> graph,
+            string className)
+        {
+            if (graph == null || graph.Count == 0)
+                return 0;
+
+            var idMap = new System.Collections.Generic.Dictionary<ushort, string>(graph.Count);
+            foreach (var kvp in graph)
+            {
+                if (kvp.Value != null)
+                    idMap[kvp.Key] = kvp.Value.Id ?? string.Empty;
+            }
+            return ResolveClassStartNodeIdFromIds(idMap, className);
+        }
+
+        public static ushort ResolveClassStartNodeIdFromIds(
+            System.Collections.Generic.IReadOnlyDictionary<ushort, string> idByGraphId,
+            string className)
+        {
+            if (idByGraphId == null || idByGraphId.Count == 0)
+                return 0;
+
+            string target = (className ?? string.Empty).Trim().ToLowerInvariant();
+            string[] candidates = target switch
+            {
+                "sorceress" => new[] { "sorceress", "witch" },
+                "witch" => new[] { "witch", "sorceress" },
+                "ranger" => new[] { "ranger", "huntress" },
+                "huntress" => new[] { "huntress", "ranger" },
+                "monk" => new[] { "monk" },
+                "mercenary" => new[] { "mercenary" },
+                "warrior" => new[] { "warrior" },
+                "druid" => new[] { "druid", "witch" },
+                _ => new[] { target, "witch" }
+            };
+
+            foreach (var cand in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(cand)) continue;
+                foreach (var kvp in idByGraphId)
+                {
+                    if (string.Equals(kvp.Value, cand, StringComparison.OrdinalIgnoreCase))
+                        return kvp.Key;
+                }
+            }
+
+            if (idByGraphId.ContainsKey(54447))
+                return 54447;
+
+            return 0;
+        }
+
+        public static System.Collections.Generic.IReadOnlyCollection<uint> GetNativeAllocatedAtlasPassiveIds()
+        {
+            try
+            {
+                var ids = LokiPoe.InstanceInfo.AtlasPassiveSkillIds;
+                if (ids != null)
+                    return ids;
+            }
+            catch { }
+
+            return Array.Empty<uint>();
+        }
+
         private static System.Reflection.MethodInfo _cachedAtlasChooseInternalMi;
         private static bool _atlasChooseInternalSearched;
 
@@ -1892,23 +1958,12 @@ namespace ForbiddenRitesSuite.Bot
             if (allocatedIds.Count == 0)
                 return offPath;
 
-            // Find Witch/Sorceress start node (54447) or fall back to any allocated root node
+            // Resolve class-specific start node from active BuildProfile (falling back to Witch 54447)
             var desiredIds = new System.Collections.Generic.HashSet<ushort>();
-            if (graph.ContainsKey(54447))
-            {
-                desiredIds.Add(54447);
-            }
-            else
-            {
-                foreach (var n in graph.Values)
-                {
-                    if (n != null && string.Equals(n.Id, "witch", StringComparison.OrdinalIgnoreCase))
-                    {
-                        desiredIds.Add(n.PassiveSkillGraphId);
-                        break;
-                    }
-                }
-            }
+            string activeClass = Poe2BuildProfileEngine.GetActiveBuildProfile()?.Class ?? "Witch";
+            ushort resolvedStartId = ResolveClassStartNodeId(graph, activeClass);
+            if (resolvedStartId != 0)
+                desiredIds.Add(resolvedStartId);
 
             if (desiredIds.Count == 0)
                 return offPath;

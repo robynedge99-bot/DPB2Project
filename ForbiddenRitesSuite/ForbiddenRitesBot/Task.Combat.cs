@@ -376,29 +376,33 @@ namespace ForbiddenRitesSuite.Bot
                     return false;
             }
 
-            // Mid-Combat Boss Arena Mechanism Check (The Prisoner in Solitary Confinement):
+            // Mid-Combat Boss Arena Mechanism Check (The Prisoner in Solitary Confinement, Act 4 G4_):
             // At ~50%, ~25%, and ~10% HP (or whenever actively regenerating up to ~80%), impale The Prisoner with a targetable Ballista!
             string prisonerName = null;
             float prisonerHp = 0f;
             long nowBallistaMs = _ballistaClockSw.ElapsedMilliseconds;
-            foreach (var m in LokiPoe.ObjectManager.GetObjectsByType<Monster>())
+            string combatAreaId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
+            if (combatAreaId.StartsWith("G4_", StringComparison.OrdinalIgnoreCase))
             {
-                try
+                foreach (var m in LokiPoe.ObjectManager.GetObjectsByType<Monster>())
                 {
-                    if (m != null && m.IsValid && m.IsAliveHostile && m.Rarity == Rarity.Unique &&
-                        m.Name != null && m.Name.Contains("Prisoner", StringComparison.OrdinalIgnoreCase))
+                    try
                     {
-                        prisonerName = m.Name;
-                        prisonerHp = m.HealthPercent;
-                        if (prisonerHp > _lastPrisonerHp + 0.15f)
-                            _prisonerRegenWindowUntilMs = nowBallistaMs + 5000L;
-                        else if (prisonerHp < _lastPrisonerHp - 0.5f)
-                            _prisonerRegenWindowUntilMs = 0;
-                        _lastPrisonerHp = prisonerHp;
-                        break;
+                        if (m != null && m.IsValid && m.IsAliveHostile && m.Rarity == Rarity.Unique &&
+                            m.Name != null && m.Name.Contains("Prisoner", StringComparison.OrdinalIgnoreCase))
+                        {
+                            prisonerName = m.Name;
+                            prisonerHp = m.HealthPercent;
+                            if (prisonerHp > _lastPrisonerHp + 0.15f)
+                                _prisonerRegenWindowUntilMs = nowBallistaMs + 5000L;
+                            else if (prisonerHp < _lastPrisonerHp - 0.5f)
+                                _prisonerRegenWindowUntilMs = 0;
+                            _lastPrisonerHp = prisonerHp;
+                            break;
+                        }
                     }
+                    catch (Exception ex) when (ex is InvalidDataException || ex is NullReferenceException) { continue; }
                 }
-                catch (Exception ex) when (ex is InvalidDataException || ex is NullReferenceException) { continue; }
             }
 
             bool useBallistaPromptActive = prisonerName != null &&

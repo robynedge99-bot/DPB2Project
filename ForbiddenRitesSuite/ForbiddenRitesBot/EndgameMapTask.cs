@@ -149,9 +149,16 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
-        private static bool IsActualMapBoss(Monster m)
+        public static bool IsActualMapBoss(Monster m)
         {
             if (m == null) return false;
+            try
+            {
+                if (m.IsMapBoss)
+                    return true;
+            }
+            catch { }
+
             string meta = m.Metadata ?? string.Empty;
             return !meta.Contains("Exile", StringComparison.OrdinalIgnoreCase) &&
                    !meta.Contains("Delirium", StringComparison.OrdinalIgnoreCase) &&
@@ -159,6 +166,59 @@ namespace ForbiddenRitesSuite.Bot
                    !meta.Contains("Breach", StringComparison.OrdinalIgnoreCase) &&
                    !meta.Contains("Abyss", StringComparison.OrdinalIgnoreCase) &&
                    !meta.Contains("Essence", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool TryReadCurrentBreachEncounter(out int activeBars, out int chargePct, out string waves)
+        {
+            activeBars = 0;
+            chargePct = 0;
+            waves = string.Empty;
+            try
+            {
+                if (!LokiPoe.IsInGame)
+                    return false;
+                var containerProp = typeof(LokiPoe.InGameState.EncounterDisplayUi).GetProperty("ContainerElement", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+                    ?? typeof(LokiPoe.InGameState.EncounterDisplayUi).GetProperty("EncounterDisplayContainerElement", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                if (containerProp?.GetValue(null) is DreamPoeBot.Loki.Elements.EncounterDisplayContainerElement enc && enc.IsVisible)
+                {
+                    var bars = enc.BreachActiveBars;
+                    activeBars = bars?.Count ?? 0;
+                    if (bars != null && bars.Count > 0)
+                        chargePct = (int)Math.Round((double)bars[0].FillPct);
+                    waves = enc.BreachWaves ?? string.Empty;
+                    return activeBars > 0 || !string.IsNullOrEmpty(waves) || chargePct > 0;
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool IsCurrentAreaAbyss()
+        {
+            try { return LokiPoe.IsInGame && LokiPoe.CurrentWorldArea?.IsAbyssArea == true; }
+            catch { return false; }
+        }
+
+        public static bool TryReturnViaNativeDestination()
+        {
+            try
+            {
+                if (!LokiPoe.IsInGame)
+                    return false;
+                var dest = LokiPoe.InGameState.ReturnDestination;
+                if (dest == ReturnDestination.None)
+                    return false;
+                var text = dest.ToString();
+                if (text.Contains("Ship", StringComparison.OrdinalIgnoreCase))
+                    return LokiPoe.InGameState.ReturnToShip();
+                if (text.Contains("Surface", StringComparison.OrdinalIgnoreCase))
+                    return LokiPoe.InGameState.ReturnToSurface();
+            }
+            catch { }
+            return false;
         }
 
         public async Task<bool> Run()
@@ -221,6 +281,8 @@ namespace ForbiddenRitesSuite.Bot
                 }
 
                 if (!area.IsTown && !area.IsHideoutArea &&
+                    !FarmFallbackCoordinator.IsFarmModeActive &&
+                    !(ForbiddenRitesSettings.Instance?.EnableDedicatedFarm ?? false) &&
                     AtlasProgressionService.IsEndgameUnlocked())
                 {
                     SetBossBeelineActive(false);

@@ -26,10 +26,10 @@ public sealed record PlayScheduleStatus(
 /// </summary>
 public sealed class PlayScheduler
 {
-    private readonly PlayScheduleConfig _config;
+    private PlayScheduleConfig _config;
     private readonly Func<DateTimeOffset> _utcNowProvider;
     private readonly Random _random;
-    private readonly TimeZoneInfo _ukTimeZone;
+    private TimeZoneInfo _ukTimeZone;
     private readonly object _lock = new();
     private readonly Dictionary<DateOnly, List<(PlayScheduleState State, DateTimeOffset Start, DateTimeOffset End)>> _dailyCache = new();
 
@@ -42,6 +42,17 @@ public sealed class PlayScheduler
         _utcNowProvider = utcNowProvider ?? (() => DateTimeOffset.UtcNow);
         _random = random ?? Random.Shared;
         _ukTimeZone = ResolveTimeZone(config.TimeZoneId);
+    }
+
+    public void Reconfigure(PlayScheduleConfig config)
+    {
+        if (config == null) return;
+        lock (_lock)
+        {
+            _config = config;
+            _ukTimeZone = ResolveTimeZone(config.TimeZoneId);
+            _dailyCache.Clear();
+        }
     }
 
     public PlayScheduleStatus GetStatus()

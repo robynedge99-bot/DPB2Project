@@ -316,7 +316,7 @@ namespace ForbiddenRitesMarketApp.Services
                 string pluginDir = Path.Combine(dir.FullName, "DPB2_Live", "Plugins", "ForbiddenRitesBot");
                 Directory.CreateDirectory(pluginDir);
                 string targetPath = Path.Combine(pluginDir, "LiveCurrencyRates.json");
-                string tempPath = targetPath + ".tmp";
+                string tempPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
 
                 var payload = new
                 {

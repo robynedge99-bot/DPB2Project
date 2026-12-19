@@ -58,9 +58,13 @@ export interface SessionMetricsSnapshot {
 export interface HealthSnapshot {
   timestampUtc: string;
   inGame: boolean;
+  isInLoginScreen?: boolean;
+  isCreateCharacterStateActive?: boolean;
   isSelectCharacterStateActive: boolean;
   isAreaLoadingStateActive: boolean;
   isLoadingStateActive: boolean;
+  isReturnToTownButtonShowing?: boolean;
+  lastDeathSummary?: string | null;
   processHookEnabled: boolean;
   botRunning: boolean;
   activeBot: string;
@@ -92,11 +96,22 @@ export interface HealthSnapshot {
   targetTierRange: string;
   currentAtlasGoal: string;
   activeEndgameQuests: string[];
+  monstersRemaining?: number;
+  deliriumActive?: boolean;
+  deliriumBossRushActive?: boolean;
+  mapPoiSummary?: string;
+  coreAtlasPointsAllocated?: number;
+  curFps?: number;
+  curFrameTime?: number;
+  curLatency?: number;
+  energyShieldRegen?: number;
 }
 
 export interface SupervisorStatus {
   poeRunning: boolean;
   dpbRunning: boolean;
+  pobReduxRunning?: boolean;
+  marketAppRunning?: boolean;
   recentCrashCount: number;
   recentDeathCount: number;
   activeLogFile?: string | null;
@@ -114,7 +129,7 @@ export interface ScheduleWindow {
 }
 
 export interface ScheduleStatus {
-  state: "Playing" | "Break" | "Sleep" | string;
+  state: "Playing" | "Break" | "Sleeping" | string;
   mode: "Auto" | "ForcePlay" | "ForceSleep" | string;
   ukNow: string;
   ukTimeZoneId: string;

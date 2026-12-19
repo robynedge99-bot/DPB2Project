@@ -141,7 +141,10 @@ export function LiveRadarPage({ active }: { active: boolean }) {
     if (!active || !tabVisible) return;
 
     let cancelled = false;
+    let inFlight = false;
     const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const res = await fetch("/api/radar/live", { cache: "no-store" });
         if (cancelled) return;
@@ -159,10 +162,12 @@ export function LiveRadarPage({ active }: { active: boolean }) {
           void fetchStaticMap();
         } else if (!data.inGame && loadedAreaHashRef.current !== 0) {
           loadedAreaHashRef.current = 0;
-          setStaticData(data);
+          setStaticData({ available: data.available, inGame: false });
         }
       } catch {
         if (!cancelled) setLastPollError(true);
+      } finally {
+        inFlight = false;
       }
     };
 
@@ -618,27 +623,33 @@ export function LiveRadarPage({ active }: { active: boolean }) {
     renderTick,
   ]);
 
-  // Mouse handlers: wheel zoom, drag pan, hover tooltip
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const rect = e.currentTarget.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-    const cam = cameraRef.current;
-    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-    const nextZoom = Math.max(0.25, Math.min(12, cam.zoom * factor));
+  // Non-passive wheel zoom handler so preventDefault() stops page scrolling cleanly.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const cam = cameraRef.current;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const nextZoom = Math.max(0.25, Math.min(12, cam.zoom * factor));
 
-    if (!centerOnPlayer) {
-      const halfW = canvasSize.width / 2;
-      const halfH = canvasSize.height / 2;
-      const wx = cam.x + (mx - halfW) / cam.zoom;
-      const wy = cam.y + (my - halfH) / cam.zoom;
-      cam.x = wx - (mx - halfW) / nextZoom;
-      cam.y = wy - (my - halfH) / nextZoom;
-    }
-    cam.zoom = nextZoom;
-    bumpRender();
-  };
+      if (!centerOnPlayer) {
+        const halfW = canvasSize.width / 2;
+        const halfH = canvasSize.height / 2;
+        const wx = cam.x + (mx - halfW) / cam.zoom;
+        const wy = cam.y + (my - halfH) / cam.zoom;
+        cam.x = wx - (mx - halfW) / nextZoom;
+        cam.y = wy - (my - halfH) / nextZoom;
+      }
+      cam.zoom = nextZoom;
+      bumpRender();
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, [centerOnPlayer, canvasSize.width, canvasSize.height, bumpRender]);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
@@ -833,7 +844,6 @@ export function LiveRadarPage({ active }: { active: boolean }) {
         >
           <canvas
             ref={canvasRef}
-            onWheel={handleWheel}
             onMouseDown={handleMouseDown}
             onMouseMove={handleMouseMove}
             onMouseUp={stopDrag}

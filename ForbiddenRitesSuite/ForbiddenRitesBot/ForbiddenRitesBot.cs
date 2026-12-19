@@ -74,6 +74,8 @@ namespace ForbiddenRitesSuite.Bot
         [ThreadStatic]
         private static bool _isHandlingMessage;
         private static uint _patherLoadedAreaHash;
+        private static int _patherReloadGeneration;
+        public static int PatherReloadGeneration => System.Threading.Volatile.Read(ref _patherReloadGeneration);
         private static readonly object _patherReloadLock = new object();
 
         public static bool EnsureExilePatherLoadedForCurrentArea(bool force = false)
@@ -104,6 +106,7 @@ namespace ForbiddenRitesSuite.Bot
                     return false;
                 }
                 _patherLoadedAreaHash = currentHash;
+                System.Threading.Interlocked.Increment(ref _patherReloadGeneration);
                 AppDomain.CurrentDomain.SetData("ForbiddenRites_ExilePatherAreaHash", currentHash);
                 return true;
             }
@@ -168,6 +171,7 @@ namespace ForbiddenRitesSuite.Bot
             AddTimed(new AutoIdentifyAndEquipTask());
             AddTimed(new TownVendorAndStashTask());
             AddTimed(new TownQuestTask());
+            AddTimed(new VaalTempleTask());
             AddTimed(new EndgameHubUnlockTask());
             AddTimed(new ConquerorsStrongholdTask());
             AddTimed(new CombatTask());
@@ -176,7 +180,6 @@ namespace ForbiddenRitesSuite.Bot
             AddTimed(new TrialOfChaosTask());
             AddTimed(new SekhemasTrialTask());
             AddTimed(new ExpeditionRuneshapeTask());
-            AddTimed(new VaalTempleTask());
             AddTimed(new LootAndInteractTask());
             AddTimed(new ZoneExplorerTask());
             _taskManager.Freeze();
@@ -250,13 +253,16 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     try
                     {
-                        EnsureExilePatherLoadedForCurrentArea();
-                        _lastAreaHash = currentHash;
-                        BlockedDoorTracker.SyncAreaHash(currentHash);
-                        TownVendorAndStashTask.ClearPendingVendorDialog();
-                        LoopWatchdog.RecordAreaChange(LokiPoe.CurrentWorldArea?.Id, LokiPoe.CurrentWorldArea?.Name, currentHash);
-                        Poe2AutoCraftingEngine.RecordMapEnteredIfNew(currentHash, LokiPoe.CurrentWorldArea?.IsMap == true);
-                        Utility.BroadcastMessage(this, "area_changed_event", currentHash);
+                        bool patherReady = EnsureExilePatherLoadedForCurrentArea();
+                        if (patherReady || _patherLoadedAreaHash == currentHash)
+                        {
+                            _lastAreaHash = currentHash;
+                            BlockedDoorTracker.SyncAreaHash(currentHash);
+                            TownVendorAndStashTask.ClearPendingVendorDialog();
+                            LoopWatchdog.RecordAreaChange(LokiPoe.CurrentWorldArea?.Id, LokiPoe.CurrentWorldArea?.Name, currentHash);
+                            Poe2AutoCraftingEngine.RecordMapEnteredIfNew(currentHash, LokiPoe.CurrentWorldArea?.IsMap == true);
+                            Utility.BroadcastMessage(this, "area_changed_event", currentHash);
+                        }
                     }
                     catch (System.IO.InvalidDataException idEx)
                 {
@@ -503,6 +509,16 @@ namespace ForbiddenRitesSuite.Bot
                             LokiPoe.ProcessHookManager.IsEnabled);
                         diagSw.Restart();
                         diagLoops = 0;
+                    }
+
+                    if (LoopWatchdog.ConsumePendingCheckpointRespawn() && LokiPoe.ProcessHookManager.IsEnabled)
+                    {
+                        LokiPoe.ProcessHookManager.ClearAllKeyStates();
+                        UiEscapeGuard.SuppressDismissForSeconds(3.0);
+                        var res = LokiPoe.EscapeState.RespawnAtCheckpoint(250);
+                        Log.WarnFormat("[ForbiddenRitesBot] Executed queued Escape -> RespawnAtCheckpoint(250) -> {0}.", res);
+                        await Coroutine.Sleep(1500);
+                        continue;
                     }
 
                     if (runRes != RunTasksResult.TasksRan)

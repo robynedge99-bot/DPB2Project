@@ -1410,8 +1410,9 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // 2. Built-in Cross-Build Meta Archetype Valuation from Item.Stats
+            int staffMoreSpellDmgPct = Poe2LootTriageEngine.GetStatSumMatching(item, "StaffModAllSpellDamagePosPctFinal");
             int gemLevels = Poe2LootTriageEngine.GetStatSumMatching(item, "GemLevel") +
-                            Poe2LootTriageEngine.GetStatSumMatching(item, "AllSpell") +
+                            Poe2LootTriageEngine.GetStatSumMatching(item, "SpellSkillGemLevel") +
                             Poe2LootTriageEngine.GetStatSumMatching(item, "MinionSkill") +
                             Poe2LootTriageEngine.GetStatSumMatching(item, "ProjectileSkill") +
                             Poe2LootTriageEngine.GetStatSumMatching(item, "MeleeSkill");
@@ -1429,12 +1430,79 @@ namespace ForbiddenRitesSuite.Bot
             int crit = Poe2LootTriageEngine.GetStatSumMatching(item, "CriticalStrikeMultiplier") +
                        Poe2LootTriageEngine.GetStatSumMatching(item, "CriticalDamage");
             int rarity = Poe2LootTriageEngine.GetStatSumMatching(item, "ItemFoundRarity");
+            int affixCount = SafeCountAffixes(item);
+            double witchScore = cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase)
+                ? Poe2LootTriageEngine.ComputeWitchWeightedScore(item)
+                : 0.0;
 
-            // Archetype A: 30-35% MS + High Res + Life/ES Boots
-            if (cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) && moveSpeed >= 30 && totalRes >= 75 && (life >= 70 || item.BaseEnergyShield >= 140))
+            return EvaluateBuiltInMetaArchetypeEx(
+                cls,
+                baseName,
+                gemLevels,
+                staffMoreSpellDmgPct,
+                spirit,
+                moveSpeed,
+                totalRes,
+                life,
+                item.BaseEnergyShield,
+                castOrAtkSpeed,
+                crit,
+                rarity,
+                affixCount,
+                witchScore,
+                out archetypeReason);
+        }
+
+        public static double EvaluateBuiltInMetaArchetypeEx(
+            string itemClass,
+            string baseName,
+            int gemLevels,
+            int staffMoreSpellDmgPct,
+            int spirit,
+            int moveSpeed,
+            int totalRes,
+            int life,
+            int baseEnergyShield,
+            int castOrAtkSpeed,
+            int crit,
+            int rarity,
+            int affixCount,
+            double witchScore,
+            out string archetypeReason)
+        {
+            archetypeReason = string.Empty;
+            string cls = itemClass ?? string.Empty;
+            string name = baseName ?? string.Empty;
+
+            // Archetype A: 25-35% MS + High Res + Life/ES Boots
+            if (cls.Contains("Boots", StringComparison.OrdinalIgnoreCase))
             {
-                archetypeReason = $"Meta {moveSpeed}% MS + {totalRes}% Res Boots";
-                return moveSpeed >= 35 ? 65.0 : 30.0;
+                if (moveSpeed >= 30 && totalRes >= 75 && (life >= 70 || baseEnergyShield >= 140))
+                {
+                    archetypeReason = $"Meta {moveSpeed}% MS + {totalRes}% Res Boots";
+                    return moveSpeed >= 35 ? 65.0 : 30.0;
+                }
+                if (moveSpeed >= 25 && totalRes >= 60 && (life >= 55 || baseEnergyShield >= 90))
+                {
+                    archetypeReason = $"Early-League {moveSpeed}% MS + {totalRes}% Res Boots";
+                    return 12.0;
+                }
+            }
+
+            // Archetype A2 (PoE2 1.0): Rending/Chiming/Siphoning Staves with +3/+4 Spell Skills + % more Spell Damage
+            if (cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) &&
+                gemLevels >= 3 && staffMoreSpellDmgPct >= 65)
+            {
+                archetypeReason = $"Meta +{gemLevels} Skills + {staffMoreSpellDmgPct}% more SpellDmg {name}";
+                return (gemLevels >= 4 && staffMoreSpellDmgPct >= 80) ? 75.0 : 35.0;
+            }
+
+            // Archetype A3 (PoE2 1.0): High-ES + Spirit Body Armours (Scholar's Raiment / Vile Robe / ES chests)
+            if (cls.Contains("Body Armour", StringComparison.OrdinalIgnoreCase) &&
+                spirit >= 35 && (totalRes >= 55 || life >= 90 || baseEnergyShield >= 180))
+            {
+                archetypeReason = $"Meta +{spirit} Spirit Body Armour (Res={totalRes}%, ES={baseEnergyShield})";
+                return (spirit >= 45 && totalRes >= 70) ? 35.0 : 18.0;
             }
 
             // Archetype B: +3/+4/+5 Spell/Projectile/Melee/Minion Weapon or +3/+2 Spirit Amulet
@@ -1443,7 +1511,7 @@ namespace ForbiddenRitesSuite.Bot
                  cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
                  cls.Contains("Bow", StringComparison.OrdinalIgnoreCase)) && gemLevels >= 4 && castOrAtkSpeed >= 15)
             {
-                archetypeReason = $"Meta +{gemLevels} Skills + {castOrAtkSpeed}% Speed {baseName}";
+                archetypeReason = $"Meta +{gemLevels} Skills + {castOrAtkSpeed}% Speed {name}";
                 return gemLevels >= 5 ? 85.0 : 35.0;
             }
 
@@ -1457,17 +1525,16 @@ namespace ForbiddenRitesSuite.Bot
             if ((cls.Contains("Ring", StringComparison.OrdinalIgnoreCase) || cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase)) &&
                 ((castOrAtkSpeed >= 12 && crit >= 18 && totalRes >= 50) || (totalRes >= 105 && (life >= 80 || rarity >= 25))))
             {
-                archetypeReason = $"Meta Tri-Stat {baseName} (Res={totalRes}%, Spd={castOrAtkSpeed}%, Crit={crit}%)";
+                archetypeReason = $"Meta Tri-Stat {name} (Res={totalRes}%, Spd={castOrAtkSpeed}%, Crit={crit}%)";
                 return 28.0;
             }
 
             // Archetype D: 3-4 Synergy Mod Jewel
-            if (cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase) && SafeCountAffixes(item) >= 4)
+            if (cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase) && affixCount >= 4)
             {
-                double jScore = Poe2LootTriageEngine.ComputeWitchWeightedScore(item);
-                if (jScore >= 145.0)
+                if (witchScore >= 145.0)
                 {
-                    archetypeReason = $"4-Mod Synergy Jewel (Score={jScore:F0})";
+                    archetypeReason = $"4-Mod Synergy Jewel (Score={witchScore:F0})";
                     return 25.0;
                 }
             }
@@ -2135,16 +2202,13 @@ namespace ForbiddenRitesSuite.Bot
 
         public static async Task<bool> TryTravelToWellOfSoulsIfQueuedAsync(ForbiddenRitesSettings settings)
         {
-            if (!ShouldTriggerWellOfSoulsTrip(settings))
-                return false;
-
             if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
                 return false;
 
-            // If we are already standing inside The Well of Souls, approach the AbyssWellOfSouls object!
+            // Check arrival inside The Well of Souls FIRST (even when _wellOfSoulsTripInProgress is true — fixes travel deadlock).
             var wellObj = LokiPoe.ObjectManager.GetObjectsByType<AbyssWellOfSouls>()
                 .FirstOrDefault(w => w != null && w.IsValid && w.IsTargetable);
-            if (wellObj != null)
+            if (wellObj != null && (_wellOfSoulsTripInProgress || _queuedDesecratedCount > 0))
             {
                 if (wellObj.Distance > 18f)
                 {
@@ -2170,6 +2234,9 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 return false;
             }
+
+            if (!ShouldTriggerWellOfSoulsTrip(settings))
+                return false;
 
             if (LokiPoe.InGameState.WorldUi.IsOpened)
             {

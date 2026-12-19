@@ -1,4 +1,5 @@
 using System;
+using System.Text.RegularExpressions;
 
 namespace Dpb2Supervisor.Core.Logging;
 
@@ -17,6 +18,9 @@ public enum LogSeverityKind
 /// </summary>
 public static class LogClassifier
 {
+    private static readonly Regex ExceptionWordRegex = new(
+        @"\b[A-Za-z0-9_]*Exception\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
     public static LogSeverityKind Classify(string line)
     {
         if (string.IsNullOrWhiteSpace(line))
@@ -45,7 +49,8 @@ public static class LogClassifier
             return LogSeverityKind.StackOverflow;
         }
 
-        if (line.Contains("Exception", StringComparison.OrdinalIgnoreCase))
+        if (ExceptionWordRegex.IsMatch(line) &&
+            !line.Contains("No exception", StringComparison.OrdinalIgnoreCase))
         {
             return LogSeverityKind.UnhandledException;
         }

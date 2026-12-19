@@ -37,6 +37,7 @@ public sealed class LogLoopTracker
     private readonly int _generalThreshold;
     private readonly Dictionary<string, Queue<DateTime>> _hitsBySig = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _cooldowns = new(StringComparer.Ordinal);
+    private int _recordCalls;
 
     public LogLoopTracker(
         double windowSeconds = 15.0,
@@ -96,7 +97,6 @@ public sealed class LogLoopTracker
                line.Contains("frontier waypoints for AreaHash", StringComparison.OrdinalIgnoreCase) ||
                line.Contains("ThirdPartyLoader -", StringComparison.OrdinalIgnoreCase) ||
                line.Contains("Logger - Resetting ", StringComparison.OrdinalIgnoreCase) ||
-               line.Contains("[FinishCurrentAction]", StringComparison.OrdinalIgnoreCase) ||
                line.Contains("[InjectKeyEvent", StringComparison.OrdinalIgnoreCase) ||
                line.Contains("Seeking unactivated Waypoint", StringComparison.OrdinalIgnoreCase) ||
                line.Contains("Yielding combat to LootAndInteractTask", StringComparison.OrdinalIgnoreCase) ||
@@ -143,13 +143,18 @@ public sealed class LogLoopTracker
             return null;
         }
 
+        var window = TimeSpan.FromSeconds(_windowSeconds);
+        if ((++_recordCalls % 100 == 0) || _hitsBySig.Count > 256)
+        {
+            PruneExpired(utcNow, window);
+        }
+
         if (!_hitsBySig.TryGetValue(sig, out var queue))
         {
             queue = new Queue<DateTime>();
             _hitsBySig[sig] = queue;
         }
 
-        var window = TimeSpan.FromSeconds(_windowSeconds);
         while (queue.Count > 0 && utcNow - queue.Peek() > window)
         {
             queue.Dequeue();
@@ -174,5 +179,35 @@ public sealed class LogLoopTracker
         }
 
         return null;
+    }
+
+    private void PruneExpired(DateTime utcNow, TimeSpan window)
+    {
+        List<string>? deadHits = null;
+        foreach (var kvp in _hitsBySig)
+        {
+            var q = kvp.Value;
+            while (q.Count > 0 && utcNow - q.Peek() > window)
+                q.Dequeue();
+            if (q.Count == 0)
+                (deadHits ??= new List<string>()).Add(kvp.Key);
+        }
+        if (deadHits != null)
+        {
+            foreach (var k in deadHits)
+                _hitsBySig.Remove(k);
+        }
+
+        List<string>? deadCooldowns = null;
+        foreach (var kvp in _cooldowns)
+        {
+            if (utcNow >= kvp.Value)
+                (deadCooldowns ??= new List<string>()).Add(kvp.Key);
+        }
+        if (deadCooldowns != null)
+        {
+            foreach (var k in deadCooldowns)
+                _cooldowns.Remove(k);
+        }
     }
 }

@@ -481,6 +481,9 @@ namespace ForbiddenRitesSuite.Bot
             if (!ForbiddenRitesSettings.Instance.AutoResurrectAtCheckpoint)
                 return false;
 
+            if (!LokiPoe.ProcessHookManager.IsEnabled)
+                return false;
+
             LokiPoe.ProcessHookManager.ClearAllKeyStates();
 
             // Tier 1: Search IngameUi for active PoE2 death panel (Child 88 or any visible dialog with 'resurrect')

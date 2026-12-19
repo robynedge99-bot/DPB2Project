@@ -29,6 +29,7 @@ namespace ForbiddenRitesMarketApp
 
         private LiveCharacterSnapshot _snapshot;
         private bool _isSearching;
+        private bool _isPollingBridge;
         private bool _initializedFromSnapshot;
         private bool _webViewInitStarted;
 
@@ -38,18 +39,35 @@ namespace ForbiddenRitesMarketApp
             _liveSniper = new Trade2LiveSniper(_trade2);
             _proxyServer = new LocalTradeProxyServer(_trade2, 17890, _rates);
             _liveSniper.StatusChanged += msg => Dispatcher.InvokeAsync(() => TxtSniperStatus.Text = msg);
-            _liveSniper.ListingsReceived += listings => Dispatcher.InvokeAsync(() => OnLiveSniperListingsAsync(listings));
+            _liveSniper.ListingsReceived += listings => _ = Dispatcher.InvokeAsync(async () =>
+            {
+                try { await OnLiveSniperListingsAsync(listings); }
+                catch (Exception ex) { SetLog($"Sniper handler error: {ex.Message}"); }
+            });
             _liveSniper.UpgradePollStatusChanged += msg => Dispatcher.InvokeAsync(() => TxtUpgradePollStatus.Text = msg);
-            _liveSniper.UpgradeAlertsStaged += alerts => Dispatcher.InvokeAsync(() => OnUpgradeAlertsStagedAsync(alerts));
+            _liveSniper.UpgradeAlertsStaged += alerts => _ = Dispatcher.InvokeAsync(async () =>
+            {
+                try { await OnUpgradeAlertsStagedAsync(alerts); }
+                catch (Exception ex) { SetLog($"Upgrade alert handler error: {ex.Message}"); }
+            });
             GridFlipDeals.ItemsSource = _flipDeals;
             GridStagedAlerts.ItemsSource = _stagedAlerts;
             Loaded += MainWindow_Loaded;
             Closed += (_, _) =>
             {
+                _pollTimer.Stop();
+                _autoScanTimer.Stop();
                 _liveSniper.Dispose();
                 _proxyServer.Dispose();
             };
-            _pollTimer.Tick += async (_, _) => await RefreshBridgeStateAsync();
+            _pollTimer.Tick += async (_, _) =>
+            {
+                if (_isPollingBridge) return;
+                _isPollingBridge = true;
+                try { await RefreshBridgeStateAsync(); }
+                catch (Exception ex) { SetLog($"Bridge poll warning: {ex.Message}"); }
+                finally { _isPollingBridge = false; }
+            };
             _autoScanTimer.Tick += async (_, _) =>
             {
                 if (ChkAutoScanFlips.IsChecked == true && !_isSearching)
@@ -165,10 +183,14 @@ namespace ForbiddenRitesMarketApp
                 }
 
                 GridSlots.ItemsSource = snap.EquippedSlots;
-                if (CmbSlot.ItemsSource == null && snap.EquippedSlots.Count > 0)
+                if (snap.EquippedSlots.Count > 0)
                 {
+                    string prevSlotName = (CmbSlot.SelectedItem as EquippedSlotSnapshot)?.SlotName;
                     CmbSlot.ItemsSource = snap.EquippedSlots;
-                    CmbSlot.SelectedIndex = 0;
+                    var matched = prevSlotName != null
+                        ? snap.EquippedSlots.FirstOrDefault(s => string.Equals(s.SlotName, prevSlotName, StringComparison.OrdinalIgnoreCase))
+                        : null;
+                    CmbSlot.SelectedItem = matched ?? snap.EquippedSlots[0];
                 }
             }
 
@@ -475,23 +497,30 @@ namespace ForbiddenRitesMarketApp
 
         private async void BtnToggleUpgradePoller_Click(object sender, RoutedEventArgs e)
         {
-            if (_liveSniper.IsUpgradePolling)
+            try
             {
-                await _liveSniper.StopUpgradePollingAsync();
-                BtnToggleUpgradePoller.Content = "Start Upgrade Poll";
-                return;
-            }
+                if (_liveSniper.IsUpgradePolling)
+                {
+                    await _liveSniper.StopUpgradePollingAsync();
+                    BtnToggleUpgradePoller.Content = "Start Upgrade Poll";
+                    return;
+                }
 
-            await SyncCookiesFromWebViewAsync();
-            int sec = int.TryParse(TxtUpgradePollSec.Text, out int s) ? Math.Clamp(s, 15, 600) : 45;
-            await _liveSniper.StartUpgradePollingAsync(
-                () => _snapshot,
-                () => Dispatcher.Invoke(() => ReadUpgradeOptions()),
-                _rates,
-                TimeSpan.FromSeconds(sec),
-                () => Dispatcher.Invoke(GetSelectedLeague));
-            if (_liveSniper.IsUpgradePolling)
-                BtnToggleUpgradePoller.Content = "Stop Upgrade Poll";
+                await SyncCookiesFromWebViewAsync();
+                int sec = int.TryParse(TxtUpgradePollSec.Text, out int s) ? Math.Clamp(s, 15, 600) : 45;
+                await _liveSniper.StartUpgradePollingAsync(
+                    () => _snapshot,
+                    () => Dispatcher.HasShutdownStarted ? new UpgradeEvaluationOptions() : Dispatcher.Invoke(() => ReadUpgradeOptions()),
+                    _rates,
+                    TimeSpan.FromSeconds(sec),
+                    () => Dispatcher.HasShutdownStarted ? "Conquerors of Wraeclast" : Dispatcher.Invoke(GetSelectedLeague));
+                if (_liveSniper.IsUpgradePolling)
+                    BtnToggleUpgradePoller.Content = "Stop Upgrade Poll";
+            }
+            catch (Exception ex)
+            {
+                SetLog($"Upgrade poller error: {ex.Message}");
+            }
         }
 
         private async Task OnUpgradeAlertsStagedAsync(List<StagedUpgradeAlert> newAlerts)
@@ -499,23 +528,28 @@ namespace ForbiddenRitesMarketApp
             if (newAlerts == null || newAlerts.Count == 0)
                 return;
 
+            var trulyNew = new List<StagedUpgradeAlert>();
             foreach (var alert in newAlerts)
             {
                 if (_stagedAlerts.Any(a => string.Equals(a.ItemId, alert.ItemId, StringComparison.OrdinalIgnoreCase)))
                     continue;
                 _stagedAlerts.Insert(0, alert);
+                trulyNew.Add(alert);
             }
             while (_stagedAlerts.Count > 100)
                 _stagedAlerts.RemoveAt(_stagedAlerts.Count - 1);
 
-            await _bridge.StageUpgradeAlertsAsync(newAlerts);
+            if (trulyNew.Count == 0)
+                return;
 
-            var top = newAlerts[0];
+            await _bridge.StageUpgradeAlertsAsync(trulyNew);
+
+            var top = trulyNew[0];
             NotifyProfitAlert($"[UPGRADE ALERT] {top.SlotName}: {top.DisplayName} ({top.PriceDisplay}, +{top.ScoreDelta:0.#} score)");
 
             if (ChkAutoBuy.IsChecked == true && _liveSniper.AutoBuyUpgradesEnabled)
             {
-                foreach (var alert in newAlerts.Where(a => _liveSniper.ShouldAutoBuyAlert(a)))
+                foreach (var alert in trulyNew.Where(a => _liveSniper.ShouldAutoBuyAlert(a)))
                 {
                     await QueueStagedAlertAsync(alert, isAutoStaged: true);
                 }
@@ -542,8 +576,15 @@ namespace ForbiddenRitesMarketApp
 
         private async void BtnQueueStagedUpgrade_Click(object sender, RoutedEventArgs e)
         {
-            if ((sender as FrameworkElement)?.Tag is StagedUpgradeAlert alert)
-                await QueueStagedAlertAsync(alert, isAutoStaged: false);
+            try
+            {
+                if ((sender as FrameworkElement)?.Tag is StagedUpgradeAlert alert)
+                    await QueueStagedAlertAsync(alert, isAutoStaged: false);
+            }
+            catch (Exception ex)
+            {
+                SetLog($"Queue staged upgrade error: {ex.Message}");
+            }
         }
 
         private void BtnDismissStagedUpgrade_Click(object sender, RoutedEventArgs e)
@@ -557,10 +598,17 @@ namespace ForbiddenRitesMarketApp
 
         private async void BtnClearStagedAlerts_Click(object sender, RoutedEventArgs e)
         {
-            _liveSniper.ClearStagedAlerts();
-            _stagedAlerts.Clear();
-            await _bridge.ClearStagedUpgradeAlertsAsync();
-            SetLog("Cleared staged upgrade alerts.");
+            try
+            {
+                _liveSniper.ClearStagedAlerts();
+                _stagedAlerts.Clear();
+                await _bridge.ClearStagedUpgradeAlertsAsync();
+                SetLog("Cleared staged upgrade alerts.");
+            }
+            catch (Exception ex)
+            {
+                SetLog($"Clear staged alerts error: {ex.Message}");
+            }
         }
 
         private void SetSearchButtonsEnabled(bool enabled)
@@ -590,8 +638,15 @@ namespace ForbiddenRitesMarketApp
 
         private async void BtnQueueBuy_Click(object sender, RoutedEventArgs e)
         {
-            if ((sender as FrameworkElement)?.Tag is CandidateUpgradeResult candidate)
-                await QueueCandidateAsync(candidate);
+            try
+            {
+                if ((sender as FrameworkElement)?.Tag is CandidateUpgradeResult candidate)
+                    await QueueCandidateAsync(candidate);
+            }
+            catch (Exception ex)
+            {
+                SetLog($"Queue buy error: {ex.Message}");
+            }
         }
 
         private async Task QueueCandidateAsync(CandidateUpgradeResult candidate, bool isAutoStaged = false)
@@ -786,20 +841,27 @@ namespace ForbiddenRitesMarketApp
 
         private async void BtnToggleLiveSniper_Click(object sender, RoutedEventArgs e)
         {
-            if (_liveSniper.IsRunning)
+            try
             {
-                await _liveSniper.StopAsync();
-                BtnToggleLiveSniper.Content = "Start Live Sniper";
-                return;
+                if (_liveSniper.IsRunning)
+                {
+                    await _liveSniper.StopAsync();
+                    BtnToggleLiveSniper.Content = "Start Live Sniper";
+                    return;
+                }
+
+                await SyncCookiesFromWebViewAsync();
+                string league = GetSelectedLeague();
+                string queryId = TxtLiveQueryId.Text?.Trim() ?? string.Empty;
+
+                await _liveSniper.StartAsync(league, queryId);
+                if (_liveSniper.IsRunning)
+                    BtnToggleLiveSniper.Content = "Stop Live Sniper";
             }
-
-            await SyncCookiesFromWebViewAsync();
-            string league = GetSelectedLeague();
-            string queryId = TxtLiveQueryId.Text?.Trim() ?? string.Empty;
-
-            await _liveSniper.StartAsync(league, queryId);
-            if (_liveSniper.IsRunning)
-                BtnToggleLiveSniper.Content = "Stop Live Sniper";
+            catch (Exception ex)
+            {
+                SetLog($"Live sniper error: {ex.Message}");
+            }
         }
 
         private async Task OnLiveSniperListingsAsync(List<Trade2ListingItem> listings)
@@ -885,8 +947,15 @@ namespace ForbiddenRitesMarketApp
 
         private async void BtnQueueFlip_Click(object sender, RoutedEventArgs e)
         {
-            if ((sender as FrameworkElement)?.Tag is FlipOrder deal)
-                await QueueFlipOrderAsync(deal);
+            try
+            {
+                if ((sender as FrameworkElement)?.Tag is FlipOrder deal)
+                    await QueueFlipOrderAsync(deal);
+            }
+            catch (Exception ex)
+            {
+                SetLog($"Queue flip error: {ex.Message}");
+            }
         }
 
         private async Task QueueFlipOrderAsync(FlipOrder deal)
@@ -926,16 +995,37 @@ namespace ForbiddenRitesMarketApp
 
         private async void BtnQueueArbitrage_Click(object sender, RoutedEventArgs e)
         {
-            if ((sender as FrameworkElement)?.Tag is ArbitrageOrder arb)
+            try
             {
-                var (ok, msg) = await _bridge.QueueArbitrageOrderAsync(arb);
-                SetLog($"[ARBITRAGE] {msg}");
-                if (ok)
-                    await RefreshLedgerAsync();
+                if ((sender as FrameworkElement)?.Tag is ArbitrageOrder arb)
+                {
+                    string status = arb.StatusMessage ?? string.Empty;
+                    if (status.Contains("[CRAFT]", StringComparison.OrdinalIgnoreCase) ||
+                        status.Contains("Reforge:", StringComparison.OrdinalIgnoreCase) ||
+                        status.Contains("Weighted Reforge:", StringComparison.OrdinalIgnoreCase) ||
+                        status.Contains("Rune Extraction", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SetLog($"[ARBITRAGE] Refused to queue non-Faustus crafting/extraction opportunity: {status}");
+                        return;
+                    }
+
+                    var (ok, msg) = await _bridge.QueueArbitrageOrderAsync(arb);
+                    SetLog($"[ARBITRAGE] {msg}");
+                    if (ok)
+                        await RefreshLedgerAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                SetLog($"Queue arbitrage error: {ex.Message}");
             }
         }
 
-        private async void BtnRefreshLedger_Click(object sender, RoutedEventArgs e) => await RefreshLedgerAsync();
+        private async void BtnRefreshLedger_Click(object sender, RoutedEventArgs e)
+        {
+            try { await RefreshLedgerAsync(); }
+            catch (Exception ex) { SetLog($"Refresh ledger error: {ex.Message}"); }
+        }
 
         private async Task RefreshLedgerAsync()
         {

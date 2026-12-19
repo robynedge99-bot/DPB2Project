@@ -2,6 +2,7 @@
   "ProfileName": "Witch_Minion_Varashta",
   "Class": "Sorceress",
   "Ascendancy": "Disciple of Varashta",
+  "CombatStyle": "Caster",
   "Description": "S/A-Tier HC/Bot-friendly Disciple of Varashta Minion & Djinn build (Powered Zealot Spectres + Kelari/Navira + CI ES).",
   "Stages": [
     {

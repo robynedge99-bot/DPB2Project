@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -33,117 +33,13 @@ using ForbiddenRitesSuite.Routine;
 
 namespace ForbiddenRitesSuite.Bot
 {
-    public sealed class ZoneExplorerTask : ITask
+    public sealed partial class ZoneExplorerTask : ITask
     {
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
         // Grim Tangle "living roots" loop guard (see roots check below)
         private static bool _visitedRedValeThisSession;
         private static int _grimTangleBounceCount;
         private readonly List<Vector2i> _waypoints = new List<Vector2i>();
-        public static long ComputeGlobalWatchdogLandmarkCooldownMs(bool isQuestBonus, bool isForwardExit)
-        {
-            // Never permanently skip QuestOrBossBonus, but apply a temporary 60s cooldown on a global stuck watchdog
-            // so unreachable boss arenas (e.g. Cradle of the Nine BossArenaMiddle) never deadlock exploration forever.
-            if (isQuestBonus)
-                return 60000L;
-            return isForwardExit ? 20000L : 120000L;
-        }
-
-        public static bool IsExplorableClosedDoor(
-            string name,
-            string metadata,
-            bool isDoor,
-            bool isOpened,
-            bool isTargetable)
-        {
-            if (isOpened || !isTargetable)
-                return false;
-            string n = name ?? string.Empty;
-            string m = metadata ?? string.Empty;
-            string[] excluded = { "Forcewall", "ForceField", "Statue", "Boss", "Arena", "Vault", "Locked", "SpikeGate", "Pillar", "Bridge" };
-            for (int i = 0; i < excluded.Length; i++)
-            {
-                if (n.Contains(excluded[i], StringComparison.OrdinalIgnoreCase) ||
-                    m.Contains(excluded[i], StringComparison.OrdinalIgnoreCase))
-                    return false;
-            }
-            return isDoor ||
-                   n.Contains("Door", StringComparison.OrdinalIgnoreCase) ||
-                   m.Contains("Door", StringComparison.OrdinalIgnoreCase) ||
-                   n.Contains("Gate", StringComparison.OrdinalIgnoreCase) ||
-                   m.Contains("Gate", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private readonly List<Vector2i> _visitedPositions = new List<Vector2i>();
-        private readonly List<Vector2i> _archivedSubzoneVisitedPositions = new List<Vector2i>();
-
-        public static (int ArchivedCount, int RestoredCount) PartitionAndRestoreSubzoneBreadcrumbs(
-            List<Vector2i> activeVisited,
-            List<Vector2i> archivedVisited,
-            Vector2i jumpCheckOrigin,
-            Func<Vector2i, Vector2i, bool> pathExistsBetween)
-        {
-            if (activeVisited == null || archivedVisited == null || pathExistsBetween == null)
-                return (0, 0);
-
-            int archivedCount = 0;
-            for (int i = activeVisited.Count - 1; i >= 0; i--)
-            {
-                Vector2i p = activeVisited[i];
-                if (!pathExistsBetween(jumpCheckOrigin, p))
-                {
-                    activeVisited.RemoveAt(i);
-                    if (!archivedVisited.Any(a => a.Distance(p) <= 6f))
-                    {
-                        archivedVisited.Add(p);
-                        archivedCount++;
-                    }
-                }
-            }
-
-            int restoredCount = 0;
-            for (int i = archivedVisited.Count - 1; i >= 0; i--)
-            {
-                Vector2i p = archivedVisited[i];
-                if (pathExistsBetween(jumpCheckOrigin, p))
-                {
-                    archivedVisited.RemoveAt(i);
-                    if (!activeVisited.Any(a => a.Distance(p) <= 6f))
-                    {
-                        activeVisited.Add(p);
-                        restoredCount++;
-                    }
-                }
-            }
-
-            return (archivedCount, restoredCount);
-        }
-        private readonly List<Vector2i> _unreachablePositions = new List<Vector2i>();
-        private readonly HashSet<int> _visitedTransitions = new HashSet<int>();
-        private readonly Dictionary<int, int> _doorAutoAttempts = new Dictionary<int, int>();
-        private readonly HashSet<int> _blacklistedDoorAutoIds = new HashSet<int>();
-        private int _activeDoorAutoId;
-        private readonly Stopwatch _activeDoorAutoSw = new Stopwatch();
-        private Vector2i _lastForwardTransitionPos;
-        private int _lastForwardTransitionId;
-        private uint _lastForwardTransitionAreaHash;
-        private readonly Stopwatch _sealedBossBarrierSw = new Stopwatch();
-        private readonly Stopwatch _sealedBossRespawnCooldownSw = new Stopwatch();
-        private uint _sealedBossRespawnAreaHash;
-        private int _sealedBossRespawnAttempts;
-        private readonly Dictionary<int, int> _transitionAttempts = new Dictionary<int, int>();
-        private readonly List<Vector2i> _inZoneArrivalOrigins = new List<Vector2i>();
-        private readonly Dictionary<Vector2i, long> _blacklistedForwardLandmarks = new Dictionary<Vector2i, long>();
-        private readonly Dictionary<Vector2i, int> _forwardLandmarkUnreachableTicks = new Dictionary<Vector2i, int>();
-        private readonly Dictionary<Vector2i, int> _forwardLandmarkMoveFailTicks = new Dictionary<Vector2i, int>();
-        private Vector2i _activeForwardLandmarkPos = Vector2i.Zero;
-        private float _forwardLandmarkBestDist = float.MaxValue;
-        private readonly Stopwatch _forwardLandmarkSw = new Stopwatch();
-        private readonly Stopwatch _bossHuntLogSw = new Stopwatch();
-        private readonly Stopwatch _bossCooldownClock = Stopwatch.StartNew();
-        private readonly Stopwatch _localIslandDiagSw = new Stopwatch();
-        private readonly Dictionary<int, long> _inactiveBossCooldownUntilMs = new Dictionary<int, long>();
-        private readonly Stopwatch _forwardLandmarkTickGapSw = new Stopwatch();
 
         private sealed class OscillationTracker
         {
@@ -367,318 +263,6 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly Stopwatch _checkpointSessionSw = Stopwatch.StartNew();
         private readonly Stopwatch _wispEscortLogSw = new Stopwatch();
 
-        public sealed class CheckpointNoWarpRecord
-        {
-            public uint AreaHash { get; set; }
-            public int CheckpointId { get; set; }
-            public Vector2i CheckpointPos { get; set; }
-            public Vector2i TargetPos { get; set; }
-            public Vector2i PlayerPosAtClose { get; set; }
-            public long TimestampMs { get; set; }
-        }
-
-        public static void ClearCheckpointNoWarpCooldownsForTests()
-        {
-            _noWarpCheckpointCooldowns.Clear();
-        }
-
-        public static void RecordCheckpointNoWarpCooldown(
-            uint areaHash,
-            int checkpointId,
-            Vector2i checkpointPos,
-            Vector2i targetPos,
-            Vector2i playerPosAtClose,
-            long? nowMsOverride = null)
-        {
-            long nowMs = nowMsOverride ?? _checkpointSessionSw.ElapsedMilliseconds;
-            _noWarpCheckpointCooldowns.RemoveAll(r => (nowMs - r.TimestampMs) >= 25000L || (nowMs - r.TimestampMs) < 0L);
-            _noWarpCheckpointCooldowns.RemoveAll(r =>
-                r.AreaHash == areaHash &&
-                ((checkpointId != 0 && r.CheckpointId == checkpointId) ||
-                 (checkpointPos != Vector2i.Zero && r.CheckpointPos != Vector2i.Zero && r.CheckpointPos.Distance(checkpointPos) <= 35f)));
-            _noWarpCheckpointCooldowns.Add(new CheckpointNoWarpRecord
-            {
-                AreaHash = areaHash,
-                CheckpointId = checkpointId,
-                CheckpointPos = checkpointPos,
-                TargetPos = targetPos,
-                PlayerPosAtClose = playerPosAtClose,
-                TimestampMs = nowMs
-            });
-        }
-
-        public static bool ShouldSuppressCheckpointReopen(
-            uint areaHash,
-            int checkpointId,
-            Vector2i checkpointPos,
-            Vector2i targetPos,
-            Vector2i currentPlayerPos,
-            long? nowMsOverride = null)
-        {
-            long nowMs = nowMsOverride ?? _checkpointSessionSw.ElapsedMilliseconds;
-
-            for (int i = _noWarpCheckpointCooldowns.Count - 1; i >= 0; i--)
-            {
-                var rec = _noWarpCheckpointCooldowns[i];
-                long elapsed = nowMs - rec.TimestampMs;
-                if (elapsed >= 25000L || elapsed < 0L)
-                {
-                    _noWarpCheckpointCooldowns.RemoveAt(i);
-                    continue;
-                }
-                if (rec.AreaHash != areaHash)
-                    continue;
-                bool idMatch = checkpointId != 0 && rec.CheckpointId == checkpointId;
-                bool posMatch = checkpointPos != Vector2i.Zero && rec.CheckpointPos != Vector2i.Zero &&
-                                rec.CheckpointPos.Distance(checkpointPos) <= 35f;
-                if (!idMatch && !posMatch)
-                    continue;
-
-                if (elapsed < 10000L)
-                    return true;
-
-                bool targetShifted = targetPos != Vector2i.Zero && rec.TargetPos != Vector2i.Zero &&
-                                     targetPos.Distance(rec.TargetPos) >= 240f;
-                bool playerMovedAway = currentPlayerPos != Vector2i.Zero && rec.PlayerPosAtClose != Vector2i.Zero &&
-                                       currentPlayerPos.Distance(rec.PlayerPosAtClose) >= 180f;
-                if (!targetShifted && !playerMovedAway)
-                    return true;
-            }
-            return false;
-        }
-
-        public static bool IsCheckpointObject(NetworkObject o)
-        {
-            if (o == null || !o.IsValid)
-                return false;
-            string meta = o.Metadata ?? string.Empty;
-            string name = o.Name ?? string.Empty;
-            return meta.Contains("Checkpoints/Checkpoint", StringComparison.OrdinalIgnoreCase) ||
-                   meta.Equals("Metadata/MiscellaneousObjects/Checkpoint", StringComparison.OrdinalIgnoreCase) ||
-                   name.Equals("Checkpoint", StringComparison.OrdinalIgnoreCase);
-        }
-
-        public static bool IsCheckpointActivated(NetworkObject o)
-        {
-            if (o == null || !o.IsValid)
-                return false;
-            try
-            {
-                var sm = o.Components?.StateMachineComponent;
-                if (sm?.StageStates != null)
-                {
-                    foreach (var st in sm.StageStates)
-                    {
-                        if (st != null &&
-                            (st.Name.Equals("checkpoint_state", StringComparison.OrdinalIgnoreCase) ||
-                             st.Name.Equals("activated", StringComparison.OrdinalIgnoreCase) ||
-                             st.Name.Equals("is_activated", StringComparison.OrdinalIgnoreCase)) &&
-                            st.Value >= 1)
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-            catch { }
-            return false;
-        }
-
-        public static void RecordActivatedCheckpoint(uint areaHash, Vector2i pos)
-        {
-            if (areaHash == 0 || pos == Vector2i.Zero)
-                return;
-            if (!_knownCheckpointsByArea.TryGetValue(areaHash, out var list) || list == null)
-            {
-                list = new List<Vector2i>();
-                _knownCheckpointsByArea[areaHash] = list;
-            }
-            if (list.All(p => p.Distance(pos) > 25f))
-                list.Add(pos);
-        }
-
-        public string Name => "ZoneExplorerTask";
-        public string Description => "Autonomously explores walkable zone grid nodes with POE2Radar full-map tile landmark & SleepingObjects awareness.";
-        public string Author => "Antigravity";
-        public string Version => "1.2.0";
-
-        private readonly HashSet<long> _clearedSectors = new HashSet<long>();
-        private readonly Stopwatch _breadcrumbSaveSw = Stopwatch.StartNew();
-
-        private sealed class PersistedAreaBreadcrumbs
-        {
-            public long UpdatedUtcTicks { get; set; }
-            public List<int[]> Visited { get; set; }
-            public List<int[]> Landmarks { get; set; }
-        }
-
-        private static string GetBreadcrumbCachePath()
-        {
-            string dir = System.IO.Path.GetDirectoryName(typeof(ZoneExplorerTask).Assembly.Location) ?? ".";
-            return System.IO.Path.Combine(dir, "VisitedBreadcrumbsCache.json");
-        }
-
-        private static long PackSector(int gx, int gy) => ((long)gx << 32) | (uint)gy;
-
-        private static long PackSectorForPos(Vector2i pos)
-        {
-            int gx = (int)Math.Floor(pos.X / 135.0);
-            int gy = (int)Math.Floor(pos.Y / 135.0);
-            return PackSector(gx, gy);
-        }
-
-        private void StampClearedSector(Vector2i pos)
-        {
-            if (pos == Vector2i.Zero) return;
-            int gx = (int)Math.Floor(pos.X / 135.0);
-            int gy = (int)Math.Floor(pos.Y / 135.0);
-            _clearedSectors.Add(PackSector(gx, gy));
-            _layer0Grid?.MarkExploredRadius(pos.X, pos.Y, 52);
-            for (int dx = -1; dx <= 1; dx++)
-            {
-                for (int dy = -1; dy <= 1; dy++)
-                {
-                    if (dx == 0 && dy == 0) continue;
-                    int cx = (gx + dx) * 135 + 67;
-                    int cy = (gy + dy) * 135 + 67;
-                    if (pos.Distance(new Vector2i(cx, cy)) <= 112f)
-                        _clearedSectors.Add(PackSector(gx + dx, gy + dy));
-                }
-            }
-        }
-
-        private void EnsureLayer0GridInitialized(uint areaHash)
-        {
-            if (areaHash == 0 || (_layer0AreaHash == areaHash && _layer0Grid != null))
-                return;
-
-            try
-            {
-                int tileCols = LokiPoe.TerrainData.Cols;
-                int tileRows = LokiPoe.TerrainData.Rows;
-                int bytesPerRow = LokiPoe.TerrainData.BytesPerRow;
-                byte[] rawLayer0 = LokiPoe.TerrainData.Layer0;
-                var grid = Layer0ExplorationGrid.FromRawLayer0(rawLayer0, tileCols, tileRows, bytesPerRow, Poe2RadarLandmarkScanner.TileGridCells);
-                if (grid != null)
-                {
-                    _layer0Grid = grid;
-                    _layer0AreaHash = areaHash;
-                    if (MapSessionStateStore.TryGet(areaHash, out var saved) &&
-                        saved.Layer0Cols == grid.Cols &&
-                        saved.Layer0Rows == grid.Rows &&
-                        !string.IsNullOrEmpty(saved.ExploredLayer0MaskB64))
-                    {
-                        try
-                        {
-                            byte[] mask = Convert.FromBase64String(saved.ExploredLayer0MaskB64);
-                            grid.ImportExploredMask(mask);
-                        }
-                        catch { }
-                    }
-                    foreach (var vp in _visitedPositions)
-                        grid.MarkExploredRadius(vp.X, vp.Y, 52);
-                }
-            }
-            catch { }
-        }
-
-        private void SaveBreadcrumbsToDisk(bool force = false)
-        {
-            if (_explorerAreaHash == 0)
-                return;
-            if (_visitedPositions.Count < 4 &&
-                _visitedQuestLandmarkPositions.Count == 0 &&
-                _visitedTransitions.Count == 0 &&
-                _blacklistedForwardLandmarks.Count == 0 &&
-                _unreachablePositions.Count == 0)
-                return;
-
-            MapSessionStateStore.SaveBreadcrumbs(
-                _explorerAreaHash,
-                _visitedPositions,
-                _visitedQuestLandmarkPositions,
-                _unreachablePositions,
-                force,
-                _visitedTransitions,
-                _blacklistedForwardLandmarks.Keys);
-
-            if (_layer0Grid != null && _layer0AreaHash == _explorerAreaHash)
-            {
-                MapSessionStateStore.SaveLayer0ExploredMask(
-                    _explorerAreaHash,
-                    _layer0Grid.Cols,
-                    _layer0Grid.Rows,
-                    _layer0Grid.ExportExploredMask(),
-                    force);
-            }
-        }
-
-        private bool TryLoadBreadcrumbsFromDisk(uint areaHash)
-        {
-            if (areaHash == 0) return false;
-            try
-            {
-                if (!MapSessionStateStore.TryGet(areaHash, out var entry))
-                    return false;
-
-                if (entry.CompletedSubArea)
-                    _completedSubAreaParentMapHashes.Add(areaHash);
-
-                if (entry.Visited != null && entry.Visited.Count > 0)
-                {
-                    foreach (var pt in entry.Visited)
-                    {
-                        if (pt != null && pt.Length >= 2)
-                        {
-                            var v = new Vector2i(pt[0], pt[1]);
-                            _visitedPositions.Add(v);
-                            StampClearedSector(v);
-                        }
-                    }
-                }
-
-                if (entry.Landmarks != null)
-                {
-                    foreach (var lp in entry.Landmarks)
-                    {
-                        if (lp != null && lp.Length >= 2)
-                            _visitedQuestLandmarkPositions.Add(new Vector2i(lp[0], lp[1]));
-                    }
-                }
-
-                if (entry.Unreachable != null)
-                {
-                    foreach (var up in entry.Unreachable)
-                    {
-                        if (up != null && up.Length >= 2)
-                            _unreachablePositions.Add(new Vector2i(up[0], up[1]));
-                    }
-                }
-
-                if (entry.VisitedTransitionIds != null)
-                {
-                    foreach (int tid in entry.VisitedTransitionIds)
-                    {
-                        if (tid != 0)
-                            _visitedTransitions.Add(tid);
-                    }
-                }
-
-                if (entry.BlacklistedForwardLandmarks != null)
-                {
-                    long expMs = _exploreEpochSw.ElapsedMilliseconds + 180000L;
-                    foreach (var bp in entry.BlacklistedForwardLandmarks)
-                    {
-                        if (bp != null && bp.Length >= 2)
-                            _blacklistedForwardLandmarks[new Vector2i(bp[0], bp[1])] = expMs;
-                    }
-                }
-
-                return _visitedPositions.Count > 0;
-            }
-            catch { }
-            return false;
-        }
 
         private static void SetBossBeelineActive(bool active)
         {
@@ -707,6 +291,11 @@ namespace ForbiddenRitesSuite.Bot
             _activeDoorAutoSw.Reset();
             _transitionAttempts.Clear();
             _inZoneArrivalOrigins.Clear();
+            _inZoneTransitionCooldowns.Clear();
+            _localTransitionTraversals.Clear();
+            _subIslandSweepMoveFailTicks = 0;
+            _lockedTransitionDwellSw.Reset();
+            _lockedTransitionDwellId = 0;
             _blacklistedForwardLandmarks.Clear();
             _forwardLandmarkUnreachableTicks.Clear();
             _forwardLandmarkMoveFailTicks.Clear();
@@ -868,1002 +457,6 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
-        private Vector2i GetBestCheckpointDestination(Vector2i myPos)
-        {
-            // During Delirium Mirror Sprint or when a Unique Map Boss is visible, fast-travel ONLY toward the Boss/BossArena,
-            // never backward to a stale grid waypoint (which can teleport out of the fog or away from the boss!).
-            bool deliriumSprint = LokiPoe.CurrentWorldArea?.IsMap == true && AtlasProgressionService.IsBossRushSprintActive();
-            var liveBoss = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
-                .Where(m => m != null && m.IsValid && !m.IsDead && m.IsHostile && m.Rarity == Rarity.Unique &&
-                            !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) &&
-                            ExilePather.PathDistance(myPos, m.Position) < 1_000_000f)
-                .OrderBy(m => m.Distance)
-                .FirstOrDefault();
-            if (liveBoss != null)
-            {
-                return liveBoss.Distance > 300f ? liveBoss.Position : Vector2i.Zero;
-            }
-            if (LokiPoe.CurrentWorldArea?.IsMap == true)
-            {
-                try
-                {
-                    var bossIcon = LokiPoe.InstanceInfo.MinimapIcons?
-                        .FirstOrDefault(i => i != null && i.MinimapIcon != null && i.LastSeenPosition != Vector2i.Zero &&
-                                             IsValidLiveBossMinimapIcon(i.MinimapIcon.Name, i.NetworkObject) &&
-                                             !LootAndInteractTask.IsPoiCompletedOrBlacklisted(i.NetworkObject?.Id ?? 0, i.LastSeenPosition) &&
-                                             !IsAlreadyVisited(i.LastSeenPosition, 55) &&
-                                             !IsUnreachablePosition(i.LastSeenPosition, 42));
-                    if (bossIcon != null)
-                        return myPos.Distance(bossIcon.LastSeenPosition) > 300f ? bossIcon.LastSeenPosition : Vector2i.Zero;
-
-                    if (!deliriumSprint &&
-                        _activeMinimapPoiPos != Vector2i.Zero &&
-                        !IsAlreadyVisited(_activeMinimapPoiPos, 55) &&
-                        !LootAndInteractTask.IsPoiCompletedOrBlacklisted(0, _activeMinimapPoiPos) &&
-                        !IsUnreachablePosition(_activeMinimapPoiPos, 42))
-                        return myPos.Distance(_activeMinimapPoiPos) > 300f ? _activeMinimapPoiPos : Vector2i.Zero;
-                }
-                catch { }
-            }
-            if (deliriumSprint)
-            {
-                var bossArena = _zoneLandmarks
-                    .Where(l => l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus &&
-                                !IsQuestOrBossLandmarkVisited(l, 55))
-                    .OrderBy(l => myPos.Distance(l.WalkablePosition))
-                    .FirstOrDefault();
-                return (bossArena != null && myPos.Distance(bossArena.WalkablePosition) > 300f)
-                    ? bossArena.WalkablePosition
-                    : Vector2i.Zero;
-            }
-
-            bool rush = ForbiddenRitesSettings.Instance.RushObjectives;
-            if (!rush)
-            {
-                var questLm = _zoneLandmarks
-                    .Where(l => l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus)
-                    .Where(l => !IsQuestOrBossLandmarkVisited(l, 55) &&
-                                !IsLandmarkSuppressed(l.WalkablePosition) &&
-                                !IsUnreachablePosition(l.WalkablePosition, 42))
-                    .OrderBy(l => myPos.Distance(l.WalkablePosition))
-                    .FirstOrDefault();
-                if (questLm != null)
-                    return questLm.WalkablePosition;
-            }
-
-            var forwardLm = _zoneLandmarks
-                .Where(l => l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.ForwardExit)
-                .Where(l => !Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(l.Label))
-                .Where(l => !_inZoneArrivalOrigins.Any(o => l.WalkablePosition.Distance(o) <= 65f))
-                .Where(l => ExilePather.PathExistsBetween(myPos, l.WalkablePosition))
-                .OrderByDescending(l => GetCampaignLandmarkPriority(l.Label, LokiPoe.CurrentWorldArea))
-                .ThenBy(l => myPos.Distance(l.WalkablePosition))
-                .FirstOrDefault();
-            if (forwardLm != null)
-                return forwardLm.WalkablePosition;
-
-            // If a ForwardExit (e.g. Aggorat behind Viper Napuatzi's arena barrier) is discovered on the radar
-            // but currently unreachable via ExilePather, march toward the furthest reachable point along its vector
-            // so we engage the blocking boss instead of ping-ponging on the far side of the zone.
-            var blockedForwardLm = _zoneLandmarks
-                .Where(l => l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.ForwardExit)
-                .Where(l => !Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(l.Label))
-                .Where(l => !_inZoneArrivalOrigins.Any(o => l.WalkablePosition.Distance(o) <= 65f))
-                .OrderByDescending(l => GetCampaignLandmarkPriority(l.Label, LokiPoe.CurrentWorldArea))
-                .FirstOrDefault();
-            if (blockedForwardLm != null && myPos.Distance(blockedForwardLm.WalkablePosition) > 120f)
-            {
-                foreach (double t in new[] { 0.85, 0.72, 0.58, 0.45, 0.32, 0.22, 0.14 })
-                {
-                    var probe = new Vector2i(
-                        myPos.X + (int)Math.Round((blockedForwardLm.WalkablePosition.X - myPos.X) * t),
-                        myPos.Y + (int)Math.Round((blockedForwardLm.WalkablePosition.Y - myPos.Y) * t));
-                    var walkable = ExilePather.FastWalkablePositionFor(probe, 30, true);
-                    if (walkable != Vector2i.Zero &&
-                        walkable.Distance(myPos) > 25f &&
-                        ExilePather.PathExistsBetween(myPos, walkable))
-                    {
-                        return walkable;
-                    }
-                }
-            }
-
-            if (_waypoints.Count > 0 && _currentWaypointIndex < _waypoints.Count)
-            {
-                Vector2i activeWp = _waypoints[_currentWaypointIndex];
-                if (activeWp != Vector2i.Zero && myPos.Distance(activeWp) > 300f)
-                    return activeWp;
-            }
-
-            return Vector2i.Zero;
-        }
-
-        private static readonly Stopwatch _lastAliveUniqueBossSw = new Stopwatch();
-        private static uint _lastUniqueBossAreaHash;
-
-        private static bool HasNearbyUnlootedBossOrQuestDrop(Vector2i myPos)
-        {
-            try
-            {
-                uint curHash = LokiPoe.LocalData.AreaHash;
-                if (curHash != _lastUniqueBossAreaHash)
-                {
-                    _lastUniqueBossAreaHash = curHash;
-                    _lastAliveUniqueBossSw.Reset();
-                }
-
-                bool hasAliveUnique = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
-                    .Any(m => m != null && m.IsValid && !m.IsDead && m.HealthPercent > 0f &&
-                              m.Rarity == Rarity.Unique && m.Distance <= 160f);
-                if (hasAliveUnique)
-                {
-                    _lastAliveUniqueBossSw.Restart();
-                    return true;
-                }
-
-                if (_lastAliveUniqueBossSw.IsRunning && _lastAliveUniqueBossSw.ElapsedMilliseconds < 3500)
-                    return true;
-
-                foreach (var wi in LokiPoe.ObjectManager.GetObjectsByType<WorldItem>())
-                {
-                    if (wi == null || !wi.IsValid || wi.Item == null || wi.Distance > 160f)
-                        continue;
-                    var item = wi.Item;
-                    string cls = item.Class ?? string.Empty;
-                    string meta = item.Metadata ?? string.Empty;
-                    string name = item.FullName ?? item.Name ?? string.Empty;
-                    bool isQuestOrBook = cls.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
-                        meta.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
-                        name.Contains("Ledger", StringComparison.OrdinalIgnoreCase) ||
-                        name.Contains("Book", StringComparison.OrdinalIgnoreCase);
-                    if (isQuestOrBook ||
-                        (wi.Distance <= 95f &&
-                         (name.Contains("Uncut", StringComparison.OrdinalIgnoreCase) ||
-                          item.Rarity == Rarity.Unique ||
-                          (cls.Contains("Currency", StringComparison.OrdinalIgnoreCase) &&
-                           (name.Contains("Exalted", StringComparison.OrdinalIgnoreCase) ||
-                            name.Contains("Chaos", StringComparison.OrdinalIgnoreCase) ||
-                            name.Contains("Divine", StringComparison.OrdinalIgnoreCase) ||
-                            name.Contains("Alchemy", StringComparison.OrdinalIgnoreCase) ||
-                            name.Contains("Regal", StringComparison.OrdinalIgnoreCase))))))
-                    {
-                        if (ExilePather.PathExistsBetween(myPos, wi.Position))
-                            return true;
-                    }
-                }
-            }
-            catch { }
-            return false;
-        }
-
-        /// <summary>
-        /// Decision 5: Hybrid Instant Dead-End / Wrong-Zone Fast-Exit:
-        /// Uses a reachable local Waypoint (<= 120f) immediately when available (saving a Town load screen),
-        /// otherwise casts & enters an immediate Town Portal instead of walking back across the dungeon on foot.
-        /// </summary>
-        private async Task<bool> TryHybridFastExitZoneAsync(string targetWpAreaId, string reason)
-        {
-            if (TrialOfChaosTask.IsActivelySeekingTempleOfChaos() || SekhemasTrialTask.IsActivelySeekingSekhemas())
-                return false;
-
-            Vector2i myPos = LokiPoe.MyPosition;
-            if (HasNearbyUnlootedBossOrQuestDrop(myPos))
-                return false;
-
-            bool hostileClose = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
-                .Any(m => m != null && m.IsValid && !m.IsDead && m.IsHostile && m.IsTargetable && !m.IsHidden &&
-                          m.Distance < 30f && !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) && !ForbiddenRitesRoutine.IsDamageImmune(m));
-            if (hostileClose)
-                return false;
-
-            if (!string.IsNullOrEmpty(targetWpAreaId) &&
-                !Poe2CampaignSpeedrunRouter.IsWaypointUnreached(targetWpAreaId) &&
-                LokiPoe.InstanceInfo.AvailableWaypoints?.ContainsKey(targetWpAreaId) == true)
-            {
-                var localWp = LokiPoe.ObjectManager.Waypoint ??
-                    LokiPoe.ObjectManager.GetObjectsByType<NetworkObject>()
-                        .FirstOrDefault(o => o != null && o.IsValid && o.IsTargetable && o.Distance <= 120f &&
-                            ((o.Metadata ?? string.Empty).Contains("Waypoint", StringComparison.OrdinalIgnoreCase) ||
-                             (o.Name ?? string.Empty).Equals("Waypoint", StringComparison.OrdinalIgnoreCase)));
-                if (localWp != null && localWp.IsValid && localWp.IsTargetable && localWp.Distance <= 120f)
-                {
-                    Vector2i wpWalk = ExilePather.IsWalkable(localWp.Position)
-                        ? localWp.Position
-                        : ExilePather.FastWalkablePositionFor(localWp.Position, 20, true);
-                    if (wpWalk != Vector2i.Zero && ExilePather.PathExistsBetween(myPos, wpWalk))
-                    {
-                        Log.InfoFormat("[ZoneExplorerTask] Hybrid fast-exit ({0}): using local Waypoint ({1:F0}f) -> '{2}'.",
-                            reason, localWp.Distance, targetWpAreaId);
-                        var st = await Poe2CampaignSpeedrunRouter.FastTravelViaTownWaypointWithStatusAsync(targetWpAreaId);
-                        if (st != Poe2CampaignSpeedrunRouter.WaypointTravelStatus.UnavailableOrFailed)
-                            return true;
-                    }
-                }
-            }
-
-            if (LokiPoe.InGameState.CanOpenTownPortal &&
-                (!_wrongZonePortalSw.IsRunning || _wrongZonePortalSw.ElapsedMilliseconds >= 10000))
-            {
-                _wrongZonePortalSw.Restart();
-                TownVendorAndStashTask.SkipNextReturnPortal = true;
-                Log.InfoFormat("[ZoneExplorerTask] Hybrid fast-exit ({0}): casting instant Town Portal -> '{1}'.",
-                    reason, string.IsNullOrEmpty(targetWpAreaId) ? "Town" : targetWpAreaId);
-                await OpenAndEnterTownPortalAsync(Log);
-                return true;
-            }
-
-            return false;
-        }
-
-        private bool IsUnreachablePosition(Vector2i pt, int radius = 48)
-        {
-            for (int i = 0; i < _unreachablePositions.Count; i++)
-            {
-                if (_unreachablePositions[i].Distance(pt) <= radius)
-                    return true;
-            }
-            return false;
-        }
-
-        private void RecordUnreachablePosition(Vector2i pt)
-        {
-            if (pt == Vector2i.Zero) return;
-            if (!IsUnreachablePosition(pt, 24))
-            {
-                if (_unreachablePositions.Count >= 96)
-                    _unreachablePositions.RemoveAt(0);
-                _unreachablePositions.Add(pt);
-            }
-        }
-
-        private bool IsBfsCellBlacklisted(uint areaHash, int x, int y, int radius = 24)
-        {
-            if (areaHash == 0 || _blacklistedBfsAreaHash != areaHash || _blacklistedBfsCells.Count == 0)
-                return false;
-            var pt = new Vector2i(x, y);
-            for (int i = 0; i < _blacklistedBfsCells.Count; i++)
-            {
-                if (_blacklistedBfsCells[i].Distance(pt) <= radius)
-                    return true;
-            }
-            return false;
-        }
-
-        private void RecordBlacklistedBfsCell(uint areaHash, Vector2i cell)
-        {
-            if (areaHash == 0 || cell == Vector2i.Zero)
-                return;
-            if (_blacklistedBfsAreaHash != areaHash)
-            {
-                _blacklistedBfsCells.Clear();
-                _blacklistedBfsAreaHash = areaHash;
-            }
-            for (int i = 0; i < _blacklistedBfsCells.Count; i++)
-            {
-                if (_blacklistedBfsCells[i].Distance(cell) <= 16f)
-                    return;
-            }
-            if (_blacklistedBfsCells.Count >= 128)
-                _blacklistedBfsCells.RemoveAt(0);
-            _blacklistedBfsCells.Add(cell);
-        }
-
-        public static bool TryPickPathableBfsCell(
-            Layer0ExplorationGrid grid,
-            Vector2i origin,
-            ICollection<Vector2i> blacklistedCells,
-            Func<Vector2i, Vector2i> snapWalkable,
-            Func<Vector2i, bool> isPathable,
-            out Vector2i chosenWalkable,
-            int minDistanceFromStart = 25,
-            int maxAttempts = 12,
-            int blockRadius = 24)
-        {
-            chosenWalkable = Vector2i.Zero;
-            if (grid == null || blacklistedCells == null || maxAttempts <= 0)
-                return false;
-
-            static bool IsBlocked(ICollection<Vector2i> blocked, int x, int y, int rad)
-            {
-                var pt = new Vector2i(x, y);
-                foreach (var b in blocked)
-                {
-                    if (b.Distance(pt) <= rad)
-                        return true;
-                }
-                return false;
-            }
-
-            for (int attempt = 0; attempt < maxAttempts; attempt++)
-            {
-                if (!grid.FindNearestUnexploredCellBfs(
-                    origin.X,
-                    origin.Y,
-                    out Vector2i bfsCell,
-                    (x, y) => IsBlocked(blacklistedCells, x, y, blockRadius),
-                    minDistanceFromStart))
-                {
-                    return false;
-                }
-
-                Vector2i walkable = snapWalkable != null ? snapWalkable(bfsCell) : bfsCell;
-                if (walkable != Vector2i.Zero &&
-                    !IsBlocked(blacklistedCells, walkable.X, walkable.Y, blockRadius) &&
-                    (isPathable == null || isPathable(walkable)))
-                {
-                    chosenWalkable = walkable;
-                    return true;
-                }
-
-                if (bfsCell != Vector2i.Zero)
-                    blacklistedCells.Add(bfsCell);
-                if (walkable != Vector2i.Zero && walkable != bfsCell && (isPathable == null || !isPathable(walkable)))
-                    blacklistedCells.Add(walkable);
-            }
-
-            return false;
-        }
-
-        public static bool TryParseGlobalOrDestinationStallPayload(
-            string payload,
-            uint currentAreaHash,
-            out Vector2i stallPos,
-            out Vector2i stallDest,
-            out int stallCount)
-        {
-            stallPos = Vector2i.Zero;
-            stallDest = Vector2i.Zero;
-            stallCount = 0;
-            if (string.IsNullOrWhiteSpace(payload))
-                return false;
-
-            var parts = payload.Split('|');
-            if (parts.Length < 3 ||
-                !uint.TryParse(parts[0], out uint stallHash) ||
-                stallHash != currentAreaHash)
-            {
-                return false;
-            }
-
-            var p1 = parts[1].Split(',');
-            var p2 = parts[2].Split(',');
-            if (p1.Length != 2 || p2.Length != 2 ||
-                !int.TryParse(p1[0], out int x1) || !int.TryParse(p1[1], out int y1) ||
-                !int.TryParse(p2[0], out int x2) || !int.TryParse(p2[1], out int y2))
-            {
-                return false;
-            }
-
-            stallCount = 1;
-            if (parts.Length >= 4 && int.TryParse(parts[3], out int parsedCount) && parsedCount > 0)
-                stallCount = parsedCount;
-
-            stallPos = new Vector2i(x1, y1);
-            stallDest = new Vector2i(x2, y2);
-            return true;
-        }
-
-        public static async Task<bool> TryFastTravelCheckPointUiAsync(Vector2i explicitTargetPos = default)
-        {
-            if (!LokiPoe.InGameState.CheckPointUi.IsOpened)
-                return false;
-
-            uint areaHash = LokiPoe.LocalData.AreaHash;
-            Vector2i myPos = LokiPoe.MyPosition;
-            Vector2i resolvedTargetPos = explicitTargetPos;
-            Vector2i currentCpPos = Vector2i.Zero;
-
-            try
-            {
-                var cps = LokiPoe.InGameState.CheckPointUi.Checkpoints;
-                if (cps != null && cps.Count > 0)
-                {
-                    foreach (var c in cps)
-                    {
-                        if (c != null && c.Position != Vector2i.Zero)
-                        {
-                            RecordActivatedCheckpoint(areaHash, c.Position);
-                            if (c.IsCurrent)
-                                currentCpPos = c.Position;
-                        }
-                    }
-
-                    if (cps.Count > 1 && (!_checkpointWarpCooldownSw.IsRunning || _checkpointWarpCooldownSw.ElapsedMilliseconds >= 10000))
-                    {
-                        Vector2i targetPos = explicitTargetPos != Vector2i.Zero
-                            ? explicitTargetPos
-                            : (_activeInstance != null ? _activeInstance.GetBestCheckpointDestination(myPos) : Vector2i.Zero);
-                        resolvedTargetPos = targetPos;
-
-                        if (targetPos != Vector2i.Zero && myPos.Distance(targetPos) > 200f)
-                        {
-                            foreach (var cp in cps.Where(c => c != null && !c.IsCurrent).OrderBy(c => c.Position.Distance(targetPos)))
-                            {
-                                float savedDist = myPos.Distance(targetPos) - cp.Position.Distance(targetPos);
-                                if (savedDist < 200f)
-                                    break;
-
-                                var res = LokiPoe.InGameState.CheckPointUi.TakeCheckpoint(cp.Id);
-                                if (res == LokiPoe.InGameState.CheckPointUi.TakeCheckpointResult.None)
-                                {
-                                    Log.InfoFormat("[CheckPointUi] Fast-traveling via Checkpoint {0} -> {1} (saves {2:F0}f toward {3})!",
-                                        cp.Id, cp.Position, savedDist, targetPos);
-                                    _checkpointWarpCooldownSw.Restart();
-                                    await Coroutine.Sleep(700);
-                                    return true;
-                                }
-
-                                if (res.ToString().Contains("NativeUnavailable", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    if (!_checkPointNativeUnavailableLoggedOnce)
-                                    {
-                                        _checkPointNativeUnavailableLoggedOnce = true;
-                                        Log.Info("[CheckPointUi] TakeCheckpoint returned NativeUnavailable — using 2D UI Element.CenterClickLocation() fallback.");
-                                    }
-
-                                    // 2D UI Click Fallback on Checkpoint UI Element (resolved dynamically by Int64 field signature per Rule 17)
-                                    var cpAddrField = typeof(LokiPoe.InGameState.CheckPointUi.Checkpoint)
-                                        .GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
-                                        .FirstOrDefault(f => f.FieldType == typeof(long));
-                                    long cpAddr = cpAddrField != null ? (long)cpAddrField.GetValue(cp) : 0L;
-                                    if (cpAddr != 0)
-                                    {
-                                        var cpEl = LokiPoe.Memory.GetObject<DreamPoeBot.Loki.Element>(cpAddr);
-                                        if (cpEl != null && cpEl.IsValid && cpEl.IsVisible)
-                                        {
-                                            Vector2i clickLoc = cpEl.CenterClickLocation();
-                                            if (clickLoc.X > 20 && clickLoc.Y > 20)
-                                            {
-                                                Vector2i prePos = LokiPoe.MyPosition;
-                                                LokiPoe.ProcessHookManager.ClearAllKeyStates();
-                                                MouseManager.SetMousePosition(clickLoc, false);
-                                                await Coroutine.Sleep(90);
-                                                MouseManager.ClickLMB(clickLoc.X, clickLoc.Y);
-                                                for (int w = 0; w < 6; w++)
-                                                {
-                                                    await Coroutine.Sleep(180);
-                                                    if (!LokiPoe.IsInGame || LokiPoe.MyPosition.Distance(prePos) > 40f)
-                                                    {
-                                                        _checkpointWarpCooldownSw.Restart();
-                                                        Log.InfoFormat("[CheckPointUi] 2D UI Checkpoint warp succeeded ({0} -> {1}, saved {2:F0}f toward {3})!",
-                                                            prePos, LokiPoe.MyPosition, savedDist, targetPos);
-                                                        if (LokiPoe.InGameState.CheckPointUi.IsOpened)
-                                                        {
-                                                            await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.CheckPointUi.IsOpened, 200, 1, "CheckPointUi.PostWarp");
-                                                        }
-                                                        return true;
-                                                    }
-                                                }
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.DebugFormat("[CheckPointUi] Fast-travel inspection note: {0}", ex.Message);
-            }
-
-            // Record a 25s no-warp cooldown on all nearby Checkpoint world objects (and current checkpoint position)
-            // so neither ZoneExplorerTask nor LootAndInteractTask immediately reopens the same Checkpoint.
-            try
-            {
-                long nowMs = _checkpointSessionSw.ElapsedMilliseconds;
-                bool recordedAnyObj = false;
-                foreach (var cpObj in LokiPoe.ObjectManager.Objects.Where(o => IsCheckpointObject(o) && o.Distance <= 45f))
-                {
-                    RecordCheckpointNoWarpCooldown(areaHash, cpObj.Id, cpObj.Position, resolvedTargetPos, myPos, nowMs);
-                    recordedAnyObj = true;
-                }
-                if (!recordedAnyObj)
-                {
-                    RecordCheckpointNoWarpCooldown(areaHash, 0, currentCpPos != Vector2i.Zero ? currentCpPos : myPos, resolvedTargetPos, myPos, nowMs);
-                }
-            }
-            catch { }
-
-            if (LokiPoe.InGameState.CheckPointUi.IsOpened)
-            {
-                Log.Info("[CheckPointUi] Closing CheckPointUi via Escape (no time-saving warp).");
-                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.CheckPointUi.IsOpened, 250, 1, "ZoneExplorerTask.CheckPointUi");
-            }
-            return true;
-        }
-
-        /// <summary>
-        /// Shared Smart Checkpoint Fast-Travel helper for both LootAndInteractTask (>300f backtracks) and ZoneExplorerTask (>300f frontier/landmark travel):
-        /// If an activated Checkpoint is within 140f and another known Checkpoint in _knownCheckpointsByArea[areaHash] saves >= 240f toward targetPos,
-        /// approaches the Checkpoint, opens CheckPointUi, and warps via TakeCheckpoint / 2D UI CenterClickLocation fallback.
-        /// </summary>
-        public static async Task<bool> TryFastTravelViaNearbyCheckpointAsync(Vector2i targetPos)
-        {
-            if (targetPos == Vector2i.Zero || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
-                return false;
-
-            if (_checkpointWarpCooldownSw.IsRunning && _checkpointWarpCooldownSw.ElapsedMilliseconds < 10000)
-                return false;
-
-            Vector2i myPos = LokiPoe.MyPosition;
-            float directDist = myPos.Distance(targetPos);
-            if (directDist <= 300f)
-                return false;
-
-            uint areaHash = LokiPoe.LocalData.AreaHash;
-            if (!_knownCheckpointsByArea.TryGetValue(areaHash, out var knownCps) || knownCps == null || knownCps.Count < 2)
-                return false;
-
-            if (!knownCps.Any(cp => directDist - cp.Distance(targetPos) >= 240f))
-                return false;
-
-            const float maxNearbyCpSearch = 140f;
-            long nowMs = _checkpointSessionSw.ElapsedMilliseconds;
-            var nearbyCp = LokiPoe.ObjectManager.Objects
-                .Where(o => IsCheckpointObject(o) && o.IsTargetable && o.Distance <= maxNearbyCpSearch)
-                .Where(o => !ShouldSuppressCheckpointReopen(areaHash, o.Id, o.Position, targetPos, myPos, nowMs))
-                .Where(o =>
-                {
-                    Vector2i w = ExilePather.IsWalkable(o.Position) ? o.Position : ExilePather.FastWalkablePositionFor(o.Position, 20, true);
-                    return w != Vector2i.Zero &&
-                           ExilePather.PathExistsBetween(myPos, w) &&
-                           ExilePather.PathDistance(myPos, w) <= maxNearbyCpSearch + 25f;
-                })
-                .OrderBy(o => o.Distance)
-                .FirstOrDefault();
-
-            if (nearbyCp == null)
-                return false;
-
-            if (nearbyCp.Distance > 18f)
-            {
-                if (_checkpointApproachId != nearbyCp.Id)
-                {
-                    _checkpointApproachId = nearbyCp.Id;
-                    _checkpointApproachSw.Restart();
-                }
-                else if (_checkpointApproachSw.ElapsedMilliseconds >= 6000)
-                {
-                    Log.WarnFormat("[CheckPointUi] Approach to Checkpoint {0} ({1:F0}f) timed out (>6.0s); cooling down.",
-                        nearbyCp.Id, nearbyCp.Distance);
-                    RecordCheckpointNoWarpCooldown(areaHash, nearbyCp.Id, nearbyCp.Position, targetPos, myPos, nowMs);
-                    _checkpointApproachId = 0;
-                    return false;
-                }
-
-                if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(nearbyCp.Position))
-                {
-                    await Coroutine.Sleep(50);
-                    return true;
-                }
-                return false;
-            }
-            _checkpointApproachId = 0;
-
-            RecordActivatedCheckpoint(areaHash, nearbyCp.Position);
-            Log.InfoFormat("[CheckPointUi] Opening nearby Checkpoint {0} ({1:F0}f) to fast-travel toward {2} ({3:F0}f away)...",
-                nearbyCp.Id, nearbyCp.Distance, targetPos, directDist);
-            await Coroutines.FinishCurrentAction(true);
-            await Coroutines.InteractWith(nearbyCp, false);
-            for (int w = 0; w < 6 && !LokiPoe.InGameState.CheckPointUi.IsOpened; w++)
-                await Coroutine.Sleep(120);
-
-            if (LokiPoe.InGameState.CheckPointUi.IsOpened)
-            {
-                RecordCheckpointNoWarpCooldown(areaHash, nearbyCp.Id, nearbyCp.Position, targetPos, myPos, nowMs);
-                await TryFastTravelCheckPointUiAsync(targetPos);
-                return true;
-            }
-
-            if (++_checkpointOpenFailCount >= 2)
-            {
-                _checkpointOpenFailCount = 0;
-                RecordCheckpointNoWarpCooldown(areaHash, nearbyCp.Id, nearbyCp.Position, targetPos, myPos, nowMs);
-            }
-            return false;
-        }
-
-        public static bool IsRequiredQuestOrPermanentBonusLandmark(
-            string label,
-            IReadOnlyCollection<string> activeQuestTexts = null,
-            string primaryLandmark = null)
-        {
-            if (string.IsNullOrWhiteSpace(label))
-                return false;
-
-            if (label.Contains("Waypoint", StringComparison.OrdinalIgnoreCase) ||
-                label.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase))
-                return false;
-
-            if (!string.IsNullOrWhiteSpace(primaryLandmark) &&
-                label.Contains(primaryLandmark, StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            if (activeQuestTexts != null)
-            {
-                foreach (var qt in activeQuestTexts)
-                {
-                    if (!string.IsNullOrWhiteSpace(qt) &&
-                        qt.IndexOf(label, StringComparison.OrdinalIgnoreCase) >= 0)
-                        return true;
-                }
-            }
-
-            // Permanent skill/spirit/resist/life/quest bonuses in PoE2 campaign
-            return label.Contains("Spirit", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Skill", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Resist", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Candlemass", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("King in the Mists", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Freythorn", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Ritual", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Bog Witch", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Ignagduk", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Blackjaw", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Silverfist", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Kabala", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Sisters of Garukhan", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Venom", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Una's Lute", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Generator", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Canal Mechanism", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Sacrificial Heart", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Sun Clan", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Stones of Serle", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Golden Tomb", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Altar", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Bell", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Boss", StringComparison.OrdinalIgnoreCase);
-        }
-
-        public static Poe2RadarLandmarkScanner.DiscoveredLandmark SelectCampaignObjectiveLandmark(
-            IReadOnlyList<Poe2RadarLandmarkScanner.DiscoveredLandmark> questAndBonusCandidates,
-            IReadOnlyList<Poe2RadarLandmarkScanner.DiscoveredLandmark> forwardExitCandidates,
-            bool rushObjectives,
-            IReadOnlyCollection<string> activeQuestTexts = null,
-            string primaryLandmark = null)
-        {
-            // Priority 1: Active Quest / Permanent Bonus Objectives (never skipped by RushObjectives=true)
-            if (questAndBonusCandidates != null && questAndBonusCandidates.Count > 0)
-            {
-                var requiredQuest = questAndBonusCandidates
-                    .FirstOrDefault(l => l != null && IsRequiredQuestOrPermanentBonusLandmark(l.Label, activeQuestTexts, primaryLandmark));
-                if (requiredQuest != null)
-                    return requiredQuest;
-
-                if (!rushObjectives)
-                    return questAndBonusCandidates[0];
-            }
-
-            // Priority 2: Forward Progression Exit
-            if (forwardExitCandidates != null && forwardExitCandidates.Count > 0)
-                return forwardExitCandidates[0];
-
-            // Priority 3: Any remaining QuestOrBossBonus when no ForwardExit exists
-            if (questAndBonusCandidates != null && questAndBonusCandidates.Count > 0)
-                return questAndBonusCandidates[0];
-
-            return null;
-        }
-
-        private bool IsQuestOrBossLandmarkVisited(Poe2RadarLandmarkScanner.DiscoveredLandmark lm, int radius = 52)
-        {
-            if (lm == null)
-                return true;
-
-            string label = lm.Label ?? string.Empty;
-            if (ForbiddenRitesSettings.Instance.EnableDedicatedFarm &&
-                string.Equals(LokiPoe.CurrentWorldArea?.Id, "G4_10", StringComparison.OrdinalIgnoreCase) &&
-                label.Contains("Boss", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-            if (label.Contains("Una's Lute", StringComparison.OrdinalIgnoreCase))
-            {
-                var mainInv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main);
-                if (mainInv?.Items != null && mainInv.Items.Any(i => i != null &&
-                        ((i.Name ?? string.Empty).Contains("Una's Lute", StringComparison.OrdinalIgnoreCase) ||
-                         (i.FullName ?? string.Empty).Contains("Una's Lute", StringComparison.OrdinalIgnoreCase))))
-                {
-                    return true;
-                }
-
-                // Only consider visited if the chest is visible & already opened AND no unlooted quest item is on the ground
-                var luteChest = LokiPoe.ObjectManager.GetObjectsByType<Chest>()
-                    .FirstOrDefault(c => c != null && c.IsValid &&
-                        ((c.Name ?? string.Empty).Contains("Una's Lute", StringComparison.OrdinalIgnoreCase) ||
-                         (c.Metadata ?? string.Empty).Contains("Una/Lutebox", StringComparison.OrdinalIgnoreCase)));
-                if (luteChest != null && luteChest.IsOpened)
-                {
-                    bool luteOnGround = LokiPoe.ObjectManager.GetObjectsByType<WorldItem>()
-                        .Any(w => w != null && w.IsValid && w.IsTargetable && w.Item != null &&
-                                  ((w.Item.Name ?? string.Empty).Contains("Una's Lute", StringComparison.OrdinalIgnoreCase) ||
-                                   (w.Item.FullName ?? string.Empty).Contains("Una's Lute", StringComparison.OrdinalIgnoreCase)));
-                    if (!luteOnGround)
-                        return true;
-                }
-
-                return false;
-            }
-
-            if (label.Contains("Canal Mechanism", StringComparison.OrdinalIgnoreCase))
-            {
-                var lever = LokiPoe.ObjectManager.Objects
-                    .Where(o => o != null && o.IsValid && o.Metadata != null &&
-                                (o.Metadata.Contains("WaterLevelLever", StringComparison.OrdinalIgnoreCase) ||
-                                 (o.Name ?? string.Empty).Contains("Canal Mechanism", StringComparison.OrdinalIgnoreCase)))
-                    .OrderBy(o => o.Position.Distance(lm.WalkablePosition))
-                    .FirstOrDefault(o => o.Position.Distance(lm.WalkablePosition) <= 65f);
-
-                if (lever != null && (lever.Components?.StateMachineComponent?.StageStates?.Any(st =>
-                        st != null && st.Name.Equals("water_level", StringComparison.OrdinalIgnoreCase) && st.Value >= 1) ?? false))
-                    return true;
-
-                if (lever != null && lever.Distance <= 65f && !lever.IsTargetable)
-                    return true; // Locked until another lever is pulled; skip for now without permanently blacklisting.
-
-                if (!ExilePather.PathExistsBetween(LokiPoe.Me.Position, lm.WalkablePosition))
-                    return true; // Behind undrained water; re-check once another lever drains it.
-
-                return false;
-            }
-
-            if (_visitedQuestLandmarkPositions.Contains(lm.WalkablePosition))
-                return true;
-
-            if (IsAlreadyVisited(lm.WalkablePosition, radius))
-            {
-                _visitedQuestLandmarkPositions.Add(lm.WalkablePosition);
-                return true;
-            }
-            return false;
-        }
-
-        public static bool IsLiveBossMinimapIconName(string iconName)
-        {
-            if (string.IsNullOrEmpty(iconName))
-                return false;
-            if (!iconName.Contains("Boss", StringComparison.OrdinalIgnoreCase))
-                return false;
-            if (iconName.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase) ||
-                iconName.Contains("Arena", StringComparison.OrdinalIgnoreCase) ||
-                iconName.Contains("Door", StringComparison.OrdinalIgnoreCase))
-                return false;
-            return true;
-        }
-
-        public static bool IsValidLiveBossMinimapIcon(string iconName, NetworkObject networkObject)
-        {
-            if (!IsLiveBossMinimapIconName(iconName))
-                return false;
-            if (networkObject != null)
-            {
-                if (!(networkObject is Monster bm) || !bm.IsValid || bm.IsDead)
-                    return false;
-            }
-            return true;
-        }
-
-        public static bool IsDeliriumBossRushLandmark(Poe2RadarLandmarkScanner.DiscoveredLandmark landmark)
-        {
-            if (landmark == null || landmark.Category != Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus)
-                return false;
-            string label = landmark.Label ?? string.Empty;
-            string tilePath = landmark.TilePath ?? string.Empty;
-            return label.Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("Arena", StringComparison.OrdinalIgnoreCase) ||
-                   label.Contains("BossLeaguePrecursorBeacon", StringComparison.OrdinalIgnoreCase) ||
-                   tilePath.Contains("BossLeaguePrecursorBeacon", StringComparison.OrdinalIgnoreCase) ||
-                   tilePath.Contains("Boss", StringComparison.OrdinalIgnoreCase);
-        }
-
-        public static bool IsBossLeaguePrecursorBeaconLandmark(Poe2RadarLandmarkScanner.DiscoveredLandmark landmark)
-        {
-            if (landmark == null)
-                return false;
-            string label = landmark.Label ?? string.Empty;
-            string tilePath = landmark.TilePath ?? string.Empty;
-            return label.Contains("BossLeaguePrecursorBeacon", StringComparison.OrdinalIgnoreCase) ||
-                   tilePath.Contains("BossLeaguePrecursorBeacon", StringComparison.OrdinalIgnoreCase);
-        }
-
-        public static bool IsFalseMapBossArenaArrival(
-            Poe2RadarLandmarkScanner.DiscoveredLandmark landmark,
-            Vector2i myPos,
-            IEnumerable<Vector2i> aliveUniqueBossPositions)
-        {
-            if (landmark == null || landmark.WalkablePosition == Vector2i.Zero)
-                return false;
-            string label = landmark.Label ?? string.Empty;
-            string tilePath = landmark.TilePath ?? string.Empty;
-            bool isMapBossArena = label.Contains("MapBossArena", StringComparison.OrdinalIgnoreCase) ||
-                                  tilePath.Contains("MapBossArena", StringComparison.OrdinalIgnoreCase);
-            if (!isMapBossArena)
-                return false;
-            if (myPos.Distance(landmark.WalkablePosition) > 100f)
-                return false;
-            if (aliveUniqueBossPositions != null)
-            {
-                foreach (var bossPos in aliveUniqueBossPositions)
-                {
-                    if (bossPos != Vector2i.Zero &&
-                        (landmark.WalkablePosition.Distance(bossPos) <= 140f || myPos.Distance(bossPos) <= 140f))
-                    {
-                        return false;
-                    }
-                }
-            }
-            return true;
-        }
-
-        private static Vector2i GetQuestOrBossLandmarkTarget(Poe2RadarLandmarkScanner.DiscoveredLandmark lm)
-        {
-            if (lm == null)
-                return Vector2i.Zero;
-
-            if ((lm.Label ?? string.Empty).Contains("Una's Lute", StringComparison.OrdinalIgnoreCase))
-            {
-                var luteChest = LokiPoe.ObjectManager.GetObjectsByType<Chest>()
-                    .FirstOrDefault(c => c != null && c.IsValid && c.IsTargetable && !c.IsOpened &&
-                        ((c.Name ?? string.Empty).Contains("Una's Lute", StringComparison.OrdinalIgnoreCase) ||
-                         (c.Metadata ?? string.Empty).Contains("Una/Lutebox", StringComparison.OrdinalIgnoreCase)));
-                if (luteChest != null)
-                    return luteChest.Position;
-            }
-
-            return lm.WalkablePosition;
-        }
-
-        private bool IsAlreadyVisited(Vector2i pt, int radius = 52)
-        {
-            if (radius >= 100 &&
-                LokiPoe.IsInGame &&
-                _clearedSectors.Contains(PackSectorForPos(pt)))
-            {
-                return true;
-            }
-            if (_layer0Grid != null && radius >= 48 && _layer0Grid.IsExplored(pt.X, pt.Y))
-                return true;
-            for (int i = 0; i < _visitedPositions.Count; i++)
-            {
-                if (_visitedPositions[i].Distance(pt) <= radius)
-                    return true;
-            }
-            return false;
-        }
-
-        private static bool IsEntryZoneBeforeTownUnlock(string areaId, Poe2CampaignSpeedrunRouter.SpeedrunNode speedTarget)
-        {
-            if (string.IsNullOrEmpty(areaId))
-                return false;
-            var avail = LokiPoe.InstanceInfo.AvailableWaypoints;
-            if (areaId.Equals("G1_1", StringComparison.OrdinalIgnoreCase))
-                return (speedTarget?.AreaId?.Equals("G1_town", StringComparison.OrdinalIgnoreCase) == true) ||
-                       avail == null || !avail.ContainsKey("G1_town");
-            if (areaId.Equals("G2_1", StringComparison.OrdinalIgnoreCase))
-                return (speedTarget?.AreaId?.Equals("G2_town", StringComparison.OrdinalIgnoreCase) == true) ||
-                       avail == null || !avail.ContainsKey("G2_town");
-            if (areaId.Equals("G3_1", StringComparison.OrdinalIgnoreCase))
-                return (speedTarget?.AreaId?.Equals("G3_town", StringComparison.OrdinalIgnoreCase) == true) ||
-                       avail == null || !avail.ContainsKey("G3_town");
-            return false;
-        }
-
-        private bool IsLandmarkSuppressed(Vector2i pos)
-        {
-            if (pos == Vector2i.Zero) return true;
-            long nowMs = _exploreEpochSw.ElapsedMilliseconds;
-            foreach (var kvp in _blacklistedForwardLandmarks)
-            {
-                if (nowMs < kvp.Value && kvp.Key.Distance(pos) <= 45f)
-                    return true;
-            }
-            if (_stuckPocketZones.Any(z => nowMs < z.ExpireMs && z.Pos.Distance(pos) <= 90f))
-                return true;
-            if (_inZoneArrivalOrigins.Any(o => o.Distance(pos) <= 65f))
-                return true;
-            return false;
-        }
-
-        private bool ShouldIgnoreSleepingPoi(Poe2RadarLandmarkScanner.DiscoveredLandmark poi, string curZoneId, bool skipVenomCryptsPoi)
-        {
-            if (poi == null)
-                return true;
-            if (poi.Category == Poe2RadarLandmarkScanner.LandmarkCategory.BackwardOrIgnored)
-                return true;
-            string lbl = poi.Label ?? string.Empty;
-            string tilePath = poi.TilePath ?? string.Empty;
-            if (LokiPoe.CurrentWorldArea?.IsMap == true &&
-                (lbl.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase) ||
-                 tilePath.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase) ||
-                 lbl.Contains("Waypoint", StringComparison.OrdinalIgnoreCase) ||
-                 tilePath.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)))
-                return true;
-            if (lbl.Contains("Troubled Camp", StringComparison.OrdinalIgnoreCase) ||
-                lbl.Contains("VENDOR", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (skipVenomCryptsPoi && lbl.Contains("Venom Crypts", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (poi.Category == Poe2RadarLandmarkScanner.LandmarkCategory.ForwardExit &&
-                Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(lbl))
-                return true;
-            if (poi.Category == Poe2RadarLandmarkScanner.LandmarkCategory.OptionalOrSide &&
-                (poi.TilePath ?? string.Empty).Contains("AreaTransition", StringComparison.OrdinalIgnoreCase))
-            {
-                string rawLabel = lbl.StartsWith("SleepingPOI:", StringComparison.OrdinalIgnoreCase)
-                    ? lbl.Substring("SleepingPOI:".Length).Trim()
-                    : lbl;
-                if (Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(rawLabel))
-                    return true;
-                if (string.Equals(curZoneId, "G3_14", StringComparison.OrdinalIgnoreCase) &&
-                    Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget() != null &&
-                    (rawLabel.Contains("Door", StringComparison.OrdinalIgnoreCase) ||
-                     rawLabel.Contains("Stairs", StringComparison.OrdinalIgnoreCase)))
-                {
-                    return true;
-                }
-            }
-            if (IsLandmarkSuppressed(poi.WalkablePosition))
-                return true;
-            if (_visitedQuestLandmarkPositions.Any(p => p.Distance(poi.WalkablePosition) <= 45f))
-                return true;
-            bool isSleepingRuneshapePoi =
-                !tilePath.Contains("Detonator", StringComparison.OrdinalIgnoreCase) &&
-                !lbl.Contains("Detonator", StringComparison.OrdinalIgnoreCase) &&
-                !tilePath.Contains("Expedition2EncounterQuest", StringComparison.OrdinalIgnoreCase) &&
-                (tilePath.Contains("Expedition2", StringComparison.OrdinalIgnoreCase) ||
-                 tilePath.Contains("RuneEncounter", StringComparison.OrdinalIgnoreCase) ||
-                 lbl.Contains("Expedition2", StringComparison.OrdinalIgnoreCase) ||
-                 lbl.Contains("RuneEncounter", StringComparison.OrdinalIgnoreCase));
-            if (isSleepingRuneshapePoi)
-            {
-                Vector2i checkPos = poi.RawGridCenter != Vector2i.Zero ? poi.RawGridCenter : poi.WalkablePosition;
-                if (ExpeditionRuneshapeTask.IsRemnantCompletedOrBlacklisted(0, checkPos) ||
-                    ExpeditionRuneshapeTask.IsRuneshapeBlockedByExpedition(checkPos, out _))
-                {
-                    return true;
-                }
-            }
-            if (LokiPoe.IsInGame && LokiPoe.Me != null && _blockedExploreDirs.Count > 0)
-            {
-                long nowMs = _exploreEpochSw.ElapsedMilliseconds;
-                Vector2i curPos = LokiPoe.MyPosition;
-                if (_stuckPocketZones.Any(z => nowMs < z.ExpireMs && z.Pos.Distance(curPos) <= 90f) &&
-                    _blockedExploreDirs.Any(b => nowMs < b.ExpireMs &&
-                        ((long)(poi.WalkablePosition.X - curPos.X) * b.Dir.X +
-                         (long)(poi.WalkablePosition.Y - curPos.Y) * b.Dir.Y) > 0))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private void SaveToZoneMemoryCache(uint areaHash)
-        {
-            if (areaHash == 0 || _visitedPositions.Count <= 3)
-                return;
-            if (_zoneMemoryCache.Count >= MaxZoneMemoryCache && !_zoneMemoryCache.ContainsKey(areaHash))
-            {
-                uint oldestKey = 0;
-                long oldestTicks = long.MaxValue;
-                foreach (var kv in _zoneMemoryCache)
-                {
-                    if (kv.Value.LastUsedTicks < oldestTicks)
-                    {
-                        oldestTicks = kv.Value.LastUsedTicks;
-                        oldestKey = kv.Key;
-                    }
-                }
-                if (oldestKey != 0)
-                    _zoneMemoryCache.Remove(oldestKey);
-            }
-            _zoneMemoryCache[areaHash] = (new List<Vector2i>(_visitedPositions), new List<Vector2i>(_farmInitialTargets), DateTime.UtcNow.Ticks);
-        }
 
         public async Task<bool> Run()
         {
@@ -2120,7 +713,8 @@ namespace ForbiddenRitesSuite.Bot
                         hasNearbyHostiles = true;
                     }
 
-                    if (m.Rarity == Rarity.Unique && !m.IsDead && m.Health > 0 && dist <= 90f &&
+                    float maxBossRadius = (m.Metadata ?? string.Empty).Contains("TheBeast", StringComparison.OrdinalIgnoreCase) ? 145f : 90f;
+                    if (m.Rarity == Rarity.Unique && !m.IsDead && m.Health > 0 && dist <= maxBossRadius &&
                         (m.IsAliveHostile || (m.IsHostile && m.Health < m.MaxHealth)) &&
                         dist < bestBossDist)
                     {
@@ -2200,9 +794,14 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         string curAreaId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
                         Poe2CampaignSpeedrunRouter.RequestFreshInstance(curAreaId);
-                        string exitTown = curAreaId.StartsWith("G4_", StringComparison.OrdinalIgnoreCase) ? "G4_town"
+                        string exitTown = curAreaId.StartsWith("G6_", StringComparison.OrdinalIgnoreCase) ? "G6_town"
+                            : curAreaId.StartsWith("G5_", StringComparison.OrdinalIgnoreCase) ? "G5_town"
+                            : curAreaId.StartsWith("G4_", StringComparison.OrdinalIgnoreCase) ? "G4_town"
                             : curAreaId.StartsWith("G3_", StringComparison.OrdinalIgnoreCase) ? "G3_town"
                             : curAreaId.StartsWith("G2_", StringComparison.OrdinalIgnoreCase) ? "G2_town"
+                            : curAreaId.StartsWith("P3_", StringComparison.OrdinalIgnoreCase) ? "P3_Town"
+                            : curAreaId.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) ? "P2_Town"
+                            : curAreaId.StartsWith("P1_", StringComparison.OrdinalIgnoreCase) ? "P1_Town"
                             : "G1_town";
                         Log.WarnFormat("[ZoneExplorerTask] Still sealed outside '{0}' after RespawnAtCheckpoint; portaling to {1} to open a fresh instance of '{2}'.",
                             sealedBoss.Name, exitTown, curAreaId);
@@ -2390,7 +989,11 @@ namespace ForbiddenRitesSuite.Bot
                         l != null &&
                         l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus &&
                         l.WalkablePosition == _activeForwardLandmarkPos);
-                    long fwdCooldownMs = ComputeGlobalWatchdogLandmarkCooldownMs(activeIsQuestBonus, isForwardExit: false);
+                    bool activeIsForwardExit = _zoneLandmarks.Any(l =>
+                        l != null &&
+                        l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.ForwardExit &&
+                        l.WalkablePosition == _activeForwardLandmarkPos);
+                    long fwdCooldownMs = ComputeGlobalWatchdogLandmarkCooldownMs(activeIsQuestBonus, activeIsForwardExit);
                     _blacklistedForwardLandmarks[_activeForwardLandmarkPos] = wdNowMs + fwdCooldownMs;
                     if (activeIsQuestBonus)
                     {
@@ -2496,7 +1099,19 @@ namespace ForbiddenRitesSuite.Bot
                     (fieldAreaId.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) && !string.Equals(fieldAreaId, "P2_6", StringComparison.OrdinalIgnoreCase) && string.Equals(targetWpId, "P2_Town", StringComparison.OrdinalIgnoreCase)) ||
                     (fieldAreaId.StartsWith("P3_", StringComparison.OrdinalIgnoreCase) && string.Equals(targetWpId, "P3_Town", StringComparison.OrdinalIgnoreCase));
 
-                if (!sameInterludeTown && targetTownUnlocked &&
+                var fieldNodeForExit = Poe2CampaignSpeedrunRouter.FindNodeByAreaNameOrId(fieldAreaId);
+                var targetWpNodeForExit = Poe2CampaignSpeedrunRouter.FindNodeByAreaNameOrId(targetWpId);
+                bool targetWpIsTown = (targetWpNodeForExit?.IsTown ?? false) ||
+                    (!string.IsNullOrEmpty(targetWpId) && targetWpId.EndsWith("_town", StringComparison.OrdinalIgnoreCase));
+                bool isCompletedDeadEndForExit = Poe2CampaignSpeedrunRouter.IsDeadEndSideZone(fieldAreaId) &&
+                    Poe2CampaignSpeedrunRouter.IsCompletedDeadEndSideZone(fieldAreaId, wpSpeedTarget, null, null);
+                bool allowForwardFastExit = ShouldAllowBehindTargetFastExit(
+                    fieldNodeForExit?.StepIndex ?? -1,
+                    targetWpNodeForExit?.StepIndex ?? -1,
+                    targetWpIsTown,
+                    isCompletedDeadEndForExit);
+
+                if (!sameInterludeTown && targetTownUnlocked && allowForwardFastExit &&
                     !alreadyAtBestWpForTarget && !string.IsNullOrEmpty(targetWpId) && !targetWpId.Equals(fieldAreaId, StringComparison.OrdinalIgnoreCase) &&
                     !Poe2CampaignSpeedrunRouter.IsWaypointUnreached(targetWpId))
                 {
@@ -2504,11 +1119,6 @@ namespace ForbiddenRitesSuite.Bot
                         return true;
                 }
             }
-
-            // Proactive Smart Checkpoint fast-travel when a distant destination (>300f) exists and an activated Checkpoint is within 140f
-            Vector2i cpDest = GetBestCheckpointDestination(myPos);
-            if (cpDest != Vector2i.Zero && await TryFastTravelViaNearbyCheckpointAsync(cpDest))
-                return true;
 
             // Quest progression check: clear temporary door and transition blacklists when quest progresses
             var currentSpeedTarget = Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget();
@@ -2541,6 +1151,8 @@ namespace ForbiddenRitesSuite.Bot
                 _explorerAreaIsTown = LokiPoe.CurrentWorldArea.IsTown;
 
                 _visitedPositions.Clear();
+                _subIslandSweptPoints.Clear();
+                _activeSubIslandSweepTarget = Vector2i.Zero;
                 _archivedSubzoneVisitedPositions.Clear();
                 _clearedSectors.Clear();
                 _frontierExhaustedForCurrentArea = false;
@@ -2557,6 +1169,11 @@ namespace ForbiddenRitesSuite.Bot
                 _activeDoorAutoSw.Reset();
                 _transitionAttempts.Clear();
                 _inZoneArrivalOrigins.Clear();
+                _inZoneTransitionCooldowns.Clear();
+                _localTransitionTraversals.Clear();
+                _subIslandSweepMoveFailTicks = 0;
+                _lockedTransitionDwellSw.Reset();
+                _lockedTransitionDwellId = 0;
                 _blacklistedForwardLandmarks.Clear();
                 _forwardLandmarkUnreachableTicks.Clear();
                 _forwardLandmarkMoveFailTicks.Clear();
@@ -2721,6 +1338,8 @@ namespace ForbiddenRitesSuite.Bot
                     _currentWaypointIndex = 0;
                     _zoneEntryOrigin = myPos;
                     _inZoneArrivalOrigins.Add(myPos);
+                    _lockedTransitionDwellSw.Reset();
+                    _lockedTransitionDwellId = 0;
                     _blacklistedForwardLandmarks.Clear();
                     _activeForwardLandmarkPos = Vector2i.Zero;
                     _forwardLandmarkSw.Reset();
@@ -2729,6 +1348,7 @@ namespace ForbiddenRitesSuite.Bot
                         .Where(t => t != null && t.IsValid && t.Position.Distance(myPos) <= 65f))
                     {
                         _visitedTransitions.Add(returnTrans.Id);
+                        StampInZoneTransitionCooldown(returnTrans.Id);
                     }
 
                     _zoneLandmarks.Clear();
@@ -3650,6 +2270,7 @@ namespace ForbiddenRitesSuite.Bot
                         : LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
                         .Where(t => t != null && t.IsValid && t.IsTargetable &&
                                     !_visitedTransitions.Contains(t.Id) &&
+                                    !IsTransitionOnInZoneCooldown(t.Id) &&
                                     !IsArrivalOriginTransition(t) &&
                                     !IsBackwardTransition(t, LokiPoe.CurrentWorldArea) &&
                                     !(t.Destination != null && !string.IsNullOrEmpty(t.Destination.Id) &&
@@ -4006,6 +2627,9 @@ namespace ForbiddenRitesSuite.Bot
                                 Vector2i snappedMoveDest = ExilePather.FastWalkablePositionFor(moveDest, 35, true);
                                 if (snappedMoveDest != Vector2i.Zero)
                                     moveDest = snappedMoveDest;
+
+                                if (myPos.Distance(moveDest) > 300f && await TryFastTravelViaNearbyCheckpointAsync(moveDest))
+                                    return true;
 
                                 bool moved = PlayerMoverManager.Current.MoveTowards(moveDest);
                                 if (!moved && LokiPoe.StateManager.IsEscapeStateActive)
@@ -4417,6 +3041,8 @@ namespace ForbiddenRitesSuite.Bot
                             : ExilePather.FastWalkablePositionFor(bossIcon.LastSeenPosition, 30, true);
                         if (bossIconWalk != Vector2i.Zero && PlayerMoverManager.Current != null)
                         {
+                            if (myPos.Distance(bossIconWalk) > 300f && await TryFastTravelViaNearbyCheckpointAsync(bossIconWalk))
+                                return true;
                             if (PlayerMoverManager.Current.MoveTowards(bossIconWalk))
                             {
                                 if (!_bossHuntLogSw.IsRunning || _bossHuntLogSw.ElapsedMilliseconds >= 5000)
@@ -4554,6 +3180,8 @@ namespace ForbiddenRitesSuite.Bot
                         : ExilePather.FastWalkablePositionFor(reachableRare.Position, 30, true);
                     if (rareWalk != Vector2i.Zero && PlayerMoverManager.Current != null)
                     {
+                        if (myPos.Distance(rareWalk) > 300f && await TryFastTravelViaNearbyCheckpointAsync(rareWalk))
+                            return true;
                         if (PlayerMoverManager.Current.MoveTowards(rareWalk))
                         {
                             if (!isAtlasOrDeliriumBossRush)
@@ -4678,6 +3306,8 @@ namespace ForbiddenRitesSuite.Bot
                                 return true;
                             }
 
+                            if (myPos.Distance(poiWalk) > 300f && await TryFastTravelViaNearbyCheckpointAsync(poiWalk))
+                                return true;
                             if (PlayerMoverManager.Current.MoveTowards(poiWalk))
                             {
                                 bool isBossMinimapPoi = IsValidLiveBossMinimapIcon(minimapPoi.MinimapIcon.Name, minimapPoi.NetworkObject);
@@ -4940,6 +3570,74 @@ namespace ForbiddenRitesSuite.Bot
             // BEFORE following/pruning old frontier waypoints.
             if (!activeBossNearby)
             {
+                var lockedTransPositions = LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
+                    .Where(t => t != null && t.IsValid && !t.IsTargetable)
+                    .Select(t => t.Position)
+                    .ToList();
+
+                var arenaGateCandidate = LokiPoe.ObjectManager.GetObjectsByType<TriggerableBlockage>()
+                    .Where(b => b != null && b.IsValid && !_blacklistedDoorAutoIds.Contains(b.Id) &&
+                                IsUnlockableArenaGateBlockage(
+                                    b.Name,
+                                    b.Metadata,
+                                    b.IsOpened,
+                                    b.IsTargetable,
+                                    lockedTransPositions.Any(p => p.Distance(b.Position) <= 45f)))
+                    .Select(b => new
+                    {
+                        Gate = b,
+                        Approach = ExilePather.IsWalkable(b.Position) ? b.Position : ExilePather.FastWalkablePositionFor(b.Position, 30, true)
+                    })
+                    .Where(x => x.Approach != Vector2i.Zero && ExilePather.PathExistsBetween(myPos, x.Approach))
+                    .OrderBy(x => x.Gate.Distance)
+                    .FirstOrDefault();
+
+                if (arenaGateCandidate != null)
+                {
+                    var gate = arenaGateCandidate.Gate;
+                    if (gate.Distance > 22f && myPos.Distance(arenaGateCandidate.Approach) > 12f)
+                    {
+                        Vector2i moveTarget = ExilePather.PathExistsBetween(myPos, gate.Position) ? gate.Position : arenaGateCandidate.Approach;
+                        if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(moveTarget))
+                        {
+                            await Coroutine.Sleep(40);
+                            return true;
+                        }
+                    }
+                    else
+                    {
+                        _doorAutoAttempts.TryGetValue(gate.Id, out int gateAttempts);
+                        gateAttempts++;
+                        _doorAutoAttempts[gate.Id] = gateAttempts;
+                        Log.InfoFormat("[ZoneExplorerTask] Opening arena gate '{0}' (Id={1}, meta={2}) at {3} (dist={4:F1}, attempt {5}/5)...",
+                            gate.Name, gate.Id, gate.Metadata, gate.Position, gate.Distance, gateAttempts);
+                        await Coroutines.InteractWith(gate, false);
+                        await Coroutine.Sleep(350);
+                        if (gate.IsOpened || !gate.IsTargetable)
+                        {
+                            Log.InfoFormat("[ZoneExplorerTask] Arena gate '{0}' opened; waiting for transition/navmesh update.", gate.Name);
+                            await Coroutine.Sleep(450);
+                            if (BotManager.IsRunning && LokiPoe.IsInGame && LokiPoe.Me != null &&
+                                !LokiPoe.StateManager.IsAreaLoadingStateActive && LokiPoe.LocalData.AreaHash != 0)
+                            {
+                                ExilePather.Reload(true);
+                            }
+                            _subIslandSweptPoints.Clear();
+                            _activeSubIslandSweepTarget = Vector2i.Zero;
+                            _lockedTransitionDwellSw.Reset();
+                            _lockedTransitionDwellId = 0;
+                            return true;
+                        }
+                        if (gateAttempts >= 5)
+                        {
+                            _blacklistedDoorAutoIds.Add(gate.Id);
+                            Log.WarnFormat("[ZoneExplorerTask] Arena gate '{0}' (Id={1}) did not open after {2} attempts; blacklisting.",
+                                gate.Name, gate.Id, gateAttempts);
+                        }
+                        return true;
+                    }
+                }
+
                 var unreachableDoorTarget = _zoneLandmarks
                     .Where(l => l != null && l.WalkablePosition != Vector2i.Zero &&
                                 (l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus ||
@@ -5070,12 +3768,9 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 // Pass a contiguous forward continuation waypoint as lookahead so Sprint & steering stay smooth across hops.
                 Vector2i continuationWp = Vector2i.Zero;
-                if (_waypoints.Count > 1)
+                if (_waypoints.Count > 1 && _currentWaypointIndex + 1 < _waypoints.Count)
                 {
-                    if (_currentWaypointIndex + 1 < _waypoints.Count)
-                        continuationWp = _waypoints[_currentWaypointIndex + 1];
-                    else if (_currentWaypointIndex > 0)
-                        continuationWp = _waypoints[0];
+                    continuationWp = _waypoints[_currentWaypointIndex + 1];
                 }
                 bool hasLookaheadWp = continuationWp != Vector2i.Zero && continuationWp != nextNode;
                 bool movedWp = PlayerMoverManager.Current != null &&
@@ -5132,7 +3827,7 @@ namespace ForbiddenRitesSuite.Bot
                 if (pathStart == Vector2i.Zero) pathStart = myPos;
 
                 var transition = LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
-                    .Where(t => t != null && t.IsValid && t.IsTargetable && !_visitedTransitions.Contains(t.Id) && !IsBackwardTransition(t, LokiPoe.CurrentWorldArea))
+                    .Where(t => t != null && t.IsValid && t.IsTargetable && !_visitedTransitions.Contains(t.Id) && !IsTransitionOnInZoneCooldown(t.Id) && !IsBackwardTransition(t, LokiPoe.CurrentWorldArea))
                     .Where(t => !IsArrivalOriginTransition(t))
                     .Where(t =>
                     {
@@ -5156,21 +3851,25 @@ namespace ForbiddenRitesSuite.Bot
             {
                 Vector2i retStart = ExilePather.IsWalkable(myPos) ? myPos : ExilePather.FastWalkablePositionFor(myPos, 25, true);
                 if (retStart == Vector2i.Zero) retStart = myPos;
+                string localReturnZoneId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
                 string curZoneName = LokiPoe.CurrentWorldArea?.Name ?? string.Empty;
-                bool nearSecretRoomIcon = string.Equals(LokiPoe.CurrentWorldArea?.Id, "G3_14", StringComparison.OrdinalIgnoreCase) &&
+                bool nearSecretRoomIcon = string.Equals(localReturnZoneId, "G3_14", StringComparison.OrdinalIgnoreCase) &&
                     LokiPoe.ObjectManager.GetObjectsByType<NetworkObject>()
                         .Any(o => o != null && o.IsValid && o.Distance <= 150f &&
                                   (o.Metadata ?? string.Empty).Contains("SecretRoomMinimapIcon", StringComparison.OrdinalIgnoreCase));
                 var returnLocal = LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
-                    .Where(t => t != null && t.IsValid && t.IsTargetable &&
-                                (t.Destination == null || string.IsNullOrEmpty(t.Destination.Id) || string.Equals(t.Destination.Id, "NULL", StringComparison.OrdinalIgnoreCase) || string.Equals(t.Destination.Id, LokiPoe.CurrentWorldArea?.Id, StringComparison.OrdinalIgnoreCase)) &&
-                                (t.TransitionType == TransitionTypes.Local ||
-                                 (t.Name ?? string.Empty).Contains("Stairs", StringComparison.OrdinalIgnoreCase) ||
-                                 (nearSecretRoomIcon && (t.Name ?? string.Empty).Contains("Door", StringComparison.OrdinalIgnoreCase))) &&
-                                (_visitedTransitions.Contains(t.Id) ||
-                                 (!string.IsNullOrWhiteSpace(curZoneName) && string.Equals((t.Name ?? string.Empty).Trim(), curZoneName, StringComparison.OrdinalIgnoreCase)) ||
-                                 (t.Name ?? string.Empty).Contains("Stairs", StringComparison.OrdinalIgnoreCase) ||
-                                 (nearSecretRoomIcon && (t.Name ?? string.Empty).Contains("Door", StringComparison.OrdinalIgnoreCase))))
+                    .Where(t => t != null && t.IsValid &&
+                                IsEligibleLocalSubIslandReturn(
+                                    t.IsTargetable,
+                                    t.Name,
+                                    t.TransitionType == TransitionTypes.Local,
+                                    t.Destination?.Id,
+                                    localReturnZoneId,
+                                    curZoneName,
+                                    _visitedTransitions.Contains(t.Id),
+                                    nearSecretRoomIcon))
+                    .Where(t => !IsTransitionOnInZoneCooldown(t.Id) &&
+                                (!_localTransitionTraversals.TryGetValue(t.Id, out int travCount) || travCount < 2))
                     .Where(t =>
                     {
                         Vector2i tw = ExilePather.IsWalkable(t.Position) ? t.Position : ExilePather.FastWalkablePositionFor(t.Position, 25, true);
@@ -5180,9 +3879,11 @@ namespace ForbiddenRitesSuite.Bot
                     .FirstOrDefault();
                 if (returnLocal != null)
                 {
+                    _subIslandSweptPoints.Clear();
+                    _activeSubIslandSweepTarget = Vector2i.Zero;
+                    _subIslandSweepMoveFailTicks = 0;
                     Log.InfoFormat("[ZoneExplorerTask] Local sub-island exhausted; taking return transition '{0}' @ {1} to rejoin main map.",
                         returnLocal.Name, returnLocal.Position);
-                    _visitedTransitions.Remove(returnLocal.Id);
                     _unreachablePositions.Clear();
                     if (await TryTakeAreaTransitionAsync(returnLocal, $"Local island return '{returnLocal.Name}'"))
                         return true;
@@ -5203,6 +3904,207 @@ namespace ForbiddenRitesSuite.Bot
                         _localIslandDiagSw.Restart();
                         Log.WarnFormat("[ZoneExplorerTask] Sub-island exhausted at {0} but no returnLocal matched. Nearby transitions: {1}",
                             myPos, string.Join(" | ", nearbyTransitions));
+                    }
+
+                    // Perception-range exit sweep: if the sub-island room is exhausted and no exit transition is within
+                    // the ~250f perception bubble, walk back to the farthest unswept breadcrumb in this room to reveal it.
+                    if (_activeSubIslandSweepTarget != Vector2i.Zero &&
+                        (myPos.Distance(_activeSubIslandSweepTarget) <= 40f || !ExilePather.PathExistsBetween(retStart, _activeSubIslandSweepTarget)))
+                    {
+                        var lockedTrans = myPos.Distance(_activeSubIslandSweepTarget) <= 40f
+                            ? LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
+                                .Where(t => t != null && t.IsValid && !t.IsTargetable && !IsArrivalOriginTransition(t) &&
+                                            t.Position.Distance(_activeSubIslandSweepTarget) <= 45f)
+                                .OrderBy(t => t.Distance)
+                                .FirstOrDefault()
+                            : null;
+                        if (lockedTrans != null)
+                        {
+                            var unlockGate = LokiPoe.ObjectManager.GetObjectsByType<TriggerableBlockage>()
+                                .Where(b => b != null && b.IsValid && !_blacklistedDoorAutoIds.Contains(b.Id) &&
+                                            b.Position.Distance(lockedTrans.Position) <= 45f &&
+                                            IsUnlockableArenaGateBlockage(b.Name, b.Metadata, b.IsOpened, b.IsTargetable, hasAdjacentLockedTransition: true))
+                                .OrderBy(b => b.Distance)
+                                .FirstOrDefault();
+                            if (unlockGate != null)
+                            {
+                                if (unlockGate.Distance > 22f)
+                                {
+                                    Vector2i gateWalk = ExilePather.IsWalkable(unlockGate.Position)
+                                        ? unlockGate.Position
+                                        : ExilePather.FastWalkablePositionFor(unlockGate.Position, 30, true);
+                                    if (gateWalk != Vector2i.Zero)
+                                        PlayerMoverManager.Current?.MoveTowards(gateWalk);
+                                    await Coroutine.Sleep(80);
+                                    return true;
+                                }
+                                Log.InfoFormat("[ZoneExplorerTask] Interacting with unlock gate '{0}' (Id={1}) beside locked transition '{2}'...",
+                                    unlockGate.Name, unlockGate.Id, lockedTrans.Name);
+                                await Coroutines.InteractWith(unlockGate, false);
+                                await Coroutine.Sleep(350);
+                                return true;
+                            }
+                            if (_lockedTransitionDwellId != lockedTrans.Id)
+                            {
+                                _lockedTransitionDwellId = lockedTrans.Id;
+                                _lockedTransitionDwellSw.Restart();
+                                Log.InfoFormat("[ZoneExplorerTask] Dwelling near non-targetable AreaTransition '{0}' @ {1} (dist={2:F0}) up to 4500ms to allow proximity unlock/animation...",
+                                    lockedTrans.Name, lockedTrans.Position, lockedTrans.Distance);
+                            }
+                            if (_lockedTransitionDwellSw.ElapsedMilliseconds < 4500)
+                            {
+                                if (myPos.Distance(lockedTrans.Position) > 18f)
+                                {
+                                    Vector2i lockWalk = ExilePather.IsWalkable(lockedTrans.Position)
+                                        ? lockedTrans.Position
+                                        : ExilePather.FastWalkablePositionFor(lockedTrans.Position, 25, true);
+                                    if (lockWalk != Vector2i.Zero)
+                                        PlayerMoverManager.Current?.MoveTowards(lockWalk);
+                                }
+                                await Coroutine.Sleep(120);
+                                return true;
+                            }
+                            var nearbyUnlockObjs = LokiPoe.ObjectManager.Objects
+                                .Where(o => o != null && o.IsValid &&
+                                            !(o is Monster) && !(o is WorldItem) &&
+                                            o.Position.Distance(lockedTrans.Position) <= 180f)
+                                .OrderBy(o => o.Position.Distance(lockedTrans.Position))
+                                .Take(12)
+                                .Select(o => $"{o.GetType().Name}:'{o.Name}'(tgt={o.IsTargetable},pos={o.Position},d={o.Position.Distance(lockedTrans.Position):F0},meta={o.Metadata})")
+                                .ToList();
+                            Log.WarnFormat("[ZoneExplorerTask] Non-targetable AreaTransition '{0}' @ {1} stayed locked after {2}ms dwell. Nearby objects: {3}",
+                                lockedTrans.Name, lockedTrans.Position, _lockedTransitionDwellSw.ElapsedMilliseconds, string.Join(" | ", nearbyUnlockObjs));
+                            _lockedTransitionDwellSw.Reset();
+                        }
+                        _subIslandSweptPoints.Add(_activeSubIslandSweepTarget);
+                        _activeSubIslandSweepTarget = Vector2i.Zero;
+                    }
+                    if (_activeSubIslandSweepTarget == Vector2i.Zero)
+                    {
+                        var opaqueBarriers = new List<Vector2i>();
+                        try
+                        {
+                            opaqueBarriers = LokiPoe.ObjectManager.Objects
+                                .Where(o => o != null && o.IsValid && !o.IsTargetable &&
+                                            IsOpaqueNonTargetableBarrierMetadata(o.Metadata))
+                                .Select(o => o.Position)
+                                .ToList();
+                        }
+                        catch { }
+
+                        bool CrossesVisibleBarrier(Vector2i dest)
+                        {
+                            if (opaqueBarriers.Count == 0)
+                                return false;
+                            // Fast segment-vs-circle pre-filter so we avoid calling ExilePather.FindPath for every breadcrumb
+                            bool nearDirectSegment = false;
+                            for (int bi = 0; bi < opaqueBarriers.Count; bi++)
+                            {
+                                var bp = opaqueBarriers[bi];
+                                float dx = dest.X - retStart.X;
+                                float dy = dest.Y - retStart.Y;
+                                float lenSq = dx * dx + dy * dy;
+                                float t = lenSq > 1f ? Math.Clamp(((bp.X - retStart.X) * dx + (bp.Y - retStart.Y) * dy) / lenSq, 0f, 1f) : 0f;
+                                float cx = retStart.X + t * dx;
+                                float cy = retStart.Y + t * dy;
+                                float ddx = bp.X - cx;
+                                float ddy = bp.Y - cy;
+                                if (ddx * ddx + ddy * ddy <= 140f * 140f)
+                                {
+                                    nearDirectSegment = true;
+                                    break;
+                                }
+                            }
+                            if (!nearDirectSegment)
+                                return false;
+                            try
+                            {
+                                var tp = ExilePather.FindPath(retStart, dest, true);
+                                return tp.Success && tp.Path != null &&
+                                       DoesPathCrossClosedBarrier(tp.Path, opaqueBarriers, 24f);
+                            }
+                            catch { return false; }
+                        }
+
+                        var reachableEntrances = new List<Vector2i>();
+                        var waypointIconPositions = new List<Vector2i>();
+                        try
+                        {
+                            var icons = LokiPoe.InstanceInfo.MinimapIcons;
+                            if (icons != null)
+                            {
+                                foreach (var mi in icons)
+                                {
+                                    if (mi?.MinimapIcon == null)
+                                        continue;
+                                    if (string.Equals(mi.MinimapIcon.Name, "Waypoint", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        if (mi.LastSeenPosition != Vector2i.Zero)
+                                            waypointIconPositions.Add(mi.LastSeenPosition);
+                                        continue;
+                                    }
+                                    if (!string.Equals(mi.MinimapIcon.Name, "Entrance", StringComparison.OrdinalIgnoreCase))
+                                        continue;
+                                    Vector2i rawPos = mi.LastSeenPosition;
+                                    if (rawPos == Vector2i.Zero)
+                                        continue;
+                                    Vector2i snapped = ExilePather.IsWalkable(rawPos)
+                                        ? rawPos
+                                        : ExilePather.FastWalkablePositionFor(rawPos, 25, true);
+                                    if (snapped != Vector2i.Zero &&
+                                        ExilePather.PathExistsBetween(retStart, snapped) &&
+                                        !CrossesVisibleBarrier(snapped))
+                                    {
+                                        reachableEntrances.Add(snapped);
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+
+                        var entranceSweepPt = PickSubIslandEntranceSweepPoint(
+                            myPos, reachableEntrances, _zoneEntryOrigin, _subIslandSweptPoints, 140f, waypointIconPositions, 300f);
+                        if (entranceSweepPt.HasValue)
+                        {
+                            _activeSubIslandSweepTarget = entranceSweepPt.Value;
+                            Log.InfoFormat("[ZoneExplorerTask] Sub-island exhausted; sweeping to reachable minimap 'Entrance' icon @ {0} (dist={1:F0}) to locate transition.",
+                                _activeSubIslandSweepTarget, myPos.Distance(_activeSubIslandSweepTarget));
+                        }
+                        else
+                        {
+                            var reachableBreadcrumbs = _visitedPositions
+                                .Where(p => p != Vector2i.Zero && ExilePather.IsWalkable(p) &&
+                                            ExilePather.PathExistsBetween(retStart, p) &&
+                                            !CrossesVisibleBarrier(p))
+                                .ToList();
+                            var nonOriginBreadcrumbs = _zoneEntryOrigin != Vector2i.Zero
+                                ? reachableBreadcrumbs.Where(p => p.Distance(_zoneEntryOrigin) > 140f).ToList()
+                                : reachableBreadcrumbs;
+                            var sweepPool = nonOriginBreadcrumbs.Count > 0 ? nonOriginBreadcrumbs : reachableBreadcrumbs;
+                            var sweepPt = PickSubIslandExitSweepPoint(myPos, sweepPool, _subIslandSweptPoints, 110f);
+                            if (sweepPt.HasValue)
+                            {
+                                _activeSubIslandSweepTarget = sweepPt.Value;
+                                Log.InfoFormat("[ZoneExplorerTask] Sub-island exhausted with no exit in perception range; sweeping back to visited point {0} (dist={1:F0}) to reveal exit transition.",
+                                    _activeSubIslandSweepTarget, myPos.Distance(_activeSubIslandSweepTarget));
+                            }
+                        }
+                    }
+                    if (_activeSubIslandSweepTarget != Vector2i.Zero && PlayerMoverManager.Current != null)
+                    {
+                        if (PlayerMoverManager.Current.MoveTowards(_activeSubIslandSweepTarget))
+                        {
+                            _subIslandSweepMoveFailTicks = 0;
+                        }
+                        else if (++_subIslandSweepMoveFailTicks >= 3)
+                        {
+                            Log.WarnFormat("[ZoneExplorerTask] Sub-island sweep target {0} failed MoveTowards 3 times; marking swept.", _activeSubIslandSweepTarget);
+                            _subIslandSweptPoints.Add(_activeSubIslandSweepTarget);
+                            _activeSubIslandSweepTarget = Vector2i.Zero;
+                            _subIslandSweepMoveFailTicks = 0;
+                        }
+                        await Coroutine.Sleep(50);
+                        return true;
                     }
                 }
 
@@ -5299,1977 +4201,5 @@ namespace ForbiddenRitesSuite.Bot
             return false;
         }
 
-        private async Task<bool> TryTakeAreaTransitionAsync(AreaTransition transition, string description)
-        {
-            if (transition == null || !transition.IsValid)
-                return false;
-
-            if (TrialOfChaosTask.IsActivelySeekingTempleOfChaos() &&
-                string.Equals(LokiPoe.CurrentWorldArea?.Id, "G3_5", StringComparison.OrdinalIgnoreCase) &&
-                !(transition.Name ?? string.Empty).Contains("Temple of Chaos", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            float interactRange = transition.Name != null && transition.Name.Contains("Stairs", StringComparison.OrdinalIgnoreCase) ? 12f : 26f;
-            if (transition.Distance > interactRange)
-            {
-                Vector2i moveDest = ExilePather.IsWalkable(transition.Position)
-                    ? transition.Position
-                    : ExilePather.FastWalkablePositionFor(transition.Position, 12, true);
-                if (moveDest == Vector2i.Zero) moveDest = transition.Position;
-                if (PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(moveDest))
-                {
-                    await Coroutine.Sleep(40);
-                    return true;
-                }
-                if (LokiPoe.StateManager.IsEscapeStateActive)
-                {
-                    await UiEscapeGuard.DismissEscapeMenuAsync(250, "ZoneExplorerTask.TransitionEscape");
-                    return true;
-                }
-                // Even if MoveTowards returned false on a 1-tick unstuck recovery, don't abandon a close forward transition to random grid exploration.
-                if (transition.Distance <= 250f)
-                {
-                    await Coroutine.Sleep(60);
-                    return true;
-                }
-                return false;
-            }
-
-            _transitionAttempts.TryGetValue(transition.Id, out int attempts);
-            attempts++;
-            _transitionAttempts[transition.Id] = attempts;
-
-            Vector2i beforePos = LokiPoe.MyPosition;
-            uint beforeHash = LokiPoe.LocalData.AreaHash;
-            Log.InfoFormat("[ZoneExplorerTask] Taking {0} (attempt {1}/4)...", description, attempts);
-            bool ok = await Coroutines.InteractWith(transition, false);
-
-            // P0.5: Poll up to 2000ms so fade-to-black intra-zone boat/gangplank transitions ('Isle of Kin', 'Ngakanu') complete before checking
-            bool inZoneTeleport = false;
-            bool transitioned = false;
-            for (int waitStep = 0; waitStep < 20; waitStep++)
-            {
-                await Coroutine.Sleep(100);
-                if (!LokiPoe.IsInGame)
-                {
-                    transitioned = true;
-                    break;
-                }
-                if (LokiPoe.LocalData.AreaHash != beforeHash)
-                {
-                    transitioned = true;
-                    break;
-                }
-                if (LokiPoe.MyPosition.Distance(beforePos) > 100f)
-                {
-                    inZoneTeleport = true;
-                    transitioned = true;
-                    break;
-                }
-            }
-
-            bool isArenaTransition = transition.Name != null && transition.Name.Contains("Arena", StringComparison.OrdinalIgnoreCase);
-            if (isArenaTransition && transitioned)
-            {
-                _transitionAttempts.Remove(transition.Id);
-            }
-            if (inZoneTeleport)
-            {
-                Vector2i arrivalPos = LokiPoe.MyPosition;
-                _inZoneArrivalOrigins.Add(arrivalPos);
-                foreach (var returnTrans in LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
-                    .Where(t => t != null && t.IsValid && t.Position.Distance(arrivalPos) <= 65f))
-                {
-                    _visitedTransitions.Add(returnTrans.Id);
-                }
-                Log.InfoFormat("[ZoneExplorerTask] In-zone transition '{0}' arrived at {1}; blacklisted return transitions within 65f.",
-                    transition.Name, arrivalPos);
-            }
-            if ((!isArenaTransition && (transitioned || attempts >= 4)) ||
-                (isArenaTransition && !transitioned && attempts >= 4))
-            {
-                _visitedTransitions.Add(transition.Id);
-                if (!transitioned)
-                {
-                    Log.WarnFormat("[ZoneExplorerTask] Transition '{0}' did not move player after {1} attempts; blacklisting.", transition.Name, attempts);
-                }
-            }
-            else if (!ok)
-            {
-                Log.DebugFormat("[ZoneExplorerTask] InteractWith('{0}') returned false; will retry.", transition.Name);
-            }
-            return true;
-        }
-
-        /// <summary>
-        /// Scores forward AreaTransitions according to the Act 1-4 + Interludes (5.3 -> 5.1 -> 5.2) Speedrun Route Guide.
-        /// Higher priority value is taken first when multiple forward exits exist in the same hub/zone.
-        /// </summary>
-        public static int GetCampaignTransitionPriority(AreaTransition t, DatWorldAreaWrapper currentArea)
-        {
-            if (t == null) return 0;
-            return GetCampaignLandmarkPriority($"{t.Name} {t.Metadata}", currentArea);
-        }
-
-        public static int GetCampaignLandmarkPriority(string labelOrName, DatWorldAreaWrapper currentArea)
-        {
-            if (string.IsNullOrWhiteSpace(labelOrName)) return 0;
-            string s = labelOrName;
-            string curId = currentArea?.Id?.ToLowerInvariant() ?? string.Empty;
-            string curName = currentArea?.Name?.ToLowerInvariant() ?? string.Empty;
-
-            // Act 3: Jiquani's Sanctum (g3_6_2) -> Zicoatl stays invulnerable (CannotBeDamaged=1) until BOTH Generators are powered!
-            if (curId.Contains("g3_6_2") || curName.Contains("sanctum"))
-            {
-                bool hasUnpoweredGenerator = false;
-                try
-                {
-                    hasUnpoweredGenerator = LokiPoe.ObjectManager.Objects.Any(o =>
-                        o != null && o.IsValid && o.IsTargetable &&
-                        ((o.Metadata != null && o.Metadata.Contains("MachinariumGeneratorButton", StringComparison.OrdinalIgnoreCase)) ||
-                         (o.Name != null && o.Name.Contains("Generator", StringComparison.OrdinalIgnoreCase))) &&
-                        !(o.Components?.StateMachineComponent?.StageStates?.Any(st =>
-                            st != null && st.IsActive && st.Name != null &&
-                            st.Name.IndexOf("activate", StringComparison.OrdinalIgnoreCase) >= 0) ?? false));
-                }
-                catch { }
-
-                if (hasUnpoweredGenerator)
-                {
-                    if (s.Contains("Generator", StringComparison.OrdinalIgnoreCase)) return 140;
-                    if (s.Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
-                        s.Contains("Zicoatl", StringComparison.OrdinalIgnoreCase) ||
-                        s.Contains("Corruption", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return -15;
-                    }
-                }
-            }
-
-            // Universal all-acts priority: boost the active Poe2CampaignSpeedrunRouter target & PrimaryLandmark,
-            // and deprioritize any landmark/area already behind the speedrun target.
-            var speedTarget = Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget();
-            if (speedTarget != null)
-            {
-                if ((!string.IsNullOrEmpty(speedTarget.AreaName) && s.Contains(speedTarget.AreaName, StringComparison.OrdinalIgnoreCase)) ||
-                    (!string.IsNullOrEmpty(speedTarget.PrimaryLandmark) && s.Contains(speedTarget.PrimaryLandmark, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return 120;
-                }
-                if (Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(s))
-                    return -20;
-            }
-
-            // Act 2: Deshar (g2_8) -> prioritize Path of Mourning forward exit over non-exit lore/corpse landmarks
-            if (curId.Contains("g2_8") || curName.Equals("deshar", StringComparison.OrdinalIgnoreCase))
-            {
-                if (s.Contains("Path of Mourning", StringComparison.OrdinalIgnoreCase)) return 100;
-                if (s.Contains("Forgotten Corpses", StringComparison.OrdinalIgnoreCase)) return -10;
-            }
-
-            // Act 2: Buried Shrines (g2_4_3) -> rush straight to The Water Goddess / The Vestibule / The Heart of Keth (Azarian boss arena)
-            if (curId.Contains("g2_4_3") || curName.Contains("buried shrines"))
-            {
-                if (s.Contains("Water Goddess", StringComparison.OrdinalIgnoreCase)) return 100;
-                if (s.Contains("Vestibule", StringComparison.OrdinalIgnoreCase)) return 95;
-                if (s.Contains("Heart of Keth", StringComparison.OrdinalIgnoreCase)) return 90;
-                if (s.Contains("Buried Shrines", StringComparison.OrdinalIgnoreCase)) return 80;
-                if (s.Contains("Elemental Offering", StringComparison.OrdinalIgnoreCase)) return 10;
-            }
-
-            // Act 1: The Grelwood (g1_4) -> Red Vale first (if no Runed Spikes), but if Runed Spikes are in inventory, prioritize Grim Tangle!
-            if (curId.Contains("g1_4") || curName.Contains("grelwood"))
-            {
-                bool hasSpikes = false;
-                try
-                {
-                    var inv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main);
-                    hasSpikes = inv?.Items?.Any(i => i != null && i.Name.Contains("Runed Spikes", StringComparison.OrdinalIgnoreCase)) ?? false;
-                }
-                catch { }
-
-                if (hasSpikes)
-                {
-                    // Spikes acquired! Head forward to Grim Tangle
-                    if (s.Contains("Grim Tangle", StringComparison.OrdinalIgnoreCase)) return 100;
-                    if (s.Contains("Red Vale", StringComparison.OrdinalIgnoreCase)) return 10;
-                }
-                else
-                {
-                    if (s.Contains("Red Vale", StringComparison.OrdinalIgnoreCase)) return 100;
-                    if (s.Contains("Grim Tangle", StringComparison.OrdinalIgnoreCase)) return 20;
-                }
-            }
-
-            // Act 1: Cemetery of the Eternals (g1_7) -> Dynamic progression: Mausoleum (G1_8) -> Tomb (G1_9) -> Memorial Gate / Lachlann (G1_7)
-            if (curId.Contains("g1_7") || curName.Contains("cemetery"))
-            {
-                Poe2CampaignSpeedrunRouter.GetCemeteryProgressionStage(
-                    out bool needMausoleum, out bool needTomb, out _);
-                if (needMausoleum)
-                {
-                    if (s.Contains("Mausoleum", StringComparison.OrdinalIgnoreCase) || s.Contains("Praetor", StringComparison.OrdinalIgnoreCase))
-                        return 125;
-                    return 5;
-                }
-                if (needTomb)
-                {
-                    if (s.Contains("Tomb", StringComparison.OrdinalIgnoreCase) || s.Contains("Consort", StringComparison.OrdinalIgnoreCase))
-                        return 125;
-                    return 5;
-                }
-                if (s.Contains("Hunting Grounds", StringComparison.OrdinalIgnoreCase) ||
-                    s.Contains("Arena", StringComparison.OrdinalIgnoreCase) ||
-                    s.Contains("Memorial", StringComparison.OrdinalIgnoreCase) ||
-                    s.Contains("Lachlann", StringComparison.OrdinalIgnoreCase)) return 125;
-
-                return 5;
-            }
-
-            // Act 1: Mausoleum of the Praetor (g1_8) / Tomb of the Consort (g1_9) -> Return to Cemetery of the Eternals
-            if (curId.Contains("g1_8") || curName.Contains("mausoleum") || curId.Contains("g1_9") || curName.Contains("tomb"))
-            {
-                if (s.Contains("Cemetery", StringComparison.OrdinalIgnoreCase)) return 100;
-                if (s.Contains("Forgotten Riches", StringComparison.OrdinalIgnoreCase)) return 80;
-            }
-
-            // Act 1: The Hunting Grounds (g1_11) -> Freythorn (+30 Spirit King in the Mists) before Ogham Farmlands
-            if (curId.Contains("g1_11") || curName.Contains("hunting grounds"))
-            {
-                if (s.Contains("Freythorn", StringComparison.OrdinalIgnoreCase) || s.Contains("Canopy", StringComparison.OrdinalIgnoreCase)) return 100;
-                if (s.Contains("Farmlands", StringComparison.OrdinalIgnoreCase)) return 50;
-            }
-
-            // Act 2: Traitor's Passage -> The Halani Gates (skip Balbala side room during speedrun)
-            if (curName.Contains("traitor"))
-            {
-                if (s.Contains("Halani", StringComparison.OrdinalIgnoreCase)) return 100;
-                if (s.Contains("Balbala", StringComparison.OrdinalIgnoreCase)) return -50;
-            }
-
-            // Act 2: Valley of the Titans -> Titan Grotto (Zalmarath)
-            if (curName.Contains("titans"))
-            {
-                if (s.Contains("Titan Grotto", StringComparison.OrdinalIgnoreCase)) return 100;
-            }
-
-            // Act 2: Deshar -> The Spires of Deshar (Sisters of Garukhan +10% Lightning Res)
-            if (curName.Contains("deshar") && !curName.Contains("spires"))
-            {
-                if (s.Contains("Spires of Deshar", StringComparison.OrdinalIgnoreCase)) return 100;
-            }
-
-            // Act 3: Jungle Ruins (G3_3) -> Infested Barrens vs Venom Crypts
-            if (curId.Contains("g3_3") || curName.Contains("jungle ruins"))
-            {
-                bool hasVenomDraughtQuest = Poe2CampaignSpeedrunRouter.GetActiveQuestTrackerTexts().Any(q =>
-                    q.Contains("Take a Venom Draught", StringComparison.OrdinalIgnoreCase));
-                if (!hasVenomDraughtQuest && s.Contains("Venom Crypts", StringComparison.OrdinalIgnoreCase)) return 100;
-                if (s.Contains("Infested Barrens", StringComparison.OrdinalIgnoreCase)) return hasVenomDraughtQuest ? 100 : 85;
-            }
-
-            // Act 3: Complete campaign progression priorities
-            if (curName.Contains("infested barrens"))
-            {
-                if (s.Contains("Chimeral Wetlands", StringComparison.OrdinalIgnoreCase)) return 100;
-                if (s.Contains("Azak Bog", StringComparison.OrdinalIgnoreCase)) return 85;
-                if (s.Contains("Matlan Waterways", StringComparison.OrdinalIgnoreCase)) return 80;
-                if (s.Contains("Larva Hollow", StringComparison.OrdinalIgnoreCase)) return -10;
-            }
-            if (curName.Contains("chimeral wetlands"))
-            {
-                if (s.Contains("Deadly Nest", StringComparison.OrdinalIgnoreCase) || s.Contains("Xyclucian", StringComparison.OrdinalIgnoreCase)) return 100;
-                if (s.Contains("Machinarium", StringComparison.OrdinalIgnoreCase)) return 95;
-                if (s.Contains("Temple of Chaos", StringComparison.OrdinalIgnoreCase)) return -10;
-            }
-            if (curName.Contains("machinarium"))
-            {
-                if (s.Contains("Sanctum", StringComparison.OrdinalIgnoreCase)) return 100;
-            }
-            if (curName.Contains("sanctum"))
-            {
-                if (s.Contains("Zicoatl", StringComparison.OrdinalIgnoreCase) || s.Contains("Arena", StringComparison.OrdinalIgnoreCase)) return 100;
-            }
-            // Act 3: The Drowned City -> The Molten Vault (Mektul Reforging Bench) & Utzaal -> Aggorat -> Black Chambers
-            if (curName.Contains("drowned city"))
-            {
-                if (s.Contains("Utzaal", StringComparison.OrdinalIgnoreCase)) return 95;
-                if (s.Contains("Apex of Filth", StringComparison.OrdinalIgnoreCase)) return 90;
-                if (s.Contains("Molten Vault", StringComparison.OrdinalIgnoreCase)) return 85;
-            }
-            if (curName.Contains("utzaal"))
-            {
-                if (s.Contains("Aggorat", StringComparison.OrdinalIgnoreCase)) return 100;
-            }
-            if (curName.Contains("aggorat"))
-            {
-                if (s.Contains("Black Chambers", StringComparison.OrdinalIgnoreCase)) return 100;
-            }
-            if (curName.Contains("black chambers"))
-            {
-                if (s.Contains("Doryani", StringComparison.OrdinalIgnoreCase) || s.Contains("Arena", StringComparison.OrdinalIgnoreCase)) return 100;
-            }
-
-            // Act 4: Kedge Bay -> Journey's End (Freed Matiki + Captain Hartlin)
-            if (curName.Contains("kedge bay"))
-            {
-                if (s.Contains("Journey's End", StringComparison.OrdinalIgnoreCase)) return 100;
-            }
-
-            // Interlude 1 (5.1): Scorched Farmlands (P1_1) -> Stones of Serle before Blackwood
-            if (curId.Contains("p1_1") || curName.Contains("scorched farmlands"))
-            {
-                if (s.Contains("Stones of serle", StringComparison.OrdinalIgnoreCase)) return 100;
-                if (s.Contains("Forest 1 of 2", StringComparison.OrdinalIgnoreCase) || s.Contains("Blackwood", StringComparison.OrdinalIgnoreCase)) return 85;
-            }
-
-            // Interlude 1 (5.1): Holten -> Wolvenhold (Oswin +2 Passives) before Holten Estate,
-            // unless InterludePart1 is already at StateId==5 (Explore Holten -> Holten Estate).
-            if (curName.Equals("holten", StringComparison.OrdinalIgnoreCase))
-            {
-                bool preferEstate = false;
-                try
-                {
-                    var qStates = LokiPoe.InGameState.GetCurrentQuestStates();
-                    if (qStates != null && qStates.TryGetValue("InterludePart1", out var p1State) && p1State.Value != null)
-                    {
-                        int id = p1State.Value.Id;
-                        string txt = p1State.Value.QuestStateText ?? string.Empty;
-                        if (id == 5 || txt.Contains("Holten Estate", StringComparison.OrdinalIgnoreCase))
-                            preferEstate = true;
-                    }
-                }
-                catch { }
-
-                if (preferEstate)
-                {
-                    if (s.Contains("Holten Estate", StringComparison.OrdinalIgnoreCase)) return 100;
-                    if (s.Contains("Wolvenhold", StringComparison.OrdinalIgnoreCase) || s.Contains("Woven", StringComparison.OrdinalIgnoreCase)) return 10;
-                }
-                else
-                {
-                    if (s.Contains("Wolvenhold", StringComparison.OrdinalIgnoreCase) || s.Contains("Woven", StringComparison.OrdinalIgnoreCase)) return 100;
-                    if (s.Contains("Holten Estate", StringComparison.OrdinalIgnoreCase)) return 60;
-                }
-            }
-
-            // Interlude 2 (5.2): The Khari Crossing -> Qimah (Seven Pillars permanent stat choice)
-            if (curName.Contains("khari crossing"))
-            {
-                if (s.Contains("Qimah", StringComparison.OrdinalIgnoreCase)) return 95;
-                if (s.Contains("Pools of Khatal", StringComparison.OrdinalIgnoreCase)) return 85;
-                if (s.Contains("Galai Gates", StringComparison.OrdinalIgnoreCase)) return 80;
-            }
-
-            // Interlude 3 (5.3): Glacial Tarn -> Howling Caves (Abominable Yeti +2 Passives) before Kriar Peaks
-            if (curName.Contains("glacial tarn"))
-            {
-                if (s.Contains("Howling Caves", StringComparison.OrdinalIgnoreCase)) return 100;
-                if (s.Contains("Kriar Peaks", StringComparison.OrdinalIgnoreCase) || s.Contains("Stagzing", StringComparison.OrdinalIgnoreCase)) return 60;
-            }
-
-            return 10;
-        }
-
-        /// <summary>
-        /// Returns true if the transition sits within 65f of a recorded arrival origin, excluding intra-zone
-        /// boat disembark gangplanks (same name as the current area, e.g. "Kedge Bay" on the arrival ship).
-        /// </summary>
-        private bool IsArrivalOriginTransition(AreaTransition t)
-        {
-            if (t == null) return false;
-            string curName = LokiPoe.CurrentWorldArea?.Name;
-            if (!string.IsNullOrEmpty(curName) &&
-                string.Equals(t.Name, curName, StringComparison.OrdinalIgnoreCase))
-                return false;
-            string meta = t.Metadata ?? string.Empty;
-            if (meta.Contains("Gangplank", StringComparison.OrdinalIgnoreCase) ||
-                meta.Contains("Disembark", StringComparison.OrdinalIgnoreCase))
-                return false;
-            return _inZoneArrivalOrigins.Any(o => t.Position.Distance(o) <= 65f);
-        }
-
-        private static bool IsForwardTransition(AreaTransition t, DatWorldAreaWrapper currentArea, string forwardLabel = null)
-        {
-            if (t == null || !t.IsValid)
-                return false;
-            if (IsBackwardTransition(t, currentArea) || IsOptionalSideAreaTransition(t))
-                return false;
-            if (!string.IsNullOrEmpty(forwardLabel) &&
-                !string.IsNullOrEmpty(t.Name) &&
-                t.Name.Contains(forwardLabel, StringComparison.OrdinalIgnoreCase))
-                return true;
-            return t.TransitionType != TransitionTypes.Local || GetCampaignTransitionPriority(t, currentArea) > 0;
-        }
-
-        private static bool IsBackwardTransition(AreaTransition t, DatWorldAreaWrapper currentArea)
-        {
-            if (t == null) return false;
-            string name = t.Name ?? string.Empty;
-            string meta = t.Metadata ?? string.Empty;
-
-            string curAreaId = currentArea?.Id ?? string.Empty;
-            // In Act 3 Sandswept Marsh (G3_1), Ziggurat Encampment IS the forward campaign exit!
-            // In Temple of Kopec (G3_12), Ziggurat Encampment is the BACKWARD entrance door (forward is Stairs Up -> Ketzuli).
-            bool isForwardZigguratEntry = name.Contains("Ziggurat", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(curAreaId, "G3_1", StringComparison.OrdinalIgnoreCase);
-            if (isForwardZigguratEntry)
-                return false;
-
-            // In Temple of Kopec (G3_12), only Stairs within 55f of a discovered "Stairs Up" landmark are forward;
-            // all other "Stairs" transitions lead DOWN to an earlier floor and must be treated as backward.
-            if (string.Equals(curAreaId, "G3_12", StringComparison.OrdinalIgnoreCase) &&
-                name.Contains("Stairs", StringComparison.OrdinalIgnoreCase) &&
-                _activeInstance != null)
-            {
-                var stairsUpLandmarks = _activeInstance._zoneLandmarks
-                    .Where(l => l != null && (l.Label ?? string.Empty).Contains("Stairs Up", StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-                if (stairsUpLandmarks.Count > 0 &&
-                    !stairsUpLandmarks.Any(l => l.WalkablePosition.Distance(t.Position) <= 55f))
-                {
-                    return true;
-                }
-            }
-
-            // Towns / Encampments / Hubs are otherwise backward
-            if (name.Contains("Encampment", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Town", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Ziggurat", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Caravan", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Kingsmarch", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Refuge", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Bazaar", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Glade", StringComparison.OrdinalIgnoreCase) ||
-                (name.Contains("Hideaway", StringComparison.OrdinalIgnoreCase) && !string.Equals(curAreaId, "G5_1", StringComparison.OrdinalIgnoreCase)) ||
-                name.Contains("All That Remains", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            // Never walk backward into an area behind the active campaign speedrun target (e.g. G5_6 -> G5_5 when targeting G5_7)
-            if (!string.IsNullOrEmpty(name) && Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(name))
-            {
-                return true;
-            }
-
-            // Speedrun router guard: never enter an earlier/completed Act 1 zone when our active quest target is ahead
-            if (Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(name))
-                return true;
-
-            // Act 4 Whakapanu Island (G4_3_1): never re-enter Singing Caverns (G4_3_2) when speedrun target is G4_3_1
-            // or Humming Pearl is already looted.
-            if (string.Equals(curAreaId, "G4_3_1", StringComparison.OrdinalIgnoreCase) &&
-                (name.Contains("Singing Caverns", StringComparison.OrdinalIgnoreCase) || meta.Contains("g4_3_2", StringComparison.OrdinalIgnoreCase)))
-            {
-                var st = Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget();
-                bool hasPearl = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items?
-                    .Any(i => i != null && i.IsValid && (i.Name ?? string.Empty).Contains("Humming Pearl", StringComparison.OrdinalIgnoreCase)) ?? false;
-                if (hasPearl || (st != null && string.Equals(st.AreaId, "G4_3_1", StringComparison.OrdinalIgnoreCase)))
-                    return true;
-            }
-
-            string currentId = currentArea?.Id?.ToLowerInvariant() ?? string.Empty;
-            string currentName = currentArea?.Name?.ToLowerInvariant() ?? string.Empty;
-
-            // Same-named area transitions (e.g. Act 4 Shrike Island boat/dock arrival transition) are never forward exits.
-            if (!string.IsNullOrWhiteSpace(currentName) &&
-                string.Equals(name.Trim(), currentName, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            // Act 1 backward transitions
-            if ((currentId.Contains("g1_4") || currentName.Contains("grelwood")) &&
-                (name.Contains("clearfell", StringComparison.OrdinalIgnoreCase) || meta.Contains("g1_2", StringComparison.OrdinalIgnoreCase)))
-                return true;
-
-            // Note: In The Red Vale (g1_5), the only progression exit IS back to The Grelwood (g1_4)!
-            // Therefore, The Grelwood is a forward progression exit from Red Vale, never backward.
-
-            if ((currentId.Contains("g1_7") || currentName.Contains("cemetery")))
-            {
-                if (name.Contains("grim tangle", StringComparison.OrdinalIgnoreCase) || meta.Contains("g1_6", StringComparison.OrdinalIgnoreCase))
-                    return true;
-
-                Poe2CampaignSpeedrunRouter.GetCemeteryProgressionStage(
-                    out bool needMausoleum, out bool needTomb, out _);
-
-                if (!needMausoleum &&
-                    (name.Contains("Mausoleum", StringComparison.OrdinalIgnoreCase) || name.Contains("Praetor", StringComparison.OrdinalIgnoreCase) || meta.Contains("g1_8", StringComparison.OrdinalIgnoreCase)))
-                    return true;
-
-                if ((needMausoleum || !needTomb) &&
-                    (name.Contains("Tomb", StringComparison.OrdinalIgnoreCase) || name.Contains("Consort", StringComparison.OrdinalIgnoreCase) || meta.Contains("g1_9", StringComparison.OrdinalIgnoreCase)))
-                    return true;
-            }
-
-            // Act 3: In Jungle Ruins (G3_3), treat The Venom Crypts (G3_4) as completed/backward once Corpse-snake Venom
-            // is looted ("Take a Venom Draught") so we head forward to Infested Barrens / Chimeral Wetlands instead of looping.
-            if ((currentId.Contains("g3_3") || currentName.Contains("jungle ruins")) &&
-                (name.Contains("Venom Crypts", StringComparison.OrdinalIgnoreCase) || meta.Contains("g3_4", StringComparison.OrdinalIgnoreCase)))
-            {
-                if (Poe2CampaignSpeedrunRouter.GetActiveQuestTrackerTexts().Any(q =>
-                    q.Contains("Take a Venom Draught", StringComparison.OrdinalIgnoreCase)))
-                {
-                    return true;
-                }
-            }
-
-            // In Mausoleum of the Praetor (G1_8) and Tomb of the Consort (G1_9), the progression exit IS back to Cemetery of the Eternals (G1_7)
-            // to unlock the Memorial Gate. Do NOT classify Cemetery of the Eternals as backward from G1_8/G1_9!
-            if ((currentId.Contains("g1_11") || currentName.Contains("hunting grounds")) &&
-                (name.Contains("cemetery", StringComparison.OrdinalIgnoreCase) || meta.Contains("g1_7", StringComparison.OrdinalIgnoreCase)))
-                return true;
-
-            if ((currentId.Contains("g1_12") || currentName.Contains("freythorn")) &&
-                name.Contains("hunting grounds", StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            if ((currentId.Contains("g1_13_1") || currentName.Contains("farmlands")) &&
-                name.Contains("hunting grounds", StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            if ((currentId.Contains("g1_13_2") || currentName.Contains("ogham village")) &&
-                name.Contains("farmlands", StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            if ((currentId.Contains("g1_14") || currentName.Contains("manor ramparts")) &&
-                name.Contains("ogham village", StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            if ((currentId.Contains("g1_15") || currentName.Contains("ogham manor")) &&
-                name.Contains("ramparts", StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            // Act 2 backward transitions
-            if (currentName.Contains("mawdun mine") && name.Contains("mawdun quarry", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("halani gates") && name.Contains("traitor", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("the lost city") && name.Equals("Keth", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("buried shrines") && name.Contains("the lost city", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("the bone pits") && name.Contains("mastodon badlands", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("titan grotto") && name.Contains("valley of the titans", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("path of mourning") && name.Equals("Deshar", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("spires of deshar") &&
-                (name.Equals("Deshar", StringComparison.OrdinalIgnoreCase) || name.Contains("path of mourning", StringComparison.OrdinalIgnoreCase)))
-                return true;
-
-            // Act 3 backward transitions
-            if (currentName.Contains("jungle ruins") && name.Contains("sandswept marsh", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("infested barrens") && name.Contains("jungle ruins", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("chimeral wetlands") && name.Contains("infested barrens", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("machinarium") && name.Contains("chimeral wetlands", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("matlan waterways") &&
-                (name.Contains("infested barrens", StringComparison.OrdinalIgnoreCase) ||
-                 name.Contains("chimeral wetlands", StringComparison.OrdinalIgnoreCase) ||
-                 (name.Contains("azak bog", StringComparison.OrdinalIgnoreCase) &&
-                  !string.Equals(Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget()?.AreaId, "G3_7", StringComparison.OrdinalIgnoreCase))))
-                return true;
-            if (currentName.Contains("azak bog") &&
-                (name.Contains("infested barrens", StringComparison.OrdinalIgnoreCase) ||
-                 name.Contains("matlan waterways", StringComparison.OrdinalIgnoreCase)))
-                return true;
-            if (currentName.Contains("jiquani's sanctum") && name.Contains("machinarium", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("drowned city") &&
-                (name.Contains("matlan waterways", StringComparison.OrdinalIgnoreCase) ||
-                 name.Contains("infested barrens", StringComparison.OrdinalIgnoreCase) ||
-                 (name.Contains("molten vault", StringComparison.OrdinalIgnoreCase) &&
-                  !string.Equals(Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget()?.AreaId, "G3_9", StringComparison.OrdinalIgnoreCase))))
-                return true;
-            if (currentName.Contains("drowned city") && name.Contains("apex of filth", StringComparison.OrdinalIgnoreCase))
-            {
-                bool hasIdol = LokiPoe.InstanceInfo.GetPlayerInventoryItemsBySlot(InventorySlot.Main)
-                    .Any(i => i != null && i.IsValid && !string.IsNullOrEmpty(i.Name) && i.Name.Contains("Temple Door Idol", StringComparison.OrdinalIgnoreCase));
-                bool g311Done = LokiPoe.InstanceInfo.AvailableWaypoints?.Values.Any(w => w != null && w.Id != null && w.Id.Equals("G3_11", StringComparison.OrdinalIgnoreCase)) == true;
-                if (hasIdol || g311Done)
-                    return true;
-            }
-            if (currentName.Contains("apex of filth") && name.Contains("drowned city", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("temple of kopec") && name.Contains("drowned city", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("utzaal") && name.Contains("temple of kopec", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("aggorat") && name.Contains("utzaal", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("black chambers") && name.Contains("aggorat", StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            // Act 4 & Interlude backward transitions
-            if (currentName.Contains("journey's end") && name.Contains("kedge bay", StringComparison.OrdinalIgnoreCase))
-                return true;
-            // G4_4_1 (Eye of Hinekora) -> G4_4_2 (Halls of the Dead) is FORWARD; returning from Halls of the Dead -> Eye of Hinekora is BACKWARD
-            if (currentName.Contains("halls of the dead") && name.Contains("eye of hinekora", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("trial of the ancestors") && name.Contains("halls of the dead", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("excavation") && name.Contains("arastas", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("ngakanu") && name.Contains("arastas", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("heart of the tribe") && name.Contains("ngakanu", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("solitary confinement") && name.Contains("abandoned prison", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("howling caves") && name.Contains("glacial tarn", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("kriar peaks") && name.Contains("glacial tarn", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("etched ravine") && name.Contains("kriar peaks", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("cuachic vault") && name.Contains("etched ravine", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("the blackwood") && name.Contains("scorched farmlands", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if ((currentId == "p1_1" || currentName.Contains("scorched farmlands")) &&
-                name.Contains("stones of serle", StringComparison.OrdinalIgnoreCase) &&
-                IsP12StonesOfSerleComplete())
-                return true;
-            if ((currentId == "p1_2" || currentName.Contains("stones of serle")) &&
-                name.Contains("scorched farmlands", StringComparison.OrdinalIgnoreCase))
-            {
-                bool sioraAliveOrP12Target =
-                    string.Equals(Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget()?.AreaId, "P1_2", StringComparison.OrdinalIgnoreCase) ||
-                    LokiPoe.ObjectManager.GetObjectsByType<Monster>().Any(m =>
-                        m != null && m.IsValid && !m.IsDead &&
-                        (m.Name ?? string.Empty).Contains("Siora", StringComparison.OrdinalIgnoreCase));
-                if (sioraAliveOrP12Target)
-                    return true;
-            }
-            if (currentName.Contains("aggorat") && name.Contains("black chambers", StringComparison.OrdinalIgnoreCase))
-            {
-                bool hasHeart = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items?
-                    .Any(i => i != null && i.IsValid && (i.Name ?? "").Contains("Sacrificial Heart", StringComparison.OrdinalIgnoreCase)) == true;
-                if (hasHeart)
-                    return true;
-            }
-            if (currentName.Contains("holten") && !currentName.Contains("estate") && name.Contains("blackwood", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("holten") && !currentName.Contains("estate") &&
-                (name.Contains("wolvenhold", StringComparison.OrdinalIgnoreCase) || name.Contains("woven", StringComparison.OrdinalIgnoreCase)))
-            {
-                try
-                {
-                    var qStates = LokiPoe.InGameState.GetCurrentQuestStates();
-                    if (qStates != null && qStates.TryGetValue("InterludePart1", out var p1State) && p1State.Value != null)
-                    {
-                        int id = p1State.Value.Id;
-                        string txt = p1State.Value.QuestStateText ?? string.Empty;
-                        if (id == 5 || txt.Contains("Holten Estate", StringComparison.OrdinalIgnoreCase))
-                            return true;
-                    }
-                }
-                catch { }
-            }
-            if (currentName.Contains("wolvenhold") && name.Equals("Holten", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("holten estate") && (name.Contains("wolvenhold", StringComparison.OrdinalIgnoreCase) || name.Equals("Holten", StringComparison.OrdinalIgnoreCase)))
-                return true;
-            if (currentName.Contains("qimah") && !currentName.Contains("reservoir") && name.Contains("galai gates", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (currentName.Contains("qimah reservoir") && name.Equals("Qimah", StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            return false;
-        }
-
-        private static bool IsP12StonesOfSerleComplete()
-        {
-            try
-            {
-                var qStates = LokiPoe.InGameState.GetCurrentQuestStates();
-                if (qStates != null && qStates.TryGetValue("InterludePart1", out var p1State) && p1State.Value != null)
-                {
-                    int id = p1State.Value.Id;
-                    string txt = p1State.Value.QuestStateText ?? string.Empty;
-                    if (id == 0 || id == 9 || id == 18 ||
-                        txt.Contains("Return to the Darkness", StringComparison.OrdinalIgnoreCase) ||
-                        txt.Contains("clear the way to the Blackwood", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
-                }
-            }
-            catch { }
-            return false;
-        }
-
-        private static bool IsOptionalSideAreaTransition(AreaTransition t)
-        {
-            if (t == null) return false;
-            string name = t.Name ?? string.Empty;
-            string meta = t.Metadata ?? string.Empty;
-
-            bool inEndgameMapOrSubArea = false;
-            try
-            {
-                var curArea = LokiPoe.CurrentWorldArea;
-                inEndgameMapOrSubArea = curArea != null &&
-                    (curArea.IsMap || AtlasProgressionService.IsEndgameLeagueSubArea(curArea));
-            }
-            catch { }
-
-            if (!inEndgameMapOrSubArea &&
-                (name.Contains("Abyssal Depths", StringComparison.OrdinalIgnoreCase) ||
-                 meta.Contains("AbyssSubAreaTransition", StringComparison.OrdinalIgnoreCase) ||
-                 meta.Contains("ExpeditionSubArea", StringComparison.OrdinalIgnoreCase)))
-            {
-                return true;
-            }
-
-            return name.Contains("Mud Burrow", StringComparison.OrdinalIgnoreCase) ||
-                   meta.Contains("FallenTreeSlash", StringComparison.OrdinalIgnoreCase) ||
-                   meta.Contains("FallenTreeWoods", StringComparison.OrdinalIgnoreCase) ||
-                   name.Contains("Lightless Passage", StringComparison.OrdinalIgnoreCase) ||
-                   meta.Contains("Abyss_Intro", StringComparison.OrdinalIgnoreCase) ||
-                   name.Contains("Trial of the Sekhemas", StringComparison.OrdinalIgnoreCase) ||
-                   name.Contains("The Temple of Chaos", StringComparison.OrdinalIgnoreCase) ||
-                   name.Contains("Larva Hollow", StringComparison.OrdinalIgnoreCase) ||
-                   name.Contains("The Molten Vault", StringComparison.OrdinalIgnoreCase) ||
-                   name.Contains("Looted Vault", StringComparison.OrdinalIgnoreCase) ||
-                   name.Contains("Mystic Refuge", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private bool IsPointBlockedFromOrigin(Vector2i origin, Vector2i pt, List<TriggerableBlockage> closedDoors)
-        {
-            long nowMs = _exploreEpochSw.ElapsedMilliseconds;
-            Vector2i pd = pt - origin;
-            foreach (var b in _blockedExploreDirs)
-            {
-                if (b.ExpireMs > nowMs && ((long)pd.X * b.Dir.X + (long)pd.Y * b.Dir.Y) > 0)
-                    return true;
-            }
-
-            if (closedDoors != null)
-            {
-                foreach (var door in closedDoors)
-                {
-                    Vector2i toDoor = door.Position - origin;
-                    Vector2i pastDoor = pt - door.Position;
-                    if (((long)pd.X * toDoor.X + (long)pd.Y * toDoor.Y) > 0 &&
-                        ((long)pastDoor.X * toDoor.X + (long)pastDoor.Y * toDoor.Y) > 0)
-                        return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static readonly Dictionary<string, uint> _waterwayObstaclesByKey = new Dictionary<string, uint>(StringComparer.Ordinal);
-        private static uint _waterwayObstacleAreaHash;
-        private static readonly Stopwatch _waterwaySyncSw = Stopwatch.StartNew();
-
-        private static void ClearWaterwayObstacles()
-        {
-            if (_waterwayObstaclesByKey.Count > 0)
-            {
-                foreach (uint id in _waterwayObstaclesByKey.Values)
-                {
-                    try { ExilePather.RemoveObstacle(id); } catch { }
-                }
-                _waterwayObstaclesByKey.Clear();
-                try { ExilePather.UpdateObstacles(); } catch { }
-            }
-            _waterwayObstacleAreaHash = 0;
-        }
-
-        private static void SyncWaterwayObstacles(uint currentHash)
-        {
-            string areaId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
-            if (!areaId.Equals("G3_2_2", StringComparison.OrdinalIgnoreCase))
-            {
-                ClearWaterwayObstacles();
-                return;
-            }
-
-            if (_waterwayObstacleAreaHash != 0 && _waterwayObstacleAreaHash != currentHash)
-            {
-                ClearWaterwayObstacles();
-            }
-
-            if (_waterwayObstacleAreaHash == currentHash && _waterwaySyncSw.ElapsedMilliseconds < 1500)
-                return;
-            _waterwaySyncSw.Restart();
-
-            // Cache Waterway_Water box obstacles per AreaHash so leaving the ~210f Network Bubble
-            // does NOT wipe known flooded canals from ExilePather; only remove when visibly drained (IsOpened).
-            var visibleWaters = LokiPoe.ObjectManager.GetObjectsByType<TriggerableBlockage>()
-                .Where(b => b != null && b.IsValid &&
-                            b.Metadata != null && b.Metadata.Contains("Waterway_Water", StringComparison.OrdinalIgnoreCase) &&
-                            b.BoundsMax.X > b.BoundsMin.X && b.BoundsMax.Y > b.BoundsMin.Y)
-                .ToList();
-
-            bool changed = false;
-            foreach (var w in visibleWaters)
-            {
-                string key = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                    "{0},{1}:{2},{3}", w.BoundsMin.X, w.BoundsMin.Y, w.BoundsMax.X, w.BoundsMax.Y);
-
-                if (w.IsOpened)
-                {
-                    if (_waterwayObstaclesByKey.TryGetValue(key, out uint existingRef))
-                    {
-                        try { ExilePather.RemoveObstacle(existingRef); } catch { }
-                        _waterwayObstaclesByKey.Remove(key);
-                        changed = true;
-                    }
-                }
-                else if (!_waterwayObstaclesByKey.ContainsKey(key))
-                {
-                    try
-                    {
-                        uint r = ExilePather.AddBoxObstacle(w.BoundsMin, w.BoundsMax, "Waterway_Water");
-                        if (r != 0)
-                        {
-                            _waterwayObstaclesByKey[key] = r;
-                            changed = true;
-                        }
-                    }
-                    catch { }
-                }
-            }
-
-            _waterwayObstacleAreaHash = currentHash;
-            if (changed)
-            {
-                try { ExilePather.UpdateObstacles(); } catch { }
-                Log.InfoFormat("[ZoneExplorerTask] Synced {0} cached Waterway_Water box obstacles into ExilePather.", _waterwayObstaclesByKey.Count);
-            }
-        }
-
-        private void BuildZoneExplorationGrid(Vector2i origin, uint areaHash)
-        {
-            if (areaHash != _explorerAreaHash)
-            {
-                _stuckPocketZones.Clear();
-                try { ForbiddenRitesBot.EnsureExilePatherLoadedForCurrentArea(); } catch { }
-            }
-            long pocketNowMs = _exploreEpochSw.ElapsedMilliseconds;
-            _stuckPocketZones.RemoveAll(z => z.ExpireMs <= pocketNowMs);
-            _explorerAreaHash = areaHash;
-            _waypoints.Clear();
-            _currentWaypointIndex = 0;
-            _waypointSw.Restart();
-
-            bool isMapSweep = LokiPoe.CurrentWorldArea?.IsMap == true;
-            int step = isMapSweep ? 135 : 80;
-            int visitedRadius = isMapSweep ? 112 : 72;
-            int minCandidateSpacing = isMapSweep ? 105 : 72;
-            const int maxRings = 16;
-            var gridBudgetSw = Stopwatch.StartNew();
-            var probedGridCells = new HashSet<(int, int)>();
-
-            var closedDoors = LokiPoe.ObjectManager.GetObjectsByType<TriggerableBlockage>()
-                .Where(b => b != null && b.IsValid && !b.IsOpened && origin.Distance(b.Position) <= 60f)
-                .ToList();
-
-            var candidates = new List<Vector2i>();
-            Vector2i pathOrigin = ExilePather.IsWalkable(origin)
-                ? origin
-                : ExilePather.FastWalkablePositionFor(origin, 25, true);
-            if (pathOrigin == Vector2i.Zero)
-                pathOrigin = origin;
-
-            // Build list of search origins: start with current player position, then nearest unexhausted frontier breadcrumbs
-            // so contiguous local pockets are cleared before leaping across the map.
-            var searchOrigins = new List<Vector2i> { origin };
-            if (_visitedPositions.Count > 2)
-            {
-                foreach (var bc in _visitedPositions.OrderBy(p => p.Distance(origin)))
-                {
-                    if (searchOrigins.All(o => o.Distance(bc) > 95))
-                    {
-                        searchOrigins.Add(bc);
-                        if (searchOrigins.Count >= 8)
-                            break;
-                    }
-                }
-            }
-
-            for (int originIdx = 0; originIdx < searchOrigins.Count; originIdx++)
-            {
-                var center = searchOrigins[originIdx];
-                if (originIdx > 0 && gridBudgetSw.ElapsedMilliseconds >= 220)
-                    break;
-                for (int r = 1; r <= maxRings; r++)
-                {
-                    if ((originIdx > 0 && gridBudgetSw.ElapsedMilliseconds >= 220) ||
-                        (r >= 8 && gridBudgetSw.ElapsedMilliseconds >= 350))
-                        break;
-                    for (int dx = -r; dx <= r; dx++)
-                    {
-                        for (int dy = -r; dy <= r; dy++)
-                        {
-                            if (Math.Abs(dx) != r && Math.Abs(dy) != r)
-                                continue;
-
-                            Vector2i pt = new Vector2i(center.X + dx * step, center.Y + dy * step);
-                            if (!probedGridCells.Add((pt.X / 64, pt.Y / 64)))
-                                continue;
-                            if (IsPointBlockedFromOrigin(origin, pt, closedDoors))
-                                continue;
-                            if (_stuckPocketZones.Any(z => z.Pos.Distance(pt) <= 90f))
-                                continue;
-                            if (IsAlreadyVisited(pt, visitedRadius) || IsUnreachablePosition(pt, 48))
-                                continue;
-
-                            Vector2i walkable = ExilePather.FastWalkablePositionFor(pt, 16, true);
-                            if (walkable != Vector2i.Zero &&
-                                !_stuckPocketZones.Any(z => z.Pos.Distance(walkable) <= 90f) &&
-                                !IsAlreadyVisited(walkable, visitedRadius) &&
-                                !IsUnreachablePosition(walkable, 48) &&
-                                candidates.All(c => c.Distance(walkable) > minCandidateSpacing))
-                            {
-                                // Decision 4: Enforce PathExistsBetween across ALL rings so disconnected sub-areas/cliffs are never queued!
-                                if (!ExilePather.PathExistsBetween(pathOrigin, walkable))
-                                    continue;
-
-                                candidates.Add(walkable);
-                            }
-                        }
-                    }
-
-                    if (candidates.Count >= 32 && r >= 6)
-                        break;
-                }
-
-                if (candidates.Count >= 16)
-                    break;
-            }
-
-            bool isFarmZone = FarmFallbackCoordinator.IsFarmModeActive &&
-                              string.Equals(FarmFallbackCoordinator.FarmTargetAreaId, LokiPoe.CurrentWorldArea?.Id, StringComparison.OrdinalIgnoreCase);
-
-            // In Farm Mode, never erase _visitedPositions; pull any remaining unvisited _farmInitialTargets instead!
-            if (candidates.Count == 0 && isFarmZone && _farmGridAreaHash == areaHash && _farmInitialTargets.Count > 0)
-            {
-                foreach (var pt in _farmInitialTargets)
-                {
-                    if (!IsAlreadyVisited(pt, 48) &&
-                        !IsUnreachablePosition(pt, 48) &&
-                        ExilePather.PathExistsBetween(pathOrigin, pt) &&
-                        candidates.All(c => c.Distance(pt) > 45))
-                        candidates.Add(pt);
-                }
-            }
-
-            // Decision 4: Preserve _visitedPositions on local frontier exhaustion!
-            // 1) Clear temporary blocks/unreachable cache and un-suppress reachable Local stairs/transitions first;
-            // 2) Widen ring step (step=110, 34 rings across spaced breadcrumbs) with PathExistsBetween BEFORE pruning _visitedPositions!
-            if (candidates.Count == 0 && !isFarmZone && _visitedPositions.Count > 4)
-            {
-                _blockedExploreDirs.Clear();
-                _stuckPocketZones.Clear();
-                _unreachablePositions.Clear();
-
-                bool hasReadyLocalTransition = false;
-                foreach (var localT in LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
-                    .Where(t => t != null && t.IsValid && t.IsTargetable && string.Equals(t.TransitionType.ToString(), "Local", StringComparison.OrdinalIgnoreCase)))
-                {
-                    Vector2i tw = ExilePather.IsWalkable(localT.Position) ? localT.Position : ExilePather.FastWalkablePositionFor(localT.Position, 25, true);
-                    if (tw != Vector2i.Zero && ExilePather.PathDistance(pathOrigin, tw) < 1_000_000f)
-                    {
-                        _visitedTransitions.Remove(localT.Id);
-                        _inZoneArrivalOrigins.RemoveAll(o => localT.Position.Distance(o) <= 75f);
-                        hasReadyLocalTransition = true;
-                    }
-                }
-
-                if (!hasReadyLocalTransition)
-                {
-                    const int wideStep = 110;
-                    const int maxWideRings = 20;
-                    var wideOrigins = new List<Vector2i> { origin };
-                    foreach (var bc in _visitedPositions.OrderByDescending(p => p.Distance(_zoneEntryOrigin)))
-                    {
-                        if (wideOrigins.All(o => o.Distance(bc) > 120))
-                        {
-                            wideOrigins.Add(bc);
-                            if (wideOrigins.Count >= 8)
-                                break;
-                        }
-                    }
-
-                    foreach (var wCenter in wideOrigins)
-                    {
-                        if (gridBudgetSw.ElapsedMilliseconds >= 500)
-                            break;
-                        for (int r = 1; r <= maxWideRings; r++)
-                        {
-                            if (gridBudgetSw.ElapsedMilliseconds >= 500)
-                                break;
-                            for (int dx = -r; dx <= r; dx++)
-                            {
-                                for (int dy = -r; dy <= r; dy++)
-                                {
-                                    if (Math.Abs(dx) != r && Math.Abs(dy) != r)
-                                        continue;
-
-                                    Vector2i pt = new Vector2i(wCenter.X + dx * wideStep, wCenter.Y + dy * wideStep);
-                                    if (!probedGridCells.Add((pt.X / 64, pt.Y / 64)))
-                                        continue;
-                                    if (IsAlreadyVisited(pt, 95))
-                                        continue;
-                                    Vector2i walkable = ExilePather.FastWalkablePositionFor(pt, 16, true);
-                                    if (walkable != Vector2i.Zero &&
-                                        !IsAlreadyVisited(walkable, 95) &&
-                                        candidates.All(c => c.Distance(walkable) > 55) &&
-                                        ExilePather.PathExistsBetween(pathOrigin, walkable))
-                                    {
-                                        candidates.Add(walkable);
-                                    }
-                                }
-                            }
-                            if (candidates.Count >= 20)
-                                break;
-                        }
-                        if (candidates.Count >= 20)
-                            break;
-                    }
-
-                    // Layer0 BFS frontier fallback when wide-ring scan found 0 candidates (zero breadcrumb pruning!)
-                    if (candidates.Count == 0 && _layer0Grid != null)
-                    {
-                        var combinedBfsBlacklist = new List<Vector2i>(_unreachablePositions.Count + _blacklistedBfsCells.Count);
-                        combinedBfsBlacklist.AddRange(_unreachablePositions);
-                        if (_blacklistedBfsAreaHash == areaHash)
-                            combinedBfsBlacklist.AddRange(_blacklistedBfsCells);
-                        int initialBlacklistCount = combinedBfsBlacklist.Count;
-
-                        if (TryPickPathableBfsCell(
-                            _layer0Grid,
-                            pathOrigin,
-                            combinedBfsBlacklist,
-                            cell => ExilePather.IsWalkable(cell) ? cell : ExilePather.FastWalkablePositionFor(cell, 28, true),
-                            walkable =>
-                            {
-                                if (!ExilePather.PathExistsBetween(pathOrigin, walkable))
-                                    return false;
-                                float pd = ExilePather.PathDistance(pathOrigin, walkable);
-                                return !float.IsNaN(pd) && !float.IsInfinity(pd) && pd < 1_000_000f;
-                            },
-                            out Vector2i bfsWalkable,
-                            minDistanceFromStart: 25,
-                            maxAttempts: 12,
-                            blockRadius: 24))
-                        {
-                            candidates.Add(bfsWalkable);
-                            Log.InfoFormat("[ZoneExplorerTask] Layer0 BFS frontier found connected unexplored cell @ {0}.", bfsWalkable);
-                        }
-
-                        for (int bi = initialBlacklistCount; bi < combinedBfsBlacklist.Count; bi++)
-                        {
-                            var failedCell = combinedBfsBlacklist[bi];
-                            RecordUnreachablePosition(failedCell);
-                            RecordBlacklistedBfsCell(areaHash, failedCell);
-                        }
-                    }
-                }
-            }
-
-            // Closed-door wing expansion: when local frontier candidates are sparse (< 3), seed walkable approaches to nearby explorable closed doors.
-            if (candidates.Count < 3)
-            {
-                try
-                {
-                    BlockedDoorTracker.SyncAreaHash(areaHash);
-                    var explorableDoors = LokiPoe.ObjectManager.GetObjectsByType<TriggerableBlockage>()
-                        .Where(tb => tb != null && tb.IsValid &&
-                                     !BlockedDoorTracker.Contains(tb.Id) &&
-                                     !_blacklistedDoorAutoIds.Contains(tb.Id) &&
-                                     IsExplorableClosedDoor(tb.Name, tb.Metadata, tb.IsDoor, tb.IsOpened, tb.IsTargetable) &&
-                                     pathOrigin.Distance(tb.Position) <= 450f &&
-                                     !IsAlreadyVisited(tb.Position, 40) &&
-                                     _unreachablePositions.All(u => u.Distance(tb.Position) > 30))
-                        .OrderBy(tb => pathOrigin.Distance(tb.Position));
-
-                    int seededDoors = 0;
-                    foreach (var tb in explorableDoors)
-                    {
-                        Vector2i approach = ExilePather.FastWalkablePositionFor(tb.Position, 24, true);
-                        if (approach == Vector2i.Zero ||
-                            candidates.Any(c => c.Distance(approach) <= 35) ||
-                            !ExilePather.PathExistsBetween(pathOrigin, approach))
-                            continue;
-
-                        candidates.Add(approach);
-                        seededDoors++;
-                        if (seededDoors >= 4)
-                            break;
-                    }
-                    if (seededDoors > 0)
-                        Log.InfoFormat("[ZoneExplorerTask] Seeded {0} closed-door frontier approach(es) to expand unexplored wing(s).", seededDoors);
-                }
-                catch { }
-            }
-
-            // Seed _waypoints with uncleansed Ritual Altars across all zones (R2 full POI)
-            {
-                try
-                {
-                    foreach (var rit in LokiPoe.ObjectManager.Objects
-                        .Where(o => o != null && o.IsValid &&
-                                    (o.Metadata.Contains("RitualRuneInteractable", StringComparison.OrdinalIgnoreCase) ||
-                                     o.Metadata.Contains("RitualRuneObject", StringComparison.OrdinalIgnoreCase) ||
-                                     o.Metadata.Contains("CanopyRitualAltar", StringComparison.OrdinalIgnoreCase) ||
-                                     o.Name.Contains("Ritual", StringComparison.OrdinalIgnoreCase)))
-                        .OrderBy(o => origin.Distance(o.Position)))
-                    {
-                        var sm = rit.Components.StateMachineComponent;
-                        var curState = sm?.StageStates?.FirstOrDefault(s => s.Name.Equals("current_state", StringComparison.OrdinalIgnoreCase));
-                        if (curState != null && curState.Value >= 2)
-                            continue;
-
-                        Vector2i walkable = ExilePather.FastWalkablePositionFor(rit.Position, 28, true);
-                        if (walkable != Vector2i.Zero && !IsAlreadyVisited(walkable, 48) && ExilePather.PathExistsBetween(pathOrigin, walkable))
-                        {
-                            if (_waypoints.All(w => w.Distance(walkable) > 45))
-                            {
-                                _waypoints.Add(walkable);
-                                Log.InfoFormat("[ZoneExplorerTask] Seeded uncleansed Ritual Altar @ {0} into exploration queue.", walkable);
-                            }
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            // In Farm Mode, include Quest/Sleeping/Optional landmarks in `candidates` so we sweep through them naturally without criss-crossing the whole map first.
-            bool isEndgameMapZone = LokiPoe.CurrentWorldArea?.IsMap == true;
-            if (isEndgameMapZone)
-            {
-                // Logical 3-Stage Endgame Radar Tour:
-                // 1) Delirium Mirror / Elder Madox FIRST (empowers the rest of the map clear)
-                // 2) Greedy Nearest-Neighbor sweep across all League POIs (Breach, Shrine, Essence, Strongbox, Ritual, Abyss, Verisium, Wisp, OptionalOrSide)
-                // 3) Map Boss Arena / Precursor Beacon LAST so the map finishes cleanly on the Boss!
-                bool skipVenomMapPoi = false;
-                string mapZoneId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
-                var allMapPois = new List<(Vector2i Pos, string Tag)>();
-
-                foreach (var questLm in _zoneLandmarks
-                    .Where(l => l != null &&
-                                (l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus ||
-                                 l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.OptionalOrSide) &&
-                                !IsLandmarkSuppressed(l.WalkablePosition) &&
-                                !IsQuestOrBossLandmarkVisited(l, 48) &&
-                                !IsPointBlockedFromOrigin(origin, l.WalkablePosition, closedDoors)))
-                {
-                    Vector2i targetPos = GetQuestOrBossLandmarkTarget(questLm);
-                    if (targetPos != Vector2i.Zero &&
-                        !IsUnreachablePosition(targetPos) &&
-                        ExilePather.PathExistsBetween(pathOrigin, targetPos) &&
-                        allMapPois.All(p => p.Pos.Distance(targetPos) > 45))
-                    {
-                        allMapPois.Add((targetPos, $"{questLm.Label} {questLm.TilePath}"));
-                    }
-                }
-
-                foreach (var sleepPoi in Poe2RadarLandmarkScanner.ScanSleepingPois(_zoneEntryOrigin))
-                {
-                    if (ShouldIgnoreSleepingPoi(sleepPoi, mapZoneId, skipVenomMapPoi))
-                        continue;
-                    if (sleepPoi.Category != Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus &&
-                        sleepPoi.Category != Poe2RadarLandmarkScanner.LandmarkCategory.OptionalOrSide)
-                        continue;
-                    Vector2i spPos = sleepPoi.WalkablePosition;
-                    if (spPos != Vector2i.Zero &&
-                        !IsAlreadyVisited(spPos, 48) &&
-                        !IsUnreachablePosition(spPos) &&
-                        ExilePather.PathExistsBetween(pathOrigin, spPos) &&
-                        allMapPois.All(p => p.Pos.Distance(spPos) > 45))
-                    {
-                        allMapPois.Add((spPos, $"{sleepPoi.Label} {sleepPoi.TilePath}"));
-                    }
-                }
-
-                static bool IsDeliriumStarterTag(string tag) =>
-                    tag.IndexOf("Affliction", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    tag.IndexOf("Delirium", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    tag.IndexOf("Madox", StringComparison.OrdinalIgnoreCase) >= 0;
-
-                static bool IsBossOrBeaconTag(string tag) =>
-                    tag.IndexOf("Boss", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    tag.IndexOf("TowerCompletion", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    tag.IndexOf("PrecursorBeacon", StringComparison.OrdinalIgnoreCase) >= 0;
-
-                var deliriumStage = allMapPois.Where(p => IsDeliriumStarterTag(p.Tag)).OrderBy(p => origin.Distance(p.Pos)).ToList();
-                var leaguePool = allMapPois.Where(p => !IsDeliriumStarterTag(p.Tag) && !IsBossOrBeaconTag(p.Tag)).ToList();
-                var bossStage = allMapPois.Where(p => !IsDeliriumStarterTag(p.Tag) && IsBossOrBeaconTag(p.Tag)).ToList();
-
-                var orderedMapTour = new List<Vector2i>();
-                Vector2i tourCursor = origin;
-                foreach (var d in deliriumStage)
-                {
-                    orderedMapTour.Add(d.Pos);
-                    tourCursor = d.Pos;
-                }
-                if (AtlasProgressionService.IsBossRushSprintActive())
-                {
-                    // During active timed Delirium Mirror fog, push toward the Boss Arena FIRST before sweeping saved League POIs.
-                    foreach (var b in bossStage.OrderBy(p => tourCursor.Distance(p.Pos)))
-                    {
-                        orderedMapTour.Add(b.Pos);
-                        tourCursor = b.Pos;
-                    }
-                }
-                while (leaguePool.Count > 0)
-                {
-                    int nextIdx = 0;
-                    float bestD = float.MaxValue;
-                    for (int i = 0; i < leaguePool.Count; i++)
-                    {
-                        float d = tourCursor.Distance(leaguePool[i].Pos);
-                        if (d < bestD)
-                        {
-                            bestD = d;
-                            nextIdx = i;
-                        }
-                    }
-                    Vector2i picked = leaguePool[nextIdx].Pos;
-                    leaguePool.RemoveAt(nextIdx);
-                    orderedMapTour.Add(picked);
-                    tourCursor = picked;
-                }
-                if (!AtlasProgressionService.IsBossRushSprintActive())
-                {
-                    foreach (var b in bossStage.OrderBy(p => tourCursor.Distance(p.Pos)))
-                    {
-                        orderedMapTour.Add(b.Pos);
-                        tourCursor = b.Pos;
-                    }
-                }
-
-                foreach (var tourPos in orderedMapTour)
-                {
-                    if (isFarmZone)
-                    {
-                        if (candidates.All(c => c.Distance(tourPos) > 45))
-                            candidates.Add(tourPos);
-                    }
-                    else if (_waypoints.All(w => w.Distance(tourPos) > 45))
-                    {
-                        _waypoints.Add(tourPos);
-                    }
-                }
-            }
-            else
-            {
-                foreach (var questLm in _zoneLandmarks
-                    .Where(l => l != null &&
-                                (l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus ||
-                                 l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.OptionalOrSide) &&
-                                !IsLandmarkSuppressed(l.WalkablePosition) &&
-                                !IsQuestOrBossLandmarkVisited(l, 48) &&
-                                !IsPointBlockedFromOrigin(origin, l.WalkablePosition, closedDoors))
-                    .OrderBy(l => l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus ? 0 : 1)
-                    .ThenBy(l => origin.Distance(l.WalkablePosition)))
-                {
-                    Vector2i targetPos = GetQuestOrBossLandmarkTarget(questLm);
-                    if (targetPos != Vector2i.Zero &&
-                        !IsUnreachablePosition(targetPos) &&
-                        ExilePather.PathExistsBetween(pathOrigin, targetPos))
-                    {
-                        if (isFarmZone)
-                        {
-                            if (candidates.All(c => c.Distance(targetPos) > 45))
-                                candidates.Add(targetPos);
-                        }
-                        else if (_waypoints.All(w => w.Distance(targetPos) > 45))
-                        {
-                            _waypoints.Add(targetPos);
-                        }
-                    }
-                }
-
-                bool skipVenomGridPoi = Poe2CampaignSpeedrunRouter.GetActiveQuestTrackerTexts().Any(q =>
-                    q.Contains("Take a Venom Draught", StringComparison.OrdinalIgnoreCase));
-                string gridZoneId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
-                foreach (var sleepPoi in Poe2RadarLandmarkScanner.ScanSleepingPois(_zoneEntryOrigin))
-                {
-                    if (ShouldIgnoreSleepingPoi(sleepPoi, gridZoneId, skipVenomGridPoi))
-                        continue;
-                    if (!IsAlreadyVisited(sleepPoi.WalkablePosition, 48))
-                    {
-                        if (isFarmZone)
-                        {
-                            if (candidates.All(c => c.Distance(sleepPoi.WalkablePosition) > 45))
-                                candidates.Add(sleepPoi.WalkablePosition);
-                        }
-                        else if (_waypoints.All(w => w.Distance(sleepPoi.WalkablePosition) > 45) &&
-                                 !IsUnreachablePosition(sleepPoi.WalkablePosition) &&
-                                 ExilePather.PathExistsBetween(pathOrigin, sleepPoi.WalkablePosition))
-                        {
-                            _waypoints.Add(sleepPoi.WalkablePosition);
-                        }
-                    }
-                }
-            }
-
-            if (!isFarmZone)
-            {
-                foreach (var exitLm in _zoneLandmarks
-                    .Where(l => l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.ForwardExit &&
-                                !Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(l.Label) &&
-                                !IsLandmarkSuppressed(l.WalkablePosition) &&
-                                !IsUnreachablePosition(l.WalkablePosition) &&
-                                !IsAlreadyVisited(l.WalkablePosition, 48) &&
-                                !IsPointBlockedFromOrigin(origin, l.WalkablePosition, closedDoors))
-                    .OrderBy(l => origin.Distance(l.WalkablePosition)))
-                {
-                    if (_waypoints.All(w => w.Distance(exitLm.WalkablePosition) > 45) &&
-                        ExilePather.PathExistsBetween(pathOrigin, exitLm.WalkablePosition))
-                        _waypoints.Add(exitLm.WalkablePosition);
-                }
-            }
-
-            // Decision 4: Order unvisited frontier nodes strongly toward unreached POE2Radar ForwardExit / QuestOrBossBonus landmark vectors
-            // (and 0.40x spawn distance when no landmark exists; pure nearest-neighbor in Farm Mode)
-            Vector2i goalLandmarkVec = Vector2i.Zero;
-            if (!isFarmZone)
-            {
-                var unreachedExitLm = _zoneLandmarks
-                    .Where(l => l != null &&
-                                l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.ForwardExit &&
-                                !Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTarget(l.Label) &&
-                                !IsLandmarkSuppressed(l.WalkablePosition) &&
-                                !IsAlreadyVisited(l.WalkablePosition, 48))
-                    .OrderByDescending(l => GetCampaignLandmarkPriority(l.Label, LokiPoe.CurrentWorldArea))
-                    .ThenBy(l => origin.Distance(l.WalkablePosition))
-                    .FirstOrDefault();
-                if (unreachedExitLm != null)
-                {
-                    goalLandmarkVec = unreachedExitLm.WalkablePosition;
-                }
-                else
-                {
-                    var unvisitedQuestLm = _zoneLandmarks
-                        .Where(l => l != null &&
-                                    l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus &&
-                                    !(l.Label ?? string.Empty).Contains("Waypoint", StringComparison.OrdinalIgnoreCase) &&
-                                    !(l.Label ?? string.Empty).Contains("Checkpoint", StringComparison.OrdinalIgnoreCase) &&
-                                    !IsQuestOrBossLandmarkVisited(l, 48) &&
-                                    !IsLandmarkSuppressed(l.WalkablePosition))
-                        .OrderByDescending(l => GetCampaignLandmarkPriority(l.Label, LokiPoe.CurrentWorldArea))
-                        .ThenBy(l => origin.Distance(l.WalkablePosition))
-                        .FirstOrDefault();
-                    if (unvisitedQuestLm != null)
-                        goalLandmarkVec = GetQuestOrBossLandmarkTarget(unvisitedQuestLm);
-                    else if (string.Equals(LokiPoe.CurrentWorldArea?.Id, "G4_8b", StringComparison.OrdinalIgnoreCase))
-                    {
-                        // In Arastas (G4_8b), The Excavation (G4_10) entrance is just south of Torvian's Boss arena
-                        // and is not tagged by POE2Radar; bias frontier toward the Boss landmark if no exit is known.
-                        var bossLm = _zoneLandmarks.FirstOrDefault(l => l != null &&
-                            l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus &&
-                            (l.Label ?? string.Empty).Contains("Boss", StringComparison.OrdinalIgnoreCase));
-                        if (bossLm != null)
-                            goalLandmarkVec = bossLm.WalkablePosition;
-                    }
-                }
-            }
-
-            Vector2i cursorStart = (isEndgameMapZone || _waypoints.Count == 0) ? origin : _waypoints[_waypoints.Count - 1];
-            Vector2i frontierSeedOrigin = _zoneEntryOrigin;
-            bool frontierIsFarmZone = isFarmZone;
-            if (isEndgameMapZone && AtlasProgressionService.IsBossRushSprintActive())
-            {
-                Vector2i mirrorOrigin = AtlasProgressionService.GetTimedDeliriumMirrorOrigin(areaHash);
-                if (mirrorOrigin != Vector2i.Zero)
-                {
-                    frontierSeedOrigin = mirrorOrigin;
-                    frontierIsFarmZone = false;
-                }
-
-                try
-                {
-                    var bossGridIcon = LokiPoe.InstanceInfo.MinimapIcons
-                        .Where(i => i != null && i.MinimapIcon != null && i.LastSeenPosition != Vector2i.Zero &&
-                                    (i.MinimapIcon.Name ?? string.Empty).Contains("Boss", StringComparison.OrdinalIgnoreCase) &&
-                                    !IsAlreadyVisited(i.LastSeenPosition, 55) &&
-                                    !IsLandmarkSuppressed(i.LastSeenPosition))
-                        .OrderBy(i => origin.Distance(i.LastSeenPosition))
-                        .FirstOrDefault();
-                    if (bossGridIcon != null)
-                    {
-                        Vector2i walkBoss = ExilePather.IsWalkable(bossGridIcon.LastSeenPosition)
-                            ? bossGridIcon.LastSeenPosition
-                            : ExilePather.FastWalkablePositionFor(bossGridIcon.LastSeenPosition, 30, true);
-                        goalLandmarkVec = walkBoss != Vector2i.Zero ? walkBoss : bossGridIcon.LastSeenPosition;
-                    }
-                    else
-                    {
-                        var bossGridLm = _zoneLandmarks
-                            .Where(l => l != null &&
-                                        l.Category == Poe2RadarLandmarkScanner.LandmarkCategory.QuestOrBossBonus &&
-                                        ((l.Label ?? string.Empty).Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
-                                         (l.Label ?? string.Empty).Contains("Arena", StringComparison.OrdinalIgnoreCase)) &&
-                                        !IsQuestOrBossLandmarkVisited(l, 48) &&
-                                        !IsLandmarkSuppressed(l.WalkablePosition))
-                            .OrderBy(l => origin.Distance(l.WalkablePosition))
-                            .FirstOrDefault();
-                        if (bossGridLm != null)
-                            goalLandmarkVec = GetQuestOrBossLandmarkTarget(bossGridLm);
-                    }
-                }
-                catch { }
-            }
-            var protectedLandmarks = new HashSet<Vector2i>(_waypoints);
-            var orderedCandidates = OrderFrontierTourWithMomentum(
-                cursorStart,
-                frontierSeedOrigin,
-                goalLandmarkVec,
-                _activeSweepDir,
-                candidates,
-                frontierIsFarmZone);
-
-            var closedForceFields = new List<Vector2i>();
-            try
-            {
-                closedForceFields = LokiPoe.ObjectManager.GetObjectsByType<TriggerableBlockage>()
-                    .Where(b => b != null && b.IsValid && !b.IsOpened && !b.IsTargetable &&
-                                b.Metadata != null &&
-                                (b.Metadata.Contains("ForceField", StringComparison.OrdinalIgnoreCase) ||
-                                 b.Metadata.Contains("Forcewall", StringComparison.OrdinalIgnoreCase) ||
-                                 b.Metadata.Contains("ArenaSpiritBarrier", StringComparison.OrdinalIgnoreCase)))
-                    .Select(b => b.Position)
-                    .Concat(LokiPoe.ObjectManager.Objects
-                        .Where(o => o != null && o.IsValid && !o.IsTargetable &&
-                                    (o.Metadata ?? string.Empty).Contains("DarknessBlocker", StringComparison.OrdinalIgnoreCase))
-                        .Select(o => o.Position))
-                    .ToList();
-            }
-            catch { }
-
-            var validOrderedCandidates = new List<Vector2i>(orderedCandidates.Count);
-            foreach (var chosen in orderedCandidates)
-            {
-                bool crossesClosedForceField = false;
-                if (closedForceFields.Count > 0)
-                {
-                    try
-                    {
-                        var testPath = ExilePather.FindPath(LokiPoe.MyPosition, chosen, true);
-                        if (testPath.Success && testPath.Path != null &&
-                            testPath.Path.Any(node => closedForceFields.Any(ff => node.Distance(ff) <= 24f)))
-                        {
-                            crossesClosedForceField = true;
-                        }
-                    }
-                    catch { }
-                }
-                if (!crossesClosedForceField &&
-                    !IsUnreachablePosition(chosen) &&
-                    ExilePather.PathExistsBetween(pathOrigin, chosen) &&
-                    _waypoints.All(w => w.Distance(chosen) > 60) &&
-                    validOrderedCandidates.All(w => w.Distance(chosen) > 60))
-                {
-                    validOrderedCandidates.Add(chosen);
-                }
-            }
-
-            var prunedFrontier = PruneMicroWaypoints(
-                cursorStart,
-                validOrderedCandidates,
-                protectedLandmarks,
-                minStepDist: 110f,
-                maxMergedSpan: 210f,
-                minCollinearCos: 0.82f,
-                canRaycast: (a, b) =>
-                {
-                    try { return ExilePather.Raycast(a, b, out _); }
-                    catch { return false; }
-                });
-            _waypoints.AddRange(prunedFrontier);
-
-            if (LokiPoe.CurrentWorldArea.IsMap &&
-                LokiPoe.InstanceInfo.IsMapCompleted &&
-                _waypoints.Count > 0 && _waypoints.Count <= 2 &&
-                _waypoints.All(w => origin.Distance(w) > 550f) &&
-                AtlasProgressionService.TryParseMonstersRemaining(out int scrapMonstersRem) &&
-                scrapMonstersRem >= 0 && scrapMonstersRem <= 25)
-            {
-                Log.InfoFormat("[ZoneExplorerTask] Skipping {0} distant frontier scrap(s) (>550f) with IsMapCompleted=True and MonstersRemaining={1}.",
-                    _waypoints.Count, scrapMonstersRem);
-                _waypoints.Clear();
-            }
-
-            if (_waypoints.Count == 0)
-            {
-                if (!_frontierZeroHoldSw.IsRunning)
-                    _frontierZeroHoldSw.Start();
-            }
-            else
-            {
-                _frontierZeroHoldSw.Reset();
-            }
-            _frontierExhaustedForCurrentArea = (_waypoints.Count == 0 && (_visitedPositions.Count >= 4 || _frontierZeroHoldSw.ElapsedMilliseconds >= 18000));
-            if (_waypoints.Count == 0)
-            {
-                _gridExhaustedCooldownSw.Restart();
-                _gridExhaustedPos = origin;
-            }
-            else
-            {
-                _gridExhaustedCooldownSw.Reset();
-                _gridExhaustedPos = Vector2i.Zero;
-            }
-            Log.InfoFormat("[ZoneExplorerTask] Generated {0} UNVISITED frontier waypoints for AreaHash=0x{1:X} (Landmarks={2}, VisitedBreadcrumbs={3}).",
-                _waypoints.Count, areaHash, _zoneLandmarks.Count, _visitedPositions.Count);
-        }
-
-        public static List<Vector2i> OrderFrontierTourWithMomentum(
-            Vector2i origin,
-            Vector2i zoneEntryOrigin,
-            Vector2i goalLandmarkVec,
-            Vector2i initialDirVec,
-            IReadOnlyList<Vector2i> rawCandidates,
-            bool isFarmZone)
-        {
-            var result = new List<Vector2i>();
-            if (rawCandidates == null || rawCandidates.Count == 0)
-                return result;
-
-            var remaining = new List<Vector2i>(rawCandidates);
-            Vector2i cursor = origin;
-            double dirX = 0.0, dirY = 0.0;
-            bool hasDir = false;
-
-            Vector2i seedDir = initialDirVec;
-            if (seedDir == Vector2i.Zero && zoneEntryOrigin != Vector2i.Zero && origin != zoneEntryOrigin)
-                seedDir = new Vector2i(origin.X - zoneEntryOrigin.X, origin.Y - zoneEntryOrigin.Y);
-            if (seedDir != Vector2i.Zero)
-            {
-                double sl = Math.Sqrt((double)seedDir.X * seedDir.X + (double)seedDir.Y * seedDir.Y);
-                if (sl > 0.5)
-                {
-                    dirX = seedDir.X / sl;
-                    dirY = seedDir.Y / sl;
-                    hasDir = true;
-                }
-            }
-
-            while (remaining.Count > 0)
-            {
-                int bestIdx = 0;
-                double bestScore = double.MaxValue;
-                for (int i = 0; i < remaining.Count; i++)
-                {
-                    Vector2i c = remaining[i];
-                    double distFromCursor = cursor.Distance(c);
-                    double dirTerm = 0.0;
-                    if (hasDir && distFromCursor > 1.0)
-                    {
-                        double cx = (c.X - cursor.X) / distFromCursor;
-                        double cy = (c.Y - cursor.Y) / distFromCursor;
-                        double dot = cx * dirX + cy * dirY;
-                        if (dot >= 0.35)
-                            dirTerm = -(dot * 95.0);
-                        else if (dot < 0.0)
-                            dirTerm = (-dot) * 260.0;
-                    }
-
-                    double jumpPenalty = distFromCursor > 360.0 ? (distFromCursor - 360.0) * 0.65 : 0.0;
-                    double score;
-                    if (isFarmZone)
-                    {
-                        score = distFromCursor + dirTerm + jumpPenalty;
-                    }
-                    else if (goalLandmarkVec != Vector2i.Zero)
-                    {
-                        double distToGoal = c.Distance(goalLandmarkVec);
-                        double distFromSpawn = zoneEntryOrigin != Vector2i.Zero ? zoneEntryOrigin.Distance(c) : 0.0;
-                        score = (distFromCursor * 0.70) + (distToGoal * 0.65) - (distFromSpawn * 0.12) + dirTerm + jumpPenalty;
-                    }
-                    else
-                    {
-                        double distFromSpawn = zoneEntryOrigin != Vector2i.Zero ? zoneEntryOrigin.Distance(c) : 0.0;
-                        score = (distFromCursor * 0.85) - (distFromSpawn * 0.18) + dirTerm + jumpPenalty;
-                    }
-
-                    if (score < bestScore)
-                    {
-                        bestScore = score;
-                        bestIdx = i;
-                    }
-                }
-
-                Vector2i chosen = remaining[bestIdx];
-                remaining.RemoveAt(bestIdx);
-                result.Add(chosen);
-
-                double stepLen = cursor.Distance(chosen);
-                if (stepLen >= 20.0)
-                {
-                    double nx = (chosen.X - cursor.X) / stepLen;
-                    double ny = (chosen.Y - cursor.Y) / stepLen;
-                    if (hasDir)
-                    {
-                        double bx = dirX * 0.45 + nx * 0.55;
-                        double by = dirY * 0.45 + ny * 0.55;
-                        double bl = Math.Sqrt(bx * bx + by * by);
-                        if (bl > 1e-4)
-                        {
-                            dirX = bx / bl;
-                            dirY = by / bl;
-                        }
-                    }
-                    else
-                    {
-                        dirX = nx;
-                        dirY = ny;
-                        hasDir = true;
-                    }
-                }
-                cursor = chosen;
-            }
-
-            return result;
-        }
-
-        public static List<Vector2i> PruneMicroWaypoints(
-            Vector2i startPos,
-            IReadOnlyList<Vector2i> orderedTour,
-            ISet<Vector2i> protectedLandmarks = null,
-            float minStepDist = 110f,
-            float maxMergedSpan = 210f,
-            float minCollinearCos = 0.82f,
-            Func<Vector2i, Vector2i, bool> canRaycast = null)
-        {
-            var result = new List<Vector2i>();
-            if (orderedTour == null || orderedTour.Count == 0)
-                return result;
-            if (orderedTour.Count <= 2)
-            {
-                result.AddRange(orderedTour);
-                return result;
-            }
-
-            Vector2i anchor = startPos;
-            for (int i = 0; i < orderedTour.Count; i++)
-            {
-                Vector2i cur = orderedTour[i];
-                bool isLast = i == orderedTour.Count - 1;
-                bool isProtected = protectedLandmarks != null && protectedLandmarks.Contains(cur);
-                if (isLast || isProtected)
-                {
-                    result.Add(cur);
-                    anchor = cur;
-                    continue;
-                }
-
-                Vector2i next = orderedTour[i + 1];
-                float d1 = anchor.Distance(cur);
-                float span = anchor.Distance(next);
-                if (d1 < minStepDist && span <= maxMergedSpan)
-                {
-                    float d2 = cur.Distance(next);
-                    if (d1 > 1f && d2 > 1f)
-                    {
-                        double cos = (((double)(cur.X - anchor.X) * (next.X - cur.X)) +
-                                      ((double)(cur.Y - anchor.Y) * (next.Y - cur.Y))) / (d1 * d2);
-                        if (cos >= minCollinearCos && (canRaycast == null || canRaycast(anchor, next)))
-                        {
-                            continue;
-                        }
-                    }
-                }
-
-                result.Add(cur);
-                anchor = cur;
-            }
-
-            return result;
-        }
-
-        public static int RemoveAtAndReselectWaypointIndex(
-            Vector2i myPos,
-            List<Vector2i> waypoints,
-            int removeIndex,
-            Vector2i activeSweepDir,
-            float branchSwitchThreshold = 420f)
-        {
-            if (waypoints == null || waypoints.Count == 0)
-                return 0;
-
-            if (removeIndex >= 0 && removeIndex < waypoints.Count)
-                waypoints.RemoveAt(removeIndex);
-
-            if (waypoints.Count == 0)
-                return 0;
-
-            return SelectNextWaypointIndexWithHysteresis(
-                myPos,
-                waypoints,
-                0,
-                activeSweepDir,
-                branchSwitchThreshold: branchSwitchThreshold,
-                forceReselect: true);
-        }
-
-        public static int PruneAndPreserveWaypointIndex(
-            Vector2i myPos,
-            List<Vector2i> waypoints,
-            int currentIndex,
-            Vector2i activeSweepDir,
-            Predicate<Vector2i> shouldPrune,
-            float branchSwitchThreshold = 420f)
-        {
-            if (waypoints == null || waypoints.Count == 0)
-                return 0;
-
-            Vector2i prevTargetWp = (currentIndex >= 0 && currentIndex < waypoints.Count)
-                ? waypoints[currentIndex]
-                : Vector2i.Zero;
-            waypoints.RemoveAll(shouldPrune);
-            if (waypoints.Count == 0)
-                return 0;
-
-            int preservedIdx = prevTargetWp != Vector2i.Zero ? waypoints.IndexOf(prevTargetWp) : -1;
-            bool prevTargetRemoved = preservedIdx < 0;
-            return SelectNextWaypointIndexWithHysteresis(
-                myPos,
-                waypoints,
-                preservedIdx >= 0 ? preservedIdx : 0,
-                activeSweepDir,
-                branchSwitchThreshold: branchSwitchThreshold,
-                forceReselect: prevTargetRemoved);
-        }
-
-        public static int SelectNextWaypointIndexWithHysteresis(
-            Vector2i myPos,
-            IReadOnlyList<Vector2i> waypoints,
-            int currentIndex,
-            Vector2i activeSweepDir,
-            float branchSwitchThreshold = 420f,
-            bool forceReselect = false)
-        {
-            if (waypoints == null || waypoints.Count == 0)
-                return 0;
-
-            int clampedIdx = Math.Clamp(currentIndex, 0, waypoints.Count - 1);
-            if (waypoints.Count == 1)
-                return 0;
-
-            if (!forceReselect && waypoints[clampedIdx].Distance(myPos) <= branchSwitchThreshold)
-                return clampedIdx;
-
-            double dirX = 0.0, dirY = 0.0;
-            bool hasDir = false;
-            if (activeSweepDir != Vector2i.Zero)
-            {
-                double dl = Math.Sqrt((double)activeSweepDir.X * activeSweepDir.X + (double)activeSweepDir.Y * activeSweepDir.Y);
-                if (dl > 0.5)
-                {
-                    dirX = activeSweepDir.X / dl;
-                    dirY = activeSweepDir.Y / dl;
-                    hasDir = true;
-                }
-            }
-
-            int bestIdx = clampedIdx;
-            double bestScore = double.MaxValue;
-            for (int i = 0; i < waypoints.Count; i++)
-            {
-                Vector2i wp = waypoints[i];
-                double dist = myPos.Distance(wp);
-                double dirTerm = 0.0;
-                if (hasDir && dist > 1.0)
-                {
-                    double wx = (wp.X - myPos.X) / dist;
-                    double wy = (wp.Y - myPos.Y) / dist;
-                    double dot = wx * dirX + wy * dirY;
-                    if (dot >= 0.2)
-                        dirTerm = -(dot * 90.0);
-                    else if (dot < 0.0)
-                        dirTerm = (-dot) * 260.0;
-                }
-
-                double incumbentBonus = (!forceReselect && i == clampedIdx) ? -45.0 : 0.0;
-                double score = dist + dirTerm + incumbentBonus;
-                if (score < bestScore)
-                {
-                    bestScore = score;
-                    bestIdx = i;
-                }
-            }
-
-            return bestIdx;
-        }
-
-        /// <summary>
-        /// Returns true when the player is inside an active Ritual encounter and outputs the Ritual Altar center.
-        /// In PoE2 0.5.5, LokiPoe.InstanceInfo.Ritual.IsRitualActive can read false mid-encounter and
-        /// RitualBlocker.IsOpened remains false even after completion, so check RitualRuneInteractable's
-        /// StateMachineComponent (current_state == 2 or interaction_enabled == 0) within 120f.
-        /// </summary>
-        public static bool TryGetActiveRitualCenter(Vector2i myPos, out Vector2i ritualCenter)
-        {
-            ritualCenter = Vector2i.Zero;
-            bool apiActive = false;
-            try { apiActive = LokiPoe.InstanceInfo.Ritual.IsRitualActive; } catch { }
-
-            try
-            {
-                NetworkObject nearestAltar = null;
-                float bestDist = float.MaxValue;
-                foreach (var obj in LokiPoe.ObjectManager.Objects)
-                {
-                    if (obj == null || !obj.IsValid)
-                        continue;
-                    float dist = obj.Position.Distance(myPos);
-                    if (dist > 140f)
-                        continue;
-                    string meta = obj.Metadata ?? string.Empty;
-                    if (!meta.Contains("RitualRuneInteractable", StringComparison.OrdinalIgnoreCase) &&
-                        !meta.Contains("CanopyRitualAltar", StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    if (dist < bestDist)
-                    {
-                        bestDist = dist;
-                        nearestAltar = obj;
-                    }
-
-                    var sm = obj.Components.StateMachineComponent;
-                    if (sm == null) continue;
-                    int curState = -1;
-                    int interactEnabled = 1;
-                    foreach (var s in sm.StageStates)
-                    {
-                        if (string.Equals(s.Name, "current_state", StringComparison.OrdinalIgnoreCase))
-                            curState = s.Value;
-                        else if (string.Equals(s.Name, "interaction_enabled", StringComparison.OrdinalIgnoreCase))
-                            interactEnabled = s.Value;
-                    }
-                    if (curState == 2)
-                    {
-                        ritualCenter = obj.Position;
-                        return true;
-                    }
-                }
-
-                if (apiActive)
-                {
-                    if (nearestAltar != null)
-                        ritualCenter = nearestAltar.Position;
-                    return true;
-                }
-            }
-            catch { }
-
-            return apiActive;
-        }
-
-        public static bool IsActiveRitualArena(Vector2i myPos)
-        {
-            return TryGetActiveRitualCenter(myPos, out _);
-        }
-
-        /// <summary>
-        /// Priority 3B: Detects free-roaming Azmeri Wisps (ParogDev/WhatsAnAzmeriWisp WispClassifier.cs:
-        /// Metadata/Monsters/TormentedSpirits/TormentedSpiritofthe*) within 65f so the bot escorts them into Rares/Uniques.
-        /// Ignores riding possession daemons ("PossesedDaemon" / "PossessedDaemon").
-        /// </summary>
-        public static bool TryGetActiveAzmeriWispTether(
-            out Vector2i wispPos,
-            out string wispName,
-            out bool hasLiveMobsNearWisp)
-        {
-            wispPos = Vector2i.Zero;
-            wispName = string.Empty;
-            hasLiveMobsNearWisp = false;
-
-            return ForbiddenRitesRoutine.RefreshAndGetActiveAzmeriWispTether(
-                out wispPos,
-                out wispName,
-                out _,
-                out hasLiveMobsNearWisp);
-        }
-
-        public static bool TryFindRoamingAzmeriWispEscortTarget(out Vector2i wispEscortPos, out string wispLabel)
-        {
-            return TryGetActiveAzmeriWispTether(out wispEscortPos, out wispLabel, out _);
-        }
-
-        public static bool IsRoamingAzmeriWispMetadata(string metadata, string name = "")
-        {
-            return ForbiddenRitesRoutine.IsRoamingAzmeriWispMetadata(metadata, name);
-        }
-
-        /// <summary>
-        /// Priority 2: Automates opening the next playable Endgame Atlas node via LokiPoe.InGameState.AtlasUi + AtlasMapDeviceUi
-        /// when in Hideout/Endgame Refuge and a Waystone is present in main inventory.
-        /// </summary>
-        public static async Task<bool> TryOpenEndgameAtlasNodeAsync()
-        {
-            try
-            {
-                if (!LokiPoe.InGameState.AtlasUi.IsOpened)
-                    return false;
-
-                var inv = LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main);
-                var waystone = inv?.Items?.FirstOrDefault(i =>
-                    i != null && i.IsValid &&
-                    ((i.Class ?? string.Empty).Contains("Map", StringComparison.OrdinalIgnoreCase) ||
-                     (i.Name ?? string.Empty).Contains("Waystone", StringComparison.OrdinalIgnoreCase)));
-                if (waystone == null)
-                    return false;
-
-                if (!LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsOpened)
-                {
-                    var node = LokiPoe.InGameState.AtlasUi.UsableAtlasNodes?
-                        .FirstOrDefault(n => n != null && n.CanBeUsed && !n.IsCompleted);
-                    if (node == null)
-                        return false;
-
-                    string nodeName = node.Area?.Name ?? "AtlasNode";
-                    Log.InfoFormat("[ZoneExplorerTask] Selecting playable Endgame Atlas node '{0}'...", nodeName);
-                    LokiPoe.InGameState.AtlasUi.MoveToNode(node, 20);
-                    await Coroutine.Sleep(300);
-                    LokiPoe.InGameState.AtlasUi.OpenNodeInventory(node);
-                    await Coroutine.Sleep(400);
-                }
-
-                if (LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsOpened)
-                {
-                    var mainCtrl = LokiPoe.InGameState.InventoryUi.InventoryControl_Main;
-                    var deviceCtrl = LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.Waystone_InventoryControl;
-                    if (mainCtrl != null && deviceCtrl != null)
-                    {
-                        if (deviceCtrl.Inventory?.Items == null || deviceCtrl.Inventory.Items.Count == 0)
-                        {
-                            mainCtrl.FastMove(waystone.LocalId, true, true);
-                            await Coroutine.Sleep(300);
-                        }
-                        Log.Info("[ZoneExplorerTask] Activating AtlasMapDeviceUi.Traverse()!");
-                        LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.Traverse();
-                        await Coroutine.Sleep(600);
-                        return true;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.DebugFormat("[ZoneExplorerTask] TryOpenEndgameAtlasNodeAsync handled: {0}", ex.Message);
-            }
-            return false;
-        }
     }
-
-    // =========================================================================
-    // POE2Radar Spatial & Tactical Awareness Engine (Landmarks + SleepingObjects)
-    // =========================================================================
 }

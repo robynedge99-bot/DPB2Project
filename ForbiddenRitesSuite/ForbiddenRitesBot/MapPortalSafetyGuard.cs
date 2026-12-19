@@ -355,7 +355,7 @@ namespace ForbiddenRitesSuite.Bot
                 };
             }
 
-            if (remainingAttempts < 1)
+            if (remainingAttempts <= 0)
             {
                 return new MapPortalSafetyResult
                 {
@@ -363,7 +363,7 @@ namespace ForbiddenRitesSuite.Bot
                     InitialAttempts = initialAttempts,
                     DeathsInCurrentMap = clampedDeaths,
                     RemainingAttempts = remainingAttempts,
-                    Reason = $"No portal attempts remaining ({remainingAttempts}/{initialAttempts}, deaths={clampedDeaths})"
+                    Reason = $"Insufficient portal attempts remaining to safely portal out ({remainingAttempts}/{initialAttempts}, deaths={clampedDeaths})"
                 };
             }
 

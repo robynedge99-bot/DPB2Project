@@ -29,6 +29,11 @@ namespace ForbiddenRitesMarketApp.Services
             _trade2 = trade2 ?? throw new ArgumentNullException(nameof(trade2));
             _rates = rates;
             _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+            try
+            {
+                _listener.Prefixes.Add($"http://localhost:{port}/");
+            }
+            catch { }
         }
 
         public void Start()
@@ -40,7 +45,18 @@ namespace ForbiddenRitesMarketApp.Services
                 _cts = new CancellationTokenSource();
                 try
                 {
-                    _listener.Start();
+                    try
+                    {
+                        _listener.Start();
+                    }
+                    catch (HttpListenerException) when (_listener.Prefixes.Count > 1)
+                    {
+                        // Retry IPv4 loopback only if localhost URL ACL is unavailable
+                        var port = new Uri(_listener.Prefixes.First()).Port;
+                        _listener.Prefixes.Clear();
+                        _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+                        _listener.Start();
+                    }
                     var token = _cts.Token;
                     _loopTask = Task.Run(() => AcceptLoopAsync(token), token);
                 }
@@ -80,7 +96,7 @@ namespace ForbiddenRitesMarketApp.Services
                 string path = ctx.Request.Url?.AbsolutePath?.TrimEnd('/') ?? "";
                 string method = ctx.Request.HttpMethod.ToUpperInvariant();
 
-                if (method == "GET" && path == "/api/session/status")
+                if (method == "GET" && (path == "/health" || path == "/api/session/status"))
                 {
                     payload = new JObject
                     {
@@ -144,7 +160,9 @@ namespace ForbiddenRitesMarketApp.Services
             }
             catch (Exception ex)
             {
-                statusCode = ex.Message.Contains("HTTP 400") ? 400 :
+                statusCode = (ex is ArgumentException || ex is Newtonsoft.Json.JsonException || ex.Message.Contains("HTTP 400")) ? 400 :
+                             ex.Message.Contains("HTTP 401") ? 401 :
+                             ex.Message.Contains("HTTP 403") ? 403 :
                              ex.Message.Contains("HTTP 429") ? 429 : 500;
                 payload = new JObject { ["error"] = ex.Message };
             }

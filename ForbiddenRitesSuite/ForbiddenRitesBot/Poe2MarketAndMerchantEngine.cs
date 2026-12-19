@@ -1650,7 +1650,12 @@ namespace ForbiddenRitesSuite.Bot
                         if (stateDirty)
                             SaveListedMerchantItemsSnapshot();
 
-                        bool isAlreadyPriced = PricedMerchantItemLocalIds.Contains(mItem.LocalId);
+                        bool matchedByLocalId = PricedMerchantItemLocalIds.Contains(mItem.LocalId);
+                        bool matchedByKey = ItemRepriceStageByKey.ContainsKey(mKey);
+                        if (matchedByKey && !matchedByLocalId)
+                            PricedMerchantItemLocalIds.Add(mItem.LocalId);
+
+                        bool isAlreadyPriced = matchedByLocalId || matchedByKey;
                         if (isAlreadyPriced)
                         {
                             // If shop repricing ladder is disabled, or item has already reached current decay stage, skip
@@ -1668,6 +1673,25 @@ namespace ForbiddenRitesSuite.Bot
                         var quote = ComputeMerchantPrice(mItem, settings);
                         if (!quote.ShouldListInMerchant || quote.Quantity <= 0)
                         {
+                            if (currentStage >= 4)
+                            {
+                                var mainInv = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory;
+                                if (mainInv != null && mainInv.CanFitItem(mItem.Size))
+                                {
+                                    Log.InfoFormat("[Poe2MarketAndMerchantEngine] Withdrawing decayed below-floor item '{0}' (Stage {1}, {2:F0}m unsold) for vendor/disenchant.",
+                                        mItem.FullName ?? mItem.Name, currentStage, minsUnsold);
+                                    merchCtrl.FastMove(mItem.LocalId);
+                                    await Coroutine.Sleep(250);
+                                    PricedMerchantItemLocalIds.Remove(mItem.LocalId);
+                                    ItemRepriceStage.Remove(mItem.LocalId);
+                                    ListedItemTimestampsUtc.Remove(mKey);
+                                    ItemRepriceStageByKey.Remove(mKey);
+                                    ActiveMerchantListingMeta.Remove(mKey);
+                                    SaveListedMerchantItemsSnapshot();
+                                    continue;
+                                }
+                            }
+
                             PricedMerchantItemLocalIds.Add(mItem.LocalId);
                             ItemRepriceStage[mItem.LocalId] = currentStage;
                             ItemRepriceStageByKey[mKey] = currentStage;
@@ -2237,9 +2261,14 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 catch { }
 
+                var mainHandEquipped = LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryMainHand?.Inventory?.Items?.FirstOrDefault();
+                bool offHandBlockedByTwoHander = mainHandEquipped != null &&
+                    mainHandEquipped.IsValid &&
+                    Poe2LootTriageEngine.IsOffHandBlockedByTwoHandedMainHand(mainHandEquipped.Class, "Sceptre");
+
                 var slotsToInspect = new (string SlotName, string TradeCategory, Item Equipped)[]
                 {
-                    ("PrimaryMainHand", "weapon.wand", LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryMainHand?.Inventory?.Items?.FirstOrDefault()),
+                    ("PrimaryMainHand", "weapon.wand", mainHandEquipped),
                     ("PrimaryOffHand", "weapon.sceptre", LokiPoe.InGameState.InventoryUi.InventoryControl_PrimaryOffHand?.Inventory?.Items?.FirstOrDefault()),
                     ("Boots", "armour.boots", LokiPoe.InGameState.InventoryUi.InventoryControl_Boots?.Inventory?.Items?.FirstOrDefault()),
                     ("Chest", "armour.chest", LokiPoe.InGameState.InventoryUi.InventoryControl_Chest?.Inventory?.Items?.FirstOrDefault()),
@@ -2253,6 +2282,9 @@ namespace ForbiddenRitesSuite.Bot
 
                 foreach (var slot in slotsToInspect)
                 {
+                    if (slot.SlotName == "PrimaryOffHand" && offHandBlockedByTwoHander)
+                        continue;
+
                     var eq = slot.Equipped;
                     double eqScore = eq != null && eq.IsValid ? Poe2LootTriageEngine.ComputeWitchWeightedScore(eq) : 0.0;
                     double minTargetScore = Math.Round(eqScore + 25.0, 1);

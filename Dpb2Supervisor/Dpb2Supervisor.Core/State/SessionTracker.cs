@@ -34,10 +34,18 @@ public sealed class SessionTracker
 
     private bool _hasBotBaseline;
     private double _farmingBaselineEx;
+    private double _farmingCarryOverEx;
+    private double _lastBotFarmingProfitEx;
     private double _marketBaselineEx;
     private int _lootBaseline;
+    private int _lootCarryOver;
+    private int _lastBotLootCount;
     private int _currencyBaseline;
+    private int _currencyCarryOver;
+    private int _lastBotCurrencyCount;
     private int _uniqueBaseline;
+    private int _uniqueCarryOver;
+    private int _lastBotUniqueCount;
     private int _tradeBaseline;
 
     private BotSessionStatsDto? _latestBotStats;
@@ -60,28 +68,54 @@ public sealed class SessionTracker
                 {
                     _hasBotBaseline = true;
                     _farmingBaselineEx = 0; // farmingProfitEx is already per-bot-session
+                    _farmingCarryOverEx = 0;
                     _marketBaselineEx = botStats.MarketRealizedProfitEx;
                     _lootBaseline = 0;
+                    _lootCarryOver = 0;
                     _currencyBaseline = 0;
+                    _currencyCarryOver = 0;
                     _uniqueBaseline = 0;
+                    _uniqueCarryOver = 0;
                     _tradeBaseline = botStats.MarketTradeCount;
                 }
-                else if (botStats.FarmingProfitEx < _farmingBaselineEx)
+                else
                 {
-                    // Bot restarted and reset its internal counters
-                    _farmingBaselineEx = 0;
-                    _lootBaseline = 0;
-                    _currencyBaseline = 0;
-                    _uniqueBaseline = 0;
+                    // Bot restarted and reset its internal counters — carry forward prior run totals
+                    bool botRestarted = botStats.FarmingProfitEx < _lastBotFarmingProfitEx ||
+                                        botStats.LootedCount < _lastBotLootCount ||
+                                        botStats.CurrencyLootedCount < _lastBotCurrencyCount ||
+                                        botStats.UniqueLootedCount < _lastBotUniqueCount;
+                    if (botRestarted)
+                    {
+                        _farmingCarryOverEx += Math.Max(0, _lastBotFarmingProfitEx - _farmingBaselineEx);
+                        _farmingBaselineEx = 0;
+                        _lootCarryOver += Math.Max(0, _lastBotLootCount - _lootBaseline);
+                        _lootBaseline = 0;
+                        _currencyCarryOver += Math.Max(0, _lastBotCurrencyCount - _currencyBaseline);
+                        _currencyBaseline = 0;
+                        _uniqueCarryOver += Math.Max(0, _lastBotUniqueCount - _uniqueBaseline);
+                        _uniqueBaseline = 0;
+                    }
                 }
+                _lastBotFarmingProfitEx = botStats.FarmingProfitEx;
+                _lastBotLootCount = botStats.LootedCount;
+                _lastBotCurrencyCount = botStats.CurrencyLootedCount;
+                _lastBotUniqueCount = botStats.UniqueLootedCount;
                 _latestBotStats = botStats;
             }
 
             if (snapshot == null || !snapshot.InGame)
                 return;
 
+            bool isMinimalFallback = snapshot.Gold == 0 &&
+                                     snapshot.Experience == 0 &&
+                                     string.Equals(snapshot.Position, "None", StringComparison.OrdinalIgnoreCase);
+
             if (!_hasBaseline)
             {
+                if (isMinimalFallback)
+                    return;
+
                 _hasBaseline = true;
                 _lastExperience = snapshot.Experience;
                 _currentLevel = snapshot.Level;
@@ -95,21 +129,30 @@ public sealed class SessionTracker
                 return;
             }
 
-            if (snapshot.Experience > _lastExperience && _lastExperience > 0)
+            if (!isMinimalFallback)
             {
-                _xpGained += snapshot.Experience - _lastExperience;
-            }
-            _lastExperience = snapshot.Experience;
-            _currentLevel = snapshot.Level;
-            _experiencePercent = snapshot.ExperiencePercent;
-            _experienceLeftThisLevel = snapshot.ExperienceLeftThisLevel;
+                if (snapshot.Experience > _lastExperience && _lastExperience > 0)
+                {
+                    _xpGained += snapshot.Experience - _lastExperience;
+                }
+                _lastExperience = snapshot.Experience;
+                _currentLevel = snapshot.Level;
+                _experiencePercent = snapshot.ExperiencePercent;
+                _experienceLeftThisLevel = snapshot.ExperienceLeftThisLevel;
 
-            if (snapshot.Gold > _lastGold)
-            {
-                _goldGained += snapshot.Gold - _lastGold;
+                if (snapshot.Gold > _lastGold)
+                {
+                    _goldGained += snapshot.Gold - _lastGold;
+                }
+                _lastGold = snapshot.Gold;
+                _currentGold = snapshot.Gold;
+
+                if (!_wasDead && snapshot.IsDead)
+                {
+                    _sessionDeaths++;
+                }
+                _wasDead = snapshot.IsDead;
             }
-            _lastGold = snapshot.Gold;
-            _currentGold = snapshot.Gold;
 
             if (snapshot.AreaHash != 0 && snapshot.AreaHash != _lastAreaHash)
             {
@@ -122,12 +165,6 @@ public sealed class SessionTracker
                 _lastAreaHash = snapshot.AreaHash;
                 _zoneStartUtc = now;
             }
-
-            if (!_wasDead && snapshot.IsDead)
-            {
-                _sessionDeaths++;
-            }
-            _wasDead = snapshot.IsDead;
         }
     }
 
@@ -144,17 +181,17 @@ public sealed class SessionTracker
                 ? (_experienceLeftThisLevel / xpPerHour) * 3600.0
                 : null;
 
-            double farmingEx = _latestBotStats != null
+            double farmingEx = _farmingCarryOverEx + (_latestBotStats != null
                 ? Math.Max(0, _latestBotStats.FarmingProfitEx - _farmingBaselineEx)
-                : 0;
+                : 0);
             double marketEx = _latestBotStats != null
                 ? Math.Max(0, _latestBotStats.MarketRealizedProfitEx - _marketBaselineEx)
                 : 0;
             double combinedEx = farmingEx + marketEx;
 
-            int looted = _latestBotStats != null ? Math.Max(0, _latestBotStats.LootedCount - _lootBaseline) : 0;
-            int currencyLooted = _latestBotStats != null ? Math.Max(0, _latestBotStats.CurrencyLootedCount - _currencyBaseline) : 0;
-            int uniqueLooted = _latestBotStats != null ? Math.Max(0, _latestBotStats.UniqueLootedCount - _uniqueBaseline) : 0;
+            int looted = _lootCarryOver + (_latestBotStats != null ? Math.Max(0, _latestBotStats.LootedCount - _lootBaseline) : 0);
+            int currencyLooted = _currencyCarryOver + (_latestBotStats != null ? Math.Max(0, _latestBotStats.CurrencyLootedCount - _currencyBaseline) : 0);
+            int uniqueLooted = _uniqueCarryOver + (_latestBotStats != null ? Math.Max(0, _latestBotStats.UniqueLootedCount - _uniqueBaseline) : 0);
             int trades = _latestBotStats != null ? Math.Max(0, _latestBotStats.MarketTradeCount - _tradeBaseline) : 0;
 
             return new SessionMetricsSnapshot
@@ -207,20 +244,29 @@ public sealed class SessionTracker
             _sessionStartUtc = now;
             _xpGained = 0;
             _goldGained = 0;
+            _lastAreaHash = 0;
             _zonesVisited = 0;
             _completedZoneSeconds = 0;
             _completedZoneCount = 0;
             _zoneStartUtc = now;
             _sessionDeaths = 0;
+            _farmingCarryOverEx = 0;
+            _lootCarryOver = 0;
+            _currencyCarryOver = 0;
+            _uniqueCarryOver = 0;
 
             if (_latestBotStats != null)
             {
                 _hasBotBaseline = true;
                 _farmingBaselineEx = _latestBotStats.FarmingProfitEx;
+                _lastBotFarmingProfitEx = _latestBotStats.FarmingProfitEx;
                 _marketBaselineEx = _latestBotStats.MarketRealizedProfitEx;
                 _lootBaseline = _latestBotStats.LootedCount;
+                _lastBotLootCount = _latestBotStats.LootedCount;
                 _currencyBaseline = _latestBotStats.CurrencyLootedCount;
+                _lastBotCurrencyCount = _latestBotStats.CurrencyLootedCount;
                 _uniqueBaseline = _latestBotStats.UniqueLootedCount;
+                _lastBotUniqueCount = _latestBotStats.UniqueLootedCount;
                 _tradeBaseline = _latestBotStats.MarketTradeCount;
             }
         }

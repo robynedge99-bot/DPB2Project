@@ -76,13 +76,35 @@ namespace ForbiddenRitesMarketApp.Services
             }
         }
 
+        private static async Task WriteFileAtomicAsync(string path, string content)
+        {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            string tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+            await File.WriteAllTextAsync(tmp, content);
+            File.Move(tmp, path, overwrite: true);
+        }
+
         public async Task<(bool Ok, string Message)> QueueBuyOrderAsync(MarketBuyOrder order)
         {
+            string sessId = order.PoeSessId;
             try
             {
-                string payload = JsonConvert.SerializeObject(order);
-                using var content = new StringContent(payload, Encoding.UTF8, "application/json");
-                using var resp = await _http.PostAsync($"{BaseUrl}/api/queue-buy", content);
+                // Strip POESESSID from JSON body; transmit only via ephemeral X-Poe-SessId header (never persisted to disk).
+                string prevSess = order.PoeSessId;
+                order.PoeSessId = string.Empty;
+                string payload;
+                try { payload = JsonConvert.SerializeObject(order); }
+                finally { order.PoeSessId = prevSess; }
+
+                using var req = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/queue-buy")
+                {
+                    Content = new StringContent(payload, Encoding.UTF8, "application/json")
+                };
+                if (!string.IsNullOrWhiteSpace(sessId))
+                    req.Headers.TryAddWithoutValidation("X-Poe-SessId", sessId.Trim());
+                using var resp = await _http.SendAsync(req);
                 string body = await resp.Content.ReadAsStringAsync();
                 if (resp.IsSuccessStatusCode)
                     return (true, $"Queued via HTTP bridge (Order {order.OrderId[..8]})");
@@ -90,17 +112,18 @@ namespace ForbiddenRitesMarketApp.Services
             }
             catch
             {
-                // Durable file fallback
+                // Durable file fallback — NEVER persist POESESSID to disk!
                 try
                 {
-                    Directory.CreateDirectory(_pluginDir);
                     string path = Path.Combine(_pluginDir, "PendingMarketBuyQueue.json");
                     var list = File.Exists(path)
                         ? JsonConvert.DeserializeObject<List<MarketBuyOrder>>(await File.ReadAllTextAsync(path)) ?? new()
                         : new List<MarketBuyOrder>();
-                    list.Add(order);
-                    await File.WriteAllTextAsync(path, JsonConvert.SerializeObject(list, Formatting.Indented));
-                    return (true, $"Queued to file fallback (bot offline/paused) — Order {order.OrderId[..8]}");
+                    var sanitized = JsonConvert.DeserializeObject<MarketBuyOrder>(JsonConvert.SerializeObject(order)) ?? order;
+                    sanitized.PoeSessId = string.Empty;
+                    list.Add(sanitized);
+                    await WriteFileAtomicAsync(path, JsonConvert.SerializeObject(list, Formatting.Indented));
+                    return (true, $"Queued to file fallback without POESESSID (bot offline/paused) — Order {order.OrderId[..8]}");
                 }
                 catch (Exception ex)
                 {
@@ -122,7 +145,7 @@ namespace ForbiddenRitesMarketApp.Services
                 {
                     var list = JsonConvert.DeserializeObject<List<MarketBuyOrder>>(await File.ReadAllTextAsync(path)) ?? new();
                     list.RemoveAll(o => o.Status != "Pending" && o.Status != "Teleporting");
-                    await File.WriteAllTextAsync(path, JsonConvert.SerializeObject(list, Formatting.Indented));
+                    await WriteFileAtomicAsync(path, JsonConvert.SerializeObject(list, Formatting.Indented));
                 }
             }
         }
@@ -143,13 +166,12 @@ namespace ForbiddenRitesMarketApp.Services
             {
                 try
                 {
-                    Directory.CreateDirectory(_pluginDir);
                     string path = Path.Combine(_pluginDir, "PendingArbitrageQueue.json");
                     var list = File.Exists(path)
                         ? JsonConvert.DeserializeObject<List<ArbitrageOrder>>(await File.ReadAllTextAsync(path)) ?? new()
                         : new List<ArbitrageOrder>();
                     list.Add(order);
-                    await File.WriteAllTextAsync(path, JsonConvert.SerializeObject(list, Formatting.Indented));
+                    await WriteFileAtomicAsync(path, JsonConvert.SerializeObject(list, Formatting.Indented));
                     return (true, $"Queued Arbitrage to file fallback ({order.PairDisplay})");
                 }
                 catch (Exception ex)
@@ -238,7 +260,8 @@ namespace ForbiddenRitesMarketApp.Services
                 }
                 else if (maxDiv.HasValue && maxDiv.Value > 0 && (!maxEx.HasValue || maxEx.Value <= 0))
                 {
-                    double maxExEquiv = maxDiv.Value * 380.0;
+                    double liveDivRate = TryReadLiveDivineRate(380.0);
+                    double maxExEquiv = maxDiv.Value * liveDivRate;
                     if (order.NormalizedPriceEx > maxExEquiv)
                     {
                         rejectReason = $"Price {order.NormalizedPriceEx:0.##} Ex exceeds MaxDivEquiv {maxExEquiv:0.##} Ex.";
@@ -343,11 +366,42 @@ namespace ForbiddenRitesMarketApp.Services
             }
         }
 
+        private static double TryReadLiveDivineRate(double fallback)
+        {
+            try
+            {
+                string baseDir = AppContext.BaseDirectory;
+                string[] candidates =
+                {
+                    Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "DPB2_Live", "Plugins", "ForbiddenRitesBot", "LiveCurrencyRates.json")),
+                    Path.Combine(baseDir, "LiveCurrencyRates.json")
+                };
+                foreach (var p in candidates)
+                {
+                    if (!File.Exists(p)) continue;
+                    var jobj = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(p));
+                    double? rate = jobj.Value<double?>("DivineToExaltRate")
+                                   ?? jobj["rates"]?["Divine Orb"]?.ToObject<double?>()
+                                   ?? jobj["Divine Orb"]?.ToObject<double?>();
+                    if (rate.HasValue && rate.Value > 10.0)
+                        return rate.Value;
+                }
+            }
+            catch { }
+            return fallback;
+        }
+
         public async Task<List<ProfitLedgerEntry>> GetProfitLedgerAsync()
         {
             try
             {
                 string json = await _http.GetStringAsync($"{BaseUrl}/api/profit-ledger");
+                string trimmed = (json ?? string.Empty).TrimStart();
+                if (trimmed.StartsWith("{"))
+                {
+                    var env = JsonConvert.DeserializeObject<ProfitLedgerEnvelope>(json);
+                    return env?.Entries ?? new();
+                }
                 return JsonConvert.DeserializeObject<List<ProfitLedgerEntry>>(json) ?? new();
             }
             catch

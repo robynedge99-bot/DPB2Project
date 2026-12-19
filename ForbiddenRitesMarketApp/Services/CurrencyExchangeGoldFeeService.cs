@@ -41,7 +41,30 @@ namespace ForbiddenRitesMarketApp.Services
             if (Aliases.TryGetValue(key, out string canonical))
                 key = canonical;
 
-            return FeesByName.Value.TryGetValue(key, out perUnitFee) && perUnitFee > 0;
+            if (FeesByName.Value.TryGetValue(key, out perUnitFee) && perUnitFee > 0)
+                return true;
+
+            // Normalize hyphenated data.aurecueil.uk slugs (e.g., "orb-of-alchemy" -> "Orb of Alchemy", "greater-exalted-orb" -> "Greater Exalted Orb")
+            if (key.Contains('-'))
+            {
+                string dehyphen = key.Replace('-', ' ').Trim();
+                if (Aliases.TryGetValue(dehyphen, out string canonSlug))
+                    dehyphen = canonSlug;
+                if (FeesByName.Value.TryGetValue(dehyphen, out perUnitFee) && perUnitFee > 0)
+                    return true;
+            }
+
+            // Try stripping spaces/hyphens fallback
+            string collapsed = key.Replace("-", "").Replace(" ", "");
+            foreach (var kv in FeesByName.Value)
+            {
+                if (string.Equals(kv.Key.Replace("-", "").Replace(" ", ""), collapsed, StringComparison.OrdinalIgnoreCase) && kv.Value > 0)
+                {
+                    perUnitFee = kv.Value;
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static Dictionary<string, int> LoadFees()

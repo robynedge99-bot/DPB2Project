@@ -166,7 +166,7 @@ def chime():
 
 def main():
     p = argparse.ArgumentParser(description="Zero-token PoE2 Trade2 & Faustus profit watcher")
-    p.add_argument("--league", default="Runes of Aldur")
+    p.add_argument("--league", default="Conquerors of Wraeclast")
     p.add_argument("--interval", type=int, default=90, help="Seconds between scans")
     p.add_argument("--max-exalts", type=int, default=10)
     p.add_argument("--max-fee", type=int, default=20000)

@@ -147,25 +147,28 @@ Invoke-Gate "R1 Boundary Scan (Test-R1Boundary.ps1)" {
 }
 
 # Gate 2: Release Builds
+$noDeployStageRoot = $null
+$stagedSupervisorExe = ""
+try {
 if ($NoDeploy) {
     $noDeployStageRoot = Join-Path $env:TEMP ("dpb2-nodeploy-stage-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 
-    Invoke-Gate "Build Dpb2Supervisor.Core & Tests (Release, NoDeploy)" {
+    Invoke-Gate "Build Dpb2Supervisor.Core (Release, NoDeploy)" {
         $coreProj = Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.Core\Dpb2Supervisor.Core.csproj"
-        $testsProj = Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.Tests\Dpb2Supervisor.Tests.csproj"
         & dotnet build $coreProj -c Release
-        if ($LASTEXITCODE -ne 0) { return }
-        & dotnet build $testsProj -c Release
     }
 
     Invoke-Gate "Build Dpb2Supervisor.App (Release, isolated OutDir)" {
         $appProj = Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.App\Dpb2Supervisor.App.csproj"
         $appOut = Join-Path $noDeployStageRoot "Dpb2Supervisor.App\"
-        try {
-            & dotnet build $appProj -c Release "-p:OutDir=$appOut"
-        } finally {
-            Remove-Item -Path $appOut -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        & dotnet build $appProj -c Release "-p:OutDir=$appOut"
+        $script:stagedSupervisorExe = Join-Path $appOut "Dpb2Supervisor.App.exe"
+    }
+
+    Invoke-Gate "Build Dpb2Supervisor.Tests (Release, isolated OutDir)" {
+        $testsProj = Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.Tests\Dpb2Supervisor.Tests.csproj"
+        $testsOut = Join-Path $noDeployStageRoot "Dpb2Supervisor.Tests\"
+        & dotnet build $testsProj -c Release "-p:OutDir=$testsOut"
     }
 
     Invoke-Gate "Build ForbiddenRitesSuite.sln (Release, SkipDeploy)" {
@@ -176,19 +179,13 @@ if ($NoDeploy) {
     Invoke-Gate "Build ForbiddenRitesMarketApp.csproj (Release, isolated OutDir)" {
         $proj = Join-Path $RepoRoot "ForbiddenRitesMarketApp\ForbiddenRitesMarketApp.csproj"
         $marketOut = Join-Path $noDeployStageRoot "ForbiddenRitesMarketApp\"
-        try {
-            & dotnet build $proj -c Release "-p:OutDir=$marketOut"
-        } finally {
-            Remove-Item -Path $marketOut -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        & dotnet build $proj -c Release "-p:OutDir=$marketOut"
     }
 
     Invoke-Gate "Build DPBMcpEval\McpEval.csproj (Release, SkipDeploy)" {
         $proj = Join-Path $RepoRoot "DPBMcpEval\McpEval.csproj"
         & dotnet build $proj -c Release "-p:DpbDirectory=$dpbRoot" $skipDeployArg
     }
-
-    Remove-Item -Path $noDeployStageRoot -Recurse -Force -ErrorAction SilentlyContinue
 } else {
     Invoke-Gate "Build Dpb2Supervisor.slnx (Release)" {
         $sln = Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.slnx"
@@ -211,27 +208,39 @@ if ($NoDeploy) {
     }
 }
 
-# Gate 3: Dual-SDK compile verification against extracted\DPB2_0.4.5.104 (when present)
-$ext104 = Join-Path $RepoRoot "extracted\DPB2_0.4.5.104"
-if (Test-Path (Join-Path $ext104 "DreamPoeBot.dll") -PathType Leaf) {
-    Invoke-Gate "Dual-SDK Build ForbiddenRitesSuite vs extracted\DPB2_0.4.5.104" {
-        $sln = Join-Path $RepoRoot "ForbiddenRitesSuite\ForbiddenRitesSuite.sln"
-        & dotnet build $sln -c Release "-p:DpbDirectory=$ext104" "-p:SkipDeploy=true"
-    }
-} else {
+# Gate 3: DPB2 0.4.6.15+ Native SDK Baseline Check (legacy 0.4.5.104 superseded by Option A)
+$liveDllPath = Join-Path $dpbRoot "DreamPoeBot.dll"
+$liveSdkVer = if (Test-Path $liveDllPath -PathType Leaf) {
+    $fv = (Get-Item $liveDllPath).VersionInfo.FileVersion
+    $parsedVer = $null
+    if ([version]::TryParse($fv, [ref]$parsedVer)) { $parsedVer } else { $null }
+} else { $null }
+
+if ($liveSdkVer -and $liveSdkVer -ge [version]"0.4.6.15") {
     $results.Add([pscustomobject]@{
         Step = $results.Count + 1
-        Gate = "Dual-SDK Build ForbiddenRitesSuite vs extracted\DPB2_0.4.5.104"
+        Gate = "DPB2 0.4.6.15+ Native Baseline (legacy 0.4.5.104 superseded)"
         Status = "SKIPPED"
         ExitCode = 0
         DurationSeconds = 0
     })
+} else {
+    Invoke-Gate "Dual-SDK Build ForbiddenRitesSuite vs extracted\DPB2_0.4.5.104" {
+        $ext104 = Join-Path $RepoRoot "extracted\DPB2_0.4.5.104"
+        $sln = Join-Path $RepoRoot "ForbiddenRitesSuite\ForbiddenRitesSuite.sln"
+        & dotnet build $sln -c Release "-p:DpbDirectory=$ext104" "-p:SkipDeploy=true"
+    }
 }
 
 # Gate 4: Dpb2Supervisor.Tests
 Invoke-Gate "Test Dpb2Supervisor.Tests (xUnit Release)" {
-    $testProj = Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.Tests\Dpb2Supervisor.Tests.csproj"
-    & dotnet test $testProj -c Release --no-restore
+    if ($NoDeploy -and $noDeployStageRoot) {
+        $stagedTestDll = Join-Path $noDeployStageRoot "Dpb2Supervisor.Tests\Dpb2Supervisor.Tests.dll"
+        & dotnet test $stagedTestDll
+    } else {
+        $testProj = Join-Path $RepoRoot "Dpb2Supervisor\Dpb2Supervisor.Tests\Dpb2Supervisor.Tests.csproj"
+        & dotnet test $testProj -c Release --no-restore
+    }
 }
 
 # Gate 5: ForbiddenRitesSuite.Tests
@@ -247,10 +256,19 @@ Invoke-Gate "Test ForbiddenRitesSuite.Tests (xUnit Release)" {
     & dotnet @testArgs
 }
 
+# Gate 5b: ForbiddenRitesMarketApp.Tests
+Invoke-Gate "Test ForbiddenRitesMarketApp.Tests (xUnit Release)" {
+    $mktTestProj = Join-Path $RepoRoot "tests\ForbiddenRitesMarketApp.Tests\ForbiddenRitesMarketApp.Tests.csproj"
+    if (-not (Test-Path $mktTestProj -PathType Leaf)) {
+        throw "Missing xUnit test project: $mktTestProj"
+    }
+    & dotnet test $mktTestProj -c Release
+}
+
 # Gate 6: EmpiricalTests
 Invoke-Gate "Run EmpiricalTests (Release)" {
     $empProj = Join-Path $RepoRoot "tests\EmpiricalTests\EmpiricalTests.csproj"
-    $empArgs = @("run", "--project", $empProj, "-c", "Release", "-p:SkipDeploy=true")
+    $empArgs = @("run", "--project", $empProj, "-c", "Release", "-p:DpbDirectory=$dpbRoot", "-p:SkipDeploy=true")
     if ($NoDeploy) {
         $empArgs += "-p:BuildProjectReferences=false"
     }
@@ -269,8 +287,16 @@ Invoke-Gate "Run Test-DeploymentSmoke.ps1" {
     $smokeArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $smokeScript, "-DpbDirectory", $dpbRoot)
     if ($NoDeploy) {
         $smokeArgs += "-NoDeploy"
+        if (-not [string]::IsNullOrWhiteSpace($stagedSupervisorExe) -and (Test-Path $stagedSupervisorExe -PathType Leaf)) {
+            $smokeArgs += @("-SupervisorExePath", $stagedSupervisorExe)
+        }
     }
     & powershell @smokeArgs
+}
+} finally {
+    if ($noDeployStageRoot -and (Test-Path $noDeployStageRoot)) {
+        Remove-Item -Path $noDeployStageRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 Emit-Summary -OverallPassed $true

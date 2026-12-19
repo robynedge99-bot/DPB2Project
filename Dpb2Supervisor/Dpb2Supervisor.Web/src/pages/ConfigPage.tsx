@@ -5,6 +5,7 @@ import { Badge, Button, Card, CardHeader } from "@/components/ui";
 interface SupervisorConfigForm {
   autoStartBot: boolean;
   pauseAutoHealing: boolean;
+  autoLaunchMarketApp: boolean;
   mcpEvalBaseUrl: string;
   supervisorPort: number;
   poeLaunchArgs: string;
@@ -25,6 +26,7 @@ interface SupervisorConfigForm {
 const DEFAULT_CONFIG: SupervisorConfigForm = {
   autoStartBot: true,
   pauseAutoHealing: false,
+  autoLaunchMarketApp: false,
   mcpEvalBaseUrl: "http://localhost:5100",
   supervisorPort: 5150,
   poeLaunchArgs: "",
@@ -75,6 +77,7 @@ export function ConfigPage({ onNotify }: { onNotify: (msg: string) => void }) {
       setForm({
         autoStartBot: pickField(raw, "autoStartBot", "AutoStartBot", DEFAULT_CONFIG.autoStartBot),
         pauseAutoHealing: pickField(raw, "pauseAutoHealing", "PauseAutoHealing", DEFAULT_CONFIG.pauseAutoHealing),
+        autoLaunchMarketApp: pickField(raw, "autoLaunchMarketApp", "AutoLaunchMarketApp", DEFAULT_CONFIG.autoLaunchMarketApp),
         mcpEvalBaseUrl: pickField(raw, "mcpEvalBaseUrl", "McpEvalBaseUrl", DEFAULT_CONFIG.mcpEvalBaseUrl),
         supervisorPort: Number(pickField(raw, "supervisorPort", "SupervisorPort", DEFAULT_CONFIG.supervisorPort)),
         poeLaunchArgs: pickField(raw, "poeLaunchArgs", "PoeLaunchArgs", DEFAULT_CONFIG.poeLaunchArgs),
@@ -223,7 +226,7 @@ export function ConfigPage({ onNotify }: { onNotify: (msg: string) => void }) {
           />
 
           <div className="space-y-3.5">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <label className="flex cursor-pointer items-center justify-between rounded-lg border border-[var(--border-muted)] bg-[var(--bg-tile)] px-3 py-2.5">
                 <span className="text-xs font-medium text-[var(--text-primary)]">AutoStartBot</span>
                 <input
@@ -240,6 +243,18 @@ export function ConfigPage({ onNotify }: { onNotify: (msg: string) => void }) {
                   checked={form.pauseAutoHealing}
                   onChange={(e) => setForm({ ...form, pauseAutoHealing: e.target.checked })}
                   className="h-4 w-4 accent-[var(--accent-amber)]"
+                />
+              </label>
+              <label
+                className="flex cursor-pointer items-center justify-between rounded-lg border border-[var(--border-muted)] bg-[var(--bg-tile)] px-3 py-2.5"
+                title="Disabled by default to preserve GGG /api/trade2 3-hour search quota"
+              >
+                <span className="text-xs font-medium text-[var(--text-primary)]">AutoLaunchMarketApp</span>
+                <input
+                  type="checkbox"
+                  checked={form.autoLaunchMarketApp}
+                  onChange={(e) => setForm({ ...form, autoLaunchMarketApp: e.target.checked })}
+                  className="h-4 w-4 accent-[var(--accent-gold)]"
                 />
               </label>
             </div>

@@ -89,11 +89,11 @@ public sealed class SupervisorEvaluator
     private const double MicroJitterRadius = 8.0;
     private const double CombatPocketRadius = 35.0;
 
-    private readonly TimeSpan _stuckThreshold;
-    private readonly TimeSpan _townIdleStallThreshold;
-    private readonly TimeSpan _combatStallThreshold;
-    private readonly TimeSpan _mapDeviceStallThreshold;
-    private readonly TimeSpan _cursorStuckThreshold;
+    private TimeSpan _stuckThreshold;
+    private TimeSpan _townIdleStallThreshold;
+    private TimeSpan _combatStallThreshold;
+    private TimeSpan _mapDeviceStallThreshold;
+    private TimeSpan _cursorStuckThreshold;
     private readonly TimeSpan _uiOscillationWindow;
     private readonly int _uiOscillationEdgeThreshold;
     private readonly TimeSpan _pingPongWindow;
@@ -144,8 +144,26 @@ public sealed class SupervisorEvaluator
         _mcpFreezeThreshold = TimeSpan.FromSeconds(Math.Max(10, mcpFreezeSeconds));
     }
 
-    public void ResetTimers()
+    public void Reconfigure(
+        int stuckThresholdSeconds,
+        int cursorStuckSeconds,
+        int townIdleStallSeconds,
+        int combatStallSeconds,
+        int mapDeviceStallSeconds)
     {
+        _stuckThreshold = TimeSpan.FromSeconds(Math.Max(5, stuckThresholdSeconds));
+        _cursorStuckThreshold = TimeSpan.FromSeconds(Math.Max(2, cursorStuckSeconds));
+        _townIdleStallThreshold = TimeSpan.FromSeconds(Math.Max(15, townIdleStallSeconds));
+        _combatStallThreshold = TimeSpan.FromSeconds(Math.Max(20, combatStallSeconds));
+        _mapDeviceStallThreshold = TimeSpan.FromSeconds(Math.Max(10, mapDeviceStallSeconds));
+    }
+
+    public void ResetTimers(bool resetBotStarted = false)
+    {
+        if (resetBotStarted)
+        {
+            _botHasEverStarted = false;
+        }
         _lastPosition = string.Empty;
         _hasAnchor = false;
         _anchorX = 0;
@@ -175,7 +193,7 @@ public sealed class SupervisorEvaluator
     {
         if (!poeRunning)
         {
-            ResetTimers();
+            ResetTimers(resetBotStarted: true);
             return new SupervisorDecision(
                 RecoveryAction.RestartAll,
                 IncidentKind.ProcessCrashed,
@@ -184,7 +202,7 @@ public sealed class SupervisorEvaluator
 
         if (!dpbRunning)
         {
-            ResetTimers();
+            ResetTimers(resetBotStarted: true);
             return new SupervisorDecision(
                 RecoveryAction.RestartDpb2,
                 IncidentKind.ProcessCrashed,
@@ -254,6 +272,10 @@ public sealed class SupervisorEvaluator
 
         if (snapshot.IsDead)
         {
+            _hasAnchor = false;
+            _positionStuckSince = null;
+            _hasCombatAnchor = false;
+            _combatStallSince = null;
             _pathHistory.Clear();
             return new SupervisorDecision(
                 RecoveryAction.None,
@@ -386,8 +408,8 @@ public sealed class SupervisorEvaluator
 
         if (snapshot.InGame && !string.Equals(snapshot.Position, "None", StringComparison.OrdinalIgnoreCase))
         {
-            bool inDialog = snapshot.OpenUIs.Contains("NpcDialogUi") ||
-                            snapshot.OpenUIs.Contains("RewardUi");
+            bool inDialog = snapshot.OpenUIs.Contains("NpcDialogUi", StringComparer.OrdinalIgnoreCase) ||
+                            snapshot.OpenUIs.Contains("RewardUi", StringComparer.OrdinalIgnoreCase);
             bool inTacticalOrDialogUi = inDialog || IsAnyTacticalConquerorsUiOpen(snapshot.OpenUIs);
             bool inCombat = !snapshot.IsTown && snapshot.NearbyHostiles > 0;
             bool hasCoords = TryParsePosition(snapshot.Position, out double posX, out double posY);

@@ -1,0 +1,76 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <IsPackable>false</IsPackable>
+    <NoWarn>$(NoWarn);CA1416;NU1900</NoWarn>
+    <DpbRoot Condition="'$(DpbDirectory)' != '' and '$([System.IO.Path]::IsPathRooted($(DpbDirectory)))'">$([MSBuild]::EnsureTrailingSlash('$(DpbDirectory)'))</DpbRoot>
+    <DpbRoot Condition="'$(DpbDirectory)' != '' and !'$([System.IO.Path]::IsPathRooted($(DpbDirectory)))'">$([MSBuild]::EnsureTrailingSlash('$([System.IO.Path]::GetFullPath(&quot;$(MSBuildThisFileDirectory)..\..\$(DpbDirectory)&quot;))'))</DpbRoot>
+    <DpbRoot Condition="'$(DpbRoot)' == ''">$(MSBuildThisFileDirectory)..\..\DPB2_Live\</DpbRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="DreamPoeBot">
+      <HintPath>$(DpbRoot)DreamPoeBot.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="log4net">
+      <HintPath>$(DpbRoot)log4net.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(DpbRoot)Newtonsoft.Json.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis">
+      <HintPath>$(DpbRoot)Microsoft.CodeAnalysis.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp">
+      <HintPath>$(DpbRoot)Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.Scripting">
+      <HintPath>$(DpbRoot)Microsoft.CodeAnalysis.Scripting.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp.Scripting">
+      <HintPath>$(DpbRoot)Microsoft.CodeAnalysis.CSharp.Scripting.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\ForbiddenRitesSuite\ForbiddenRitesBot\ForbiddenRitesBot.csproj" />
+    <ProjectReference Include="..\..\ForbiddenRitesSuite\ForbiddenRitesRoutine\ForbiddenRitesRoutine.csproj" />
+    <ProjectReference Include="..\..\ForbiddenRitesSuite\ForbiddenRitesMover\ForbiddenRitesMover.csproj" />
+    <ProjectReference Include="..\..\ForbiddenRitesMarketApp\ForbiddenRitesMarketApp.csproj" />
+    <ProjectReference Include="..\..\DPBMcpEval\McpEval.csproj" />
+    <ProjectReference Include="..\..\Dpb2Supervisor\Dpb2Supervisor.Core\Dpb2Supervisor.Core.csproj" />
+  </ItemGroup>
+
+  <Target Name="CopyDpbRuntimeAssets" AfterTargets="Build">
+    <ItemGroup>
+      <DpbLangFiles Include="$(DpbRoot)Languages\**\*.*" />
+      <GoldFeeFiles Include="$(MSBuildThisFileDirectory)..\..\ForbiddenRitesMarketApp\Data\CurrencyExchangeGoldFees.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(DpbLangFiles)" DestinationFolder="$(TargetDir)Languages\%(RecursiveDir)" SkipUnchangedFiles="true" Condition="'@(DpbLangFiles)' != ''" />
+    <Copy SourceFiles="@(GoldFeeFiles)" DestinationFolder="$(TargetDir)Data\" SkipUnchangedFiles="true" Condition="'@(GoldFeeFiles)' != ''" />
+  </Target>
+
+</Project>

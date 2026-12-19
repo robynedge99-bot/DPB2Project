@@ -23,6 +23,8 @@ public sealed record SupervisorStatusDto(
     string? LoopBreakerReason,
     bool PoeRunning,
     bool DpbRunning,
+    bool PobReduxRunning,
+    bool MarketAppRunning,
     int ConsecutiveFailures,
     int RecentCrashCount,
     int RecentDeathCount,
@@ -46,18 +48,19 @@ public sealed class SupervisorHostedService : BackgroundService
     private readonly PlayScheduler _scheduler;
     private PlayScheduleState? _lastScheduleState;
     private static readonly HttpClient BridgeHttp = new() { Timeout = TimeSpan.FromMilliseconds(900) };
+    private readonly IHttpClientFactory? _httpClientFactory;
     private readonly IHubContext<TelemetryHub> _hub;
     private readonly SemaphoreSlim _controlLock = new(1, 1);
+    private readonly object _incidentsLock = new();
 
     private readonly ConcurrentQueue<string> _recentLogs = new();
-    private readonly ConcurrentQueue<SupervisorIncident> _incidents = new();
+    private readonly List<SupervisorIncident> _incidents = new();
     private HealthSnapshot? _lastSnapshot;
     private DateTime _lastPollUtc = DateTime.UtcNow;
     private DateTime _cooldownUntilUtc = DateTime.MinValue;
     private int _consecutiveFailures;
     private int _consecutiveMcpFailures;
     private bool _manualPause;
-    private uint _lastSyncedAreaHash;
     private int _lastSyncedLevel;
     private int _pobSyncInFlight;
     private bool _wasDead;
@@ -67,12 +70,14 @@ public sealed class SupervisorHostedService : BackgroundService
         SupervisorConfig config,
         ProcessLifecycleManager lifecycle,
         IMcpEvalClient mcp,
-        IHubContext<TelemetryHub> hub)
+        IHubContext<TelemetryHub> hub,
+        IHttpClientFactory? httpClientFactory = null)
     {
         _config = config;
         _lifecycle = lifecycle;
         _mcp = mcp;
         _hub = hub;
+        _httpClientFactory = httpClientFactory;
         _evaluator = new SupervisorEvaluator(
             stuckThresholdSeconds: config.StuckThresholdSeconds,
             cursorStuckSeconds: config.CursorStuckThresholdSeconds,
@@ -84,7 +89,7 @@ public sealed class SupervisorHostedService : BackgroundService
             config.LoopBreakerWindowMinutes,
             config.MaxCrashesInWindow,
             config.MaxDeathsInWindow);
-        _logTailer = new LogFileTailer(Path.Combine(config.Dpb2Dir, "Logs"), startAtEndOfExisting: true);
+        _logTailer = new LogFileTailer(Path.Combine(config.Dpb2Dir, "Logs"), startAtEndOfExisting: true, searchPattern: "DreamPoeBot *.txt");
         _reportService = new IncidentReportService(config.ReportsDir);
         _scheduler = new PlayScheduler(config.PlaySchedule);
     }
@@ -109,12 +114,30 @@ public sealed class SupervisorHostedService : BackgroundService
         return status;
     }
 
+    public void ReloadConfig()
+    {
+        _evaluator.Reconfigure(
+            _config.StuckThresholdSeconds,
+            _config.CursorStuckThresholdSeconds,
+            _config.TownIdleStallSeconds,
+            _config.CombatStallSeconds,
+            _config.MapDeviceStallSeconds);
+        _policy.Reconfigure(
+            _config.BackoffSeconds,
+            _config.LoopBreakerWindowMinutes,
+            _config.MaxCrashesInWindow,
+            _config.MaxDeathsInWindow);
+        _scheduler.Reconfigure(_config.PlaySchedule);
+    }
+
     public SupervisorStatusDto GetStatus() => new(
         _manualPause,
         _policy.IsLoopBreakerTripped,
         _policy.TripReason,
         _lifecycle.IsPoeRunning(),
         _lifecycle.IsDpbRunning(),
+        _lifecycle.IsPobReduxRunning(),
+        _lifecycle.IsMarketAppRunning(),
         _consecutiveFailures,
         _policy.RecentCrashCount,
         _policy.RecentDeathCount,
@@ -136,7 +159,7 @@ public sealed class SupervisorHostedService : BackgroundService
         await _hub.Clients.All.SendAsync("StatusUpdated", GetStatus(), ct).ConfigureAwait(false);
     }
 
-    private static async Task<bool> SyncPobReduxLevelAsync(int level, CancellationToken ct)
+    private async Task<bool> SyncPobReduxLevelAsync(int level, CancellationToken ct)
     {
         try
         {
@@ -150,25 +173,30 @@ public sealed class SupervisorHostedService : BackgroundService
             if (string.IsNullOrWhiteSpace(token))
                 return false;
 
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
-            http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-            http.DefaultRequestHeaders.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
-            http.DefaultRequestHeaders.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
-
-            var initBody = System.Text.Json.JsonSerializer.Serialize(new
+            using var http = _httpClientFactory?.CreateClient("pob") ?? new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+            http.Timeout = TimeSpan.FromSeconds(4);
+            using var initReq = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:7315/mcp")
             {
-                jsonrpc = "2.0",
-                id = 1,
-                method = "initialize",
-                @params = new
-                {
-                    protocolVersion = "2025-03-26",
-                    capabilities = new { },
-                    clientInfo = new { name = "Dpb2Supervisor", version = "1.0" }
-                }
-            });
-            using var initResp = await http.PostAsync("http://127.0.0.1:7315/mcp",
-                new StringContent(initBody, System.Text.Encoding.UTF8, "application/json"), ct).ConfigureAwait(false);
+                Content = new StringContent(
+                    System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        jsonrpc = "2.0",
+                        id = 1,
+                        method = "initialize",
+                        @params = new
+                        {
+                            protocolVersion = "2025-03-26",
+                            capabilities = new { },
+                            clientInfo = new { name = "Dpb2Supervisor", version = "1.0" }
+                        }
+                    }),
+                    System.Text.Encoding.UTF8,
+                    "application/json")
+            };
+            initReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            initReq.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
+            initReq.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+            using var initResp = await http.SendAsync(initReq, ct).ConfigureAwait(false);
             if (!initResp.IsSuccessStatusCode || !initResp.Headers.TryGetValues("mcp-session-id", out var sids))
                 return false;
 
@@ -176,19 +204,34 @@ public sealed class SupervisorHostedService : BackgroundService
             if (string.IsNullOrWhiteSpace(sid))
                 return false;
 
-            http.DefaultRequestHeaders.Add("mcp-session-id", sid);
-            using var _ = await http.PostAsync("http://127.0.0.1:7315/mcp",
-                new StringContent("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", System.Text.Encoding.UTF8, "application/json"), ct).ConfigureAwait(false);
-
-            var setLvlBody = System.Text.Json.JsonSerializer.Serialize(new
+            using var notifyReq = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:7315/mcp")
             {
-                jsonrpc = "2.0",
-                id = 2,
-                method = "tools/call",
-                @params = new { name = "set_level", arguments = new { level } }
-            });
-            using var lvlResp = await http.PostAsync("http://127.0.0.1:7315/mcp",
-                new StringContent(setLvlBody, System.Text.Encoding.UTF8, "application/json"), ct).ConfigureAwait(false);
+                Content = new StringContent("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", System.Text.Encoding.UTF8, "application/json")
+            };
+            notifyReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            notifyReq.Headers.Add("mcp-session-id", sid);
+            notifyReq.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
+            notifyReq.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+            using var _ = await http.SendAsync(notifyReq, ct).ConfigureAwait(false);
+
+            using var lvlReq = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:7315/mcp")
+            {
+                Content = new StringContent(
+                    System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        jsonrpc = "2.0",
+                        id = 2,
+                        method = "tools/call",
+                        @params = new { name = "set_level", arguments = new { level } }
+                    }),
+                    System.Text.Encoding.UTF8,
+                    "application/json")
+            };
+            lvlReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            lvlReq.Headers.Add("mcp-session-id", sid);
+            lvlReq.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
+            lvlReq.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+            using var lvlResp = await http.SendAsync(lvlReq, ct).ConfigureAwait(false);
             return lvlResp.IsSuccessStatusCode;
         }
         catch
@@ -197,46 +240,45 @@ public sealed class SupervisorHostedService : BackgroundService
         }
     }
 
-    public IReadOnlyList<SupervisorIncident> GetIncidents() => _incidents.Reverse().ToList();
+    public IReadOnlyList<SupervisorIncident> GetIncidents()
+    {
+        lock (_incidentsLock)
+        {
+            return _incidents.AsEnumerable().Reverse().ToList();
+        }
+    }
+
     public IReadOnlyList<string> GetRecentLogs() => _recentLogs.ToList();
 
     public void ClearIncidents(string? categoryFilter = null)
     {
-        if (string.IsNullOrWhiteSpace(categoryFilter) || categoryFilter.Equals("all", StringComparison.OrdinalIgnoreCase))
+        lock (_incidentsLock)
         {
-            while (_incidents.TryDequeue(out _)) { }
-            return;
-        }
+            if (string.IsNullOrWhiteSpace(categoryFilter) || categoryFilter.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                _incidents.Clear();
+                return;
+            }
 
-        var kept = _incidents
-            .Where(i => !i.Category.ToString().Equals(categoryFilter, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        while (_incidents.TryDequeue(out _)) { }
-        foreach (var item in kept)
-        {
-            _incidents.Enqueue(item);
+            _incidents.RemoveAll(i => i.Category.ToString().Equals(categoryFilter, StringComparison.OrdinalIgnoreCase));
         }
     }
 
     public bool DismissIncident(string id)
     {
-        var kept = _incidents.Where(i => i.Id != id).ToList();
-        if (kept.Count == _incidents.Count)
+        lock (_incidentsLock)
         {
-            return false;
+            return _incidents.RemoveAll(i => i.Id == id) > 0;
         }
-
-        while (_incidents.TryDequeue(out _)) { }
-        foreach (var item in kept)
-        {
-            _incidents.Enqueue(item);
-        }
-        return true;
     }
 
     public string? GetAntigravityPrompt(string id)
     {
-        var incident = _incidents.FirstOrDefault(i => i.Id == id);
+        SupervisorIncident? incident;
+        lock (_incidentsLock)
+        {
+            incident = _incidents.FirstOrDefault(i => i.Id == id);
+        }
         return incident == null ? null : _reportService.FormatAntigravityPrompt(incident);
     }
 
@@ -262,7 +304,7 @@ public sealed class SupervisorHostedService : BackgroundService
                     _consecutiveMcpFailures = 0;
                     _wasDead = false;
                     _lastSnapshot = null;
-                    _evaluator.ResetTimers();
+                    _evaluator.ResetTimers(resetBotStarted: true);
                     await _lifecycle.RestartDpb2Async(ct).ConfigureAwait(false);
                     return "DPB2 restarted.";
                 case "restart-all":
@@ -272,7 +314,7 @@ public sealed class SupervisorHostedService : BackgroundService
                     _consecutiveMcpFailures = 0;
                     _wasDead = false;
                     _lastSnapshot = null;
-                    _evaluator.ResetTimers();
+                    _evaluator.ResetTimers(resetBotStarted: true);
                     await _lifecycle.RestartAllAsync(ct).ConfigureAwait(false);
                     return "PoE2 and DPB2 restarted.";
                 case "pause":
@@ -285,7 +327,7 @@ public sealed class SupervisorHostedService : BackgroundService
                     _cooldownUntilUtc = DateTime.MinValue;
                     return "Auto-healing resumed.";
                 default:
-                    return $"Unknown action: {action}";
+                    throw new ArgumentException($"Unknown control action: {action}", nameof(action));
             }
         }
         finally
@@ -350,8 +392,10 @@ public sealed class SupervisorHostedService : BackgroundService
                 await _controlLock.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
-                    if (_lifecycle.IsPoeRunning())
+                    if (_lifecycle.IsPoeRunning() && _lifecycle.IsDpbRunning())
                         await _lifecycle.StartBotAsync(ct).ConfigureAwait(false);
+                    else if (_lifecycle.IsPoeRunning())
+                        await _lifecycle.RestartDpb2Async(ct).ConfigureAwait(false);
                     else
                         await _lifecycle.RestartAllAsync(ct).ConfigureAwait(false);
                 }
@@ -370,6 +414,19 @@ public sealed class SupervisorHostedService : BackgroundService
 
         if (!await HandleScheduleGateAsync(ct).ConfigureAwait(false))
         {
+            // Keep read-only telemetry live during Break/Sleeping without issuing recovery actions.
+            if (_lifecycle.IsDpbRunning())
+            {
+                var readonlySnap = await _mcp.GetHealthAsync(ct).ConfigureAwait(false);
+                if (readonlySnap != null)
+                {
+                    readonlySnap.OpenUIs ??= new List<string>();
+                    readonlySnap.ActiveEndgameQuests ??= new List<string>();
+                    readonlySnap.Position ??= "None";
+                    readonlySnap.AreaName ??= "Not In Game";
+                    _lastSnapshot = readonlySnap;
+                }
+            }
             await _hub.Clients.All.SendAsync("StatusUpdated", GetStatus(), ct).ConfigureAwait(false);
             return;
         }
@@ -390,7 +447,7 @@ public sealed class SupervisorHostedService : BackgroundService
                 _lastNoTasksRanUtc = DateTime.UtcNow;
             }
             var kind = LogClassifier.Classify(line);
-            if (kind != LogSeverityKind.None && logTrigger == null)
+            if (kind != LogSeverityKind.None && (logTrigger == null || kind > logTrigger.Value))
             {
                 logTrigger = kind;
                 triggerLine = line;
@@ -459,11 +516,10 @@ public sealed class SupervisorHostedService : BackgroundService
                 _lastSnapshot = null;
             }
         }
-        if (_lastSnapshot is { InGame: true, AreaHash: > 0, Level: > 0 } &&
-            (_lastSnapshot.AreaHash != _lastSyncedAreaHash || _lastSnapshot.Level != _lastSyncedLevel) &&
+        if (_lastSnapshot is { InGame: true, Level: > 0 } &&
+            _lastSnapshot.Level != _lastSyncedLevel &&
             Interlocked.Exchange(ref _pobSyncInFlight, 1) == 0)
         {
-            uint areaHash = _lastSnapshot.AreaHash;
             int level = _lastSnapshot.Level;
             _ = Task.Run(async () =>
             {
@@ -471,7 +527,6 @@ public sealed class SupervisorHostedService : BackgroundService
                 {
                     if (await SyncPobReduxLevelAsync(level, ct).ConfigureAwait(false))
                     {
-                        _lastSyncedAreaHash = areaHash;
                         _lastSyncedLevel = level;
                     }
                 }
@@ -643,10 +698,13 @@ public sealed class SupervisorHostedService : BackgroundService
         incident.WhatSupervisorDid = diag.WhatSupervisorDid;
         incident.WhatNeedsToBeDone = diag.WhatNeedsToBeDone;
 
-        _incidents.Enqueue(incident);
-        while (_incidents.Count > 50)
+        lock (_incidentsLock)
         {
-            _incidents.TryDequeue(out _);
+            _incidents.Add(incident);
+            while (_incidents.Count > 50)
+            {
+                _incidents.RemoveAt(0);
+            }
         }
 
         // Only persist disk reports for Major Issues and Improvements (skip routine AutoHandled noise).

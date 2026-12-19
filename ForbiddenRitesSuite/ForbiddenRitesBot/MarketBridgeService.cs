@@ -83,6 +83,7 @@ namespace ForbiddenRitesSuite.Bot
         public string ItemName { get; set; } = string.Empty;
         public string SlotName { get; set; } = string.Empty;
         public string HideoutToken { get; set; } = string.Empty;
+        [JsonIgnore]
         public string PoeSessId { get; set; } = string.Empty;
         public double PriceAmount { get; set; }
         public string PriceCurrency { get; set; } = "exalted";
@@ -131,6 +132,22 @@ namespace ForbiddenRitesSuite.Bot
         public int HaveQuantity { get; set; }
         public int GoldFee { get; set; }
         public double ExpectedProfitEx { get; set; }
+        // Backward-compatibility aliases for MarketApp payloads (ArbitrageOrder)
+        [JsonProperty("GiveAmount")]
+        private double? LegacyGiveAmount
+        {
+            set { if (value.HasValue && HaveQuantity <= 0 && value.Value > 0) HaveQuantity = (int)Math.Round(value.Value); }
+        }
+        [JsonProperty("ExpectedReceiveAmount")]
+        private double? LegacyReceiveAmount
+        {
+            set { if (value.HasValue && WantQuantity <= 0 && value.Value > 0) WantQuantity = (int)Math.Round(value.Value); }
+        }
+        [JsonProperty("NetProfitEx")]
+        private double? LegacyNetProfitEx
+        {
+            set { if (value.HasValue && Math.Abs(ExpectedProfitEx) < 1e-9) ExpectedProfitEx = value.Value; }
+        }
         public string Status { get; set; } = "Pending"; // Pending, Executing, Completed, Failed, Rejected
         public string StatusMessage { get; set; } = "Queued for Faustus CurrencyExchangeUi";
         public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
@@ -206,6 +223,7 @@ namespace ForbiddenRitesSuite.Bot
         private static int _t15PlusWaystonesLooted;
         private static double _farmingProfitEx;
 
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> EphemeralOrderSessIds = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         private static HttpListener _listener;
         private static volatile bool _isRunning;
         private static int _activePort = BridgePort;
@@ -243,11 +261,23 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     var listener = new HttpListener();
                     listener.Prefixes.Add($"http://127.0.0.1:{_activePort}/");
-                    listener.Start();
+                    try
+                    {
+                        listener.Prefixes.Add($"http://localhost:{_activePort}/");
+                        listener.Start();
+                    }
+                    catch (HttpListenerException)
+                    {
+                        // Retry with loopback IPv4 only when localhost URL ACL is unavailable
+                        try { listener.Close(); } catch { }
+                        listener = new HttpListener();
+                        listener.Prefixes.Add($"http://127.0.0.1:{_activePort}/");
+                        listener.Start();
+                    }
                     _listener = listener;
                     _isRunning = true;
                     listener.BeginGetContext(OnHttpContext, listener);
-                    Log.InfoFormat("[MarketBridgeService] Listening on http://127.0.0.1:{0}/", _activePort);
+                    Log.InfoFormat("[MarketBridgeService] Listening on http://127.0.0.1:{0}/ (active prefixes: {1})", _activePort, string.Join(", ", listener.Prefixes));
                 }
                 catch (Exception ex)
                 {
@@ -340,14 +370,31 @@ namespace ForbiddenRitesSuite.Bot
                     using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
                     string body = reader.ReadToEnd();
                     var order = JsonConvert.DeserializeObject<MarketBuyOrder>(body);
+                    string headerSessId = ctx.Request.Headers["X-Poe-SessId"];
+                    if (string.IsNullOrWhiteSpace(headerSessId) && !string.IsNullOrWhiteSpace(body))
+                    {
+                        try
+                        {
+                            var rawObj = JObject.Parse(body);
+                            headerSessId = rawObj.Value<string>("poeSessId") ?? rawObj.Value<string>("PoeSessId");
+                        }
+                        catch { }
+                    }
+                    bool snapInGame;
+                    bool snapEternalLife;
+                    lock (SyncLock)
+                    {
+                        snapInGame = _latestSnapshot.IsInGame;
+                        snapEternalLife = _latestSnapshot.EternalLifeAllocated;
+                    }
                     if (order == null || string.IsNullOrWhiteSpace(order.HideoutToken))
                     {
                         statusCode = 400;
                         responseJson = JsonConvert.SerializeObject(new { queued = false, error = "Missing hideoutToken" });
                     }
                     else if (!order.IsFlipOrder &&
-                             _latestSnapshot.IsInGame &&
-                             !_latestSnapshot.EternalLifeAllocated &&
+                             snapInGame &&
+                             !snapEternalLife &&
                              IsAtzirisDisdainItemName(order.ItemName))
                     {
                         statusCode = 400;
@@ -356,6 +403,9 @@ namespace ForbiddenRitesSuite.Bot
                     else
                     {
                         order.OrderId = string.IsNullOrWhiteSpace(order.OrderId) ? Guid.NewGuid().ToString("N") : order.OrderId;
+                        order.PoeSessId = string.Empty; // Never store POESESSID on persisted order objects
+                        if (!string.IsNullOrWhiteSpace(headerSessId))
+                            EphemeralOrderSessIds[order.OrderId] = headerSessId.Trim();
                         order.Status = "Pending";
                         order.StatusMessage = "Queued; waiting for bot Hideout/Town window";
                         order.CreatedAtUtc = DateTime.UtcNow;
@@ -382,7 +432,7 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     lock (SyncLock)
                     {
-                        Orders.RemoveAll(o => o.Status != "Pending" && o.Status != "Teleporting");
+                        Orders.RemoveAll(o => o.Status != "Pending" && !(o.Status == "Teleporting" && string.Equals(o.OrderId, _activeOrderId, StringComparison.Ordinal)));
                         SaveOrdersLocked();
                     }
                     responseJson = JsonConvert.SerializeObject(new { cleared = true });
@@ -400,19 +450,32 @@ namespace ForbiddenRitesSuite.Bot
                     using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
                     string body = reader.ReadToEnd();
                     List<StagedUpgradeAlert> incoming = null;
-                    try { incoming = JsonConvert.DeserializeObject<List<StagedUpgradeAlert>>(body); } catch { }
+                    bool parseError = false;
+                    try { incoming = JsonConvert.DeserializeObject<List<StagedUpgradeAlert>>(body); }
+                    catch (JsonException) { parseError = true; }
                     if (incoming == null)
                     {
                         try
                         {
                             var single = JsonConvert.DeserializeObject<StagedUpgradeAlert>(body);
                             if (single != null)
+                            {
                                 incoming = new List<StagedUpgradeAlert> { single };
+                                parseError = false;
+                            }
                         }
-                        catch { }
+                        catch (JsonException) { parseError = true; }
                     }
-                    int added = StageUpgradeAlerts(incoming);
-                    responseJson = JsonConvert.SerializeObject(new { staged = added });
+                    if (parseError && incoming == null)
+                    {
+                        statusCode = 400;
+                        responseJson = JsonConvert.SerializeObject(new { staged = 0, error = "Invalid JSON payload" });
+                    }
+                    else
+                    {
+                        int added = StageUpgradeAlerts(incoming);
+                        responseJson = JsonConvert.SerializeObject(new { staged = added });
+                    }
                 }
                 else if (ctx.Request.HttpMethod == "POST" && path == "/api/staged-upgrades/clear")
                 {
@@ -493,12 +556,22 @@ namespace ForbiddenRitesSuite.Bot
                     using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
                     string body = reader.ReadToEnd();
                     List<LiveMarketScanPair> customPairs = null;
+                    bool parseError = false;
                     if (!string.IsNullOrWhiteSpace(body))
                     {
-                        try { customPairs = JsonConvert.DeserializeObject<List<LiveMarketScanPair>>(body); } catch { }
+                        try { customPairs = JsonConvert.DeserializeObject<List<LiveMarketScanPair>>(body); }
+                        catch (JsonException) { parseError = true; }
                     }
-                    RequestLiveMarketScan(customPairs);
-                    responseJson = JsonConvert.SerializeObject(new { queued = true, customPairCount = customPairs?.Count ?? 0 });
+                    if (parseError)
+                    {
+                        statusCode = 400;
+                        responseJson = JsonConvert.SerializeObject(new { queued = false, error = "Invalid JSON payload" });
+                    }
+                    else
+                    {
+                        RequestLiveMarketScan(customPairs);
+                        responseJson = JsonConvert.SerializeObject(new { queued = true, customPairCount = customPairs?.Count ?? 0 });
+                    }
                 }
                 else if (ctx.Request.HttpMethod == "GET" && path == "/api/profit-ledger")
                 {
@@ -528,6 +601,7 @@ namespace ForbiddenRitesSuite.Bot
                             lootedCount = _lootedCount,
                             currencyLootedCount = _currencyLootedCount,
                             uniqueLootedCount = _uniqueLootedCount,
+                            t15PlusWaystonesLooted = _t15PlusWaystonesLooted,
                             farmingProfitEx = Math.Round(_farmingProfitEx, 2),
                             marketRealizedProfitEx = Math.Round(ProfitLedger.Sum(e => e.RealizedProfitEx), 2),
                             marketExpectedProfitEx = Math.Round(ProfitLedger.Sum(e => e.ExpectedRevenueEx - e.CostEx), 2),
@@ -862,8 +936,7 @@ namespace ForbiddenRitesSuite.Bot
                 int maxExCap = bankroll.MaxSingleItemExaltBudget > 0
                     ? Math.Min(settings.MaxSingleItemExaltHardCap, bankroll.MaxSingleItemExaltBudget)
                     : settings.MaxSingleItemExaltHardCap;
-                double maxDivCap = nextOrder.MaxDivineBudget >= 0 ? nextOrder.MaxDivineBudget : 0;
-
+                double maxDivCap = nextOrder.MaxDivineBudget;
                 if (!ValidateBuyOrderSafety(
                         nextOrder,
                         bankroll,
@@ -888,7 +961,10 @@ namespace ForbiddenRitesSuite.Bot
                 SaveOrdersLocked();
             }
 
-            string sessId = !string.IsNullOrWhiteSpace(nextOrder.PoeSessId) ? nextOrder.PoeSessId : settings.Trade2PoeSessId;
+            EphemeralOrderSessIds.TryRemove(nextOrder.OrderId, out string ephemeralSessId);
+            string sessId = !string.IsNullOrWhiteSpace(ephemeralSessId)
+                ? ephemeralSessId
+                : (!string.IsNullOrWhiteSpace(nextOrder.PoeSessId) ? nextOrder.PoeSessId : settings.Trade2PoeSessId);
             if (string.IsNullOrWhiteSpace(sessId))
             {
                 UpdateOrderStatus(nextOrder.OrderId, "Failed", "No POESESSID synced from Trade2 Browser or Settings.");
@@ -1176,7 +1252,8 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 else if (effectiveDivCap > 0 && order.MaxExaltBudget <= 0 && maxExaltCap <= 0)
                 {
-                    double maxExEquiv = effectiveDivCap * 380.0;
+                    double liveDivRate = Poe2AutoCraftingEngine.GetCurrencyExaltRate("Divine Orb", 380.0);
+                    double maxExEquiv = effectiveDivCap * liveDivRate;
                     if (order.NormalizedPriceEx > maxExEquiv)
                     {
                         rejectReason = $"Price {order.NormalizedPriceEx:0.##} Ex exceeds MaxDivEquiv ({maxExEquiv:0.##} Ex)";
@@ -1287,20 +1364,44 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         var loaded = JsonConvert.DeserializeObject<List<MarketBuyOrder>>(File.ReadAllText(QueuePath));
                         if (loaded != null)
+                        {
+                            foreach (var o in loaded)
+                            {
+                                o.PoeSessId = string.Empty; // Strip any legacy persisted POESESSID
+                                if (string.Equals(o.Status, "Teleporting", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    o.Status = "Failed";
+                                    o.StatusMessage = "Interrupted by bot restart while teleporting.";
+                                    o.UpdatedAtUtc = DateTime.UtcNow;
+                                }
+                            }
                             Orders.AddRange(loaded);
+                        }
                     }
+                }
+                catch { }
+                try
+                {
                     if (File.Exists(StagedUpgradesPath))
                     {
                         var loadedStaged = JsonConvert.DeserializeObject<List<StagedUpgradeAlert>>(File.ReadAllText(StagedUpgradesPath));
                         if (loadedStaged != null)
                             StagedUpgrades.AddRange(loadedStaged);
                     }
+                }
+                catch { }
+                try
+                {
                     if (File.Exists(ArbitrageQueuePath))
                     {
                         var loadedArb = JsonConvert.DeserializeObject<List<CurrencyArbitrageOrder>>(File.ReadAllText(ArbitrageQueuePath));
                         if (loadedArb != null)
                             ArbitrageOrders.AddRange(loadedArb);
                     }
+                }
+                catch { }
+                try
+                {
                     if (File.Exists(ProfitLedgerPath))
                     {
                         var loadedLedger = JsonConvert.DeserializeObject<List<ProfitLedgerEntry>>(File.ReadAllText(ProfitLedgerPath));
@@ -1312,43 +1413,35 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        private static void WriteFileAtomic(string path, string content)
+        {
+            Directory.CreateDirectory(PluginDir);
+            string tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(tmp, content);
+            File.Move(tmp, path, overwrite: true);
+        }
+
         private static void SaveOrdersLocked()
         {
-            try
-            {
-                Directory.CreateDirectory(PluginDir);
-                File.WriteAllText(QueuePath, JsonConvert.SerializeObject(Orders, Formatting.Indented));
-            }
+            try { WriteFileAtomic(QueuePath, JsonConvert.SerializeObject(Orders, Formatting.Indented)); }
             catch { }
         }
 
         private static void SaveStagedUpgradesLocked()
         {
-            try
-            {
-                Directory.CreateDirectory(PluginDir);
-                File.WriteAllText(StagedUpgradesPath, JsonConvert.SerializeObject(StagedUpgrades, Formatting.Indented));
-            }
+            try { WriteFileAtomic(StagedUpgradesPath, JsonConvert.SerializeObject(StagedUpgrades, Formatting.Indented)); }
             catch { }
         }
 
         private static void SaveArbitrageOrdersLocked()
         {
-            try
-            {
-                Directory.CreateDirectory(PluginDir);
-                File.WriteAllText(ArbitrageQueuePath, JsonConvert.SerializeObject(ArbitrageOrders, Formatting.Indented));
-            }
+            try { WriteFileAtomic(ArbitrageQueuePath, JsonConvert.SerializeObject(ArbitrageOrders, Formatting.Indented)); }
             catch { }
         }
 
         private static void SaveProfitLedgerLocked()
         {
-            try
-            {
-                Directory.CreateDirectory(PluginDir);
-                File.WriteAllText(ProfitLedgerPath, JsonConvert.SerializeObject(ProfitLedger, Formatting.Indented));
-            }
+            try { WriteFileAtomic(ProfitLedgerPath, JsonConvert.SerializeObject(ProfitLedger, Formatting.Indented)); }
             catch { }
         }
     }
