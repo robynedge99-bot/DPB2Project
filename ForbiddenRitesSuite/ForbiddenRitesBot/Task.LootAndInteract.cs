@@ -2240,12 +2240,23 @@ namespace ForbiddenRitesSuite.Bot
 
                     int lootTargetId = worldItem.Id;
                     Vector2i lootTargetPos = worldItem.Position;
-                    try
+                    // Bug #6 fix: tri-state ground observation (true=present, false=confirmed absent, null=unreadable)
+                    // so an ObjectManager read exception never falsely credits MarketBridgeService.RecordLootedItem.
+                    bool? TryCheckStillOnGround()
                     {
-                        await Coroutines.Loot(worldItem, false, 1);
-                        await Coroutine.Sleep(80);
-                        bool stillOnGround = LokiPoe.ObjectManager.Objects.Any(o => o != null && o.Id == lootTargetId && o.IsValid);
-                        if (!stillOnGround)
+                        try
+                        {
+                            return LokiPoe.ObjectManager.Objects.Any(o => o != null && o.Id == lootTargetId && o.IsValid);
+                        }
+                        catch
+                        {
+                            return null;
+                        }
+                    }
+
+                    void RecordOrQueuePendingLoot(bool? stillOnGroundState, bool lootActionSucceeded)
+                    {
+                        if (stillOnGroundState == false && lootActionSucceeded)
                         {
                             _pendingLootTelemetry.Remove(lootTargetId);
                             MarketBridgeService.RecordLootedItem(itemName, itemRarity, itemClass, estimatedEx, itemStack);
@@ -2270,34 +2281,17 @@ namespace ForbiddenRitesSuite.Bot
                             };
                         }
                     }
+
+                    try
+                    {
+                        var lootRes = await Coroutines.Loot(worldItem, false, 1);
+                        bool lootOk = lootRes == DreamPoeBot.Loki.Game.LootResult.None;
+                        await Coroutine.Sleep(80);
+                        RecordOrQueuePendingLoot(TryCheckStillOnGround(), lootOk);
+                    }
                     catch (Exception ex)
                     {
-                        bool stillOnGround = false;
-                        try { stillOnGround = LokiPoe.ObjectManager.Objects.Any(o => o != null && o.Id == lootTargetId && o.IsValid); } catch { }
-                        if (!stillOnGround)
-                        {
-                            _pendingLootTelemetry.Remove(lootTargetId);
-                            MarketBridgeService.RecordLootedItem(itemName, itemRarity, itemClass, estimatedEx, itemStack);
-                            if (_discoveredMechanicsByArea.TryGetValue(currentHash, out var lootPois) &&
-                                lootPois.TryGetValue(lootTargetId, out var lootPoi))
-                            {
-                                lootPoi.Completed = true;
-                            }
-                        }
-                        else
-                        {
-                            _pendingLootTelemetry[lootTargetId] = new PendingLootTelemetry
-                            {
-                                Id = lootTargetId,
-                                Pos = lootTargetPos,
-                                Name = itemName,
-                                Rarity = itemRarity,
-                                ItemClass = itemClass,
-                                EstimatedEx = estimatedEx,
-                                Stack = itemStack,
-                                SeenMs = _lootSessionSw.ElapsedMilliseconds
-                            };
-                        }
+                        RecordOrQueuePendingLoot(TryCheckStillOnGround(), lootActionSucceeded: false);
                         Log.DebugFormat("[LootAndInteractTask] Handled loot jitter for '{0}': {1}", itemName, ex.Message);
                         _blacklistedIds.Add(lootTargetId);
                     }
@@ -2363,10 +2357,23 @@ namespace ForbiddenRitesSuite.Bot
                         return approach != ApproachStatus.UnreachableOrStalled;
                     }
 
-                    MarkObjectBlacklisted(shrine.Id, shrine.Position);
-                    Log.InfoFormat("[LootAndInteractTask] Activating Shrine '{0}'.", shrine.Name);
-                    await Coroutines.InteractWith(shrine, false);
+                    // Bug #7 fix: interact first and persist shrine completion only after confirming deactivation.
+                    int shrineId = shrine.Id;
+                    Vector2i shrinePos = shrine.Position;
+                    string shrineName = shrine.Name;
+                    Log.InfoFormat("[LootAndInteractTask] Activating Shrine '{0}'.", shrineName);
+                    bool shrineInteracted = await Coroutines.InteractWith(shrine, false);
                     await Coroutine.Sleep(80);
+                    bool shrineDeactivated = false;
+                    try { shrineDeactivated = !shrine.IsValid || shrine.IsDeactivated || !shrine.IsTargetable; } catch { }
+                    if (shrineInteracted && shrineDeactivated)
+                    {
+                        MarkObjectBlacklisted(shrineId, shrinePos);
+                    }
+                    else
+                    {
+                        _blacklistedIds.Add(shrineId);
+                    }
                     return true;
                 }
 
@@ -2954,6 +2961,13 @@ namespace ForbiddenRitesSuite.Bot
                         bool ritualStarted = false;
                         for (int poll = 0; poll < 6; poll++)
                         {
+                            if (LokiPoe.InGameState.RitualFavorsUi.IsOpened)
+                            {
+                                Log.InfoFormat("[LootAndInteractTask] Clicking Ritual Altar @ {0} opened RitualFavorsUi — marking altar completed for this area.", ritualAltar.Position);
+                                MarkObjectBlacklisted(ritualAltar.Id, ritualAltar.Position);
+                                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.RitualFavorsUi.IsOpened, 250, 1, "LootAndInteractTask.CompletedRitualAltar");
+                                return true;
+                            }
                             if (LokiPoe.InstanceInfo.Ritual.IsRitualActive || IsStateMachineActivated(ritualAltar))
                             {
                                 ritualStarted = true;
@@ -2965,6 +2979,13 @@ namespace ForbiddenRitesSuite.Bot
                         {
                             _attemptCounts[ritualAltar.Id] = tries + 1;
                             if (tries + 1 >= 8)
+                                MarkObjectBlacklisted(ritualAltar.Id, ritualAltar.Position);
+                        }
+                        else if (!LokiPoe.InstanceInfo.Ritual.IsRitualActive)
+                        {
+                            // Altar was already activated without starting a live Ritual circle — blacklist so we never loop attempt=1/8.
+                            _attemptCounts[ritualAltar.Id] = tries + 1;
+                            if (tries + 1 >= 2)
                                 MarkObjectBlacklisted(ritualAltar.Id, ritualAltar.Position);
                         }
                         else

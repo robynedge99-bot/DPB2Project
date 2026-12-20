@@ -1446,17 +1446,17 @@ namespace ForbiddenRitesSuite.Bot
             }
             catch { }
 
-            // Fog-resilient fallback: read AtlasNode.Stats and Influence even when UI badge children are culled
+            // DPB2 0.4.6.16: read AtlasNode.NodeStats (Stats/Influence are deprecated) and Content/DeliriumFogPercent.
             try
             {
-                var stats = n.Stats;
-                if (stats != null)
+                var nodeStats = n.NodeStats;
+                if (nodeStats != null)
                 {
-                    foreach (var kvp in stats)
+                    foreach (var kvp in nodeStats)
                     {
-                        if (kvp.Value <= 0 || kvp.Key == null)
+                        if (kvp.Value <= 0)
                             continue;
-                        string statId = kvp.Key.Id ?? string.Empty;
+                        string statId = kvp.Key.ToString();
                         if (statId.Contains("boss", StringComparison.OrdinalIgnoreCase))
                             hasBoss = true;
                         if (statId.Contains("delirium", StringComparison.OrdinalIgnoreCase))
@@ -1475,21 +1475,28 @@ namespace ForbiddenRitesSuite.Bot
 
             try
             {
-                var influences = n.Influence;
-                if (influences != null)
+                if (n.DeliriumFogPercent is > 0)
+                    hasDelirium = true;
+            }
+            catch { }
+
+            try
+            {
+                var contents = n.Content;
+                if (contents != null)
                 {
-                    foreach (var inf in influences)
+                    foreach (var c in contents)
                     {
-                        if (inf == null) continue;
-                        string infStr = inf.ToString() ?? string.Empty;
-                        if (infStr.Contains("Boss", StringComparison.OrdinalIgnoreCase))
+                        if (c == null || c.IsAncientModifier) continue;
+                        string cid = c.Id ?? string.Empty;
+                        if (cid.Contains("Boss", StringComparison.OrdinalIgnoreCase))
                             hasBoss = true;
-                        if (infStr.Contains("Delirium", StringComparison.OrdinalIgnoreCase))
+                        if (cid.Contains("Delirium", StringComparison.OrdinalIgnoreCase))
                             hasDelirium = true;
-                        if (infStr.Contains("Breach", StringComparison.OrdinalIgnoreCase) ||
-                            infStr.Contains("Ritual", StringComparison.OrdinalIgnoreCase) ||
-                            infStr.Contains("Expedition", StringComparison.OrdinalIgnoreCase) ||
-                            infStr.Contains("Delirium", StringComparison.OrdinalIgnoreCase))
+                        if (cid.Contains("Breach", StringComparison.OrdinalIgnoreCase) ||
+                            cid.Contains("Ritual", StringComparison.OrdinalIgnoreCase) ||
+                            cid.Contains("Expedition", StringComparison.OrdinalIgnoreCase) ||
+                            cid.Contains("Delirium", StringComparison.OrdinalIgnoreCase))
                         {
                             leagueCount++;
                         }
@@ -1664,7 +1671,18 @@ namespace ForbiddenRitesSuite.Bot
             IReadOnlyList<AtlasPanel2.AtlasNode> fullAtlas,
             IReadOnlyCollection<Vector2i> goalCoords)
         {
-            var result = new Dictionary<Vector2i, int>();
+            var detailed = ComputeAtlasHopDistancesWithGoalOrigins(fullAtlas, goalCoords);
+            var result = new Dictionary<Vector2i, int>(detailed.Count);
+            foreach (var kv in detailed)
+                result[kv.Key] = kv.Value.Hops;
+            return result;
+        }
+
+        public static Dictionary<Vector2i, (int Hops, Vector2i OriginGoal)> ComputeAtlasHopDistancesWithGoalOrigins(
+            IReadOnlyList<AtlasPanel2.AtlasNode> fullAtlas,
+            IReadOnlyCollection<Vector2i> goalCoords)
+        {
+            var result = new Dictionary<Vector2i, (int Hops, Vector2i OriginGoal)>();
             if (fullAtlas == null || fullAtlas.Count == 0 || goalCoords == null || goalCoords.Count == 0)
                 return result;
 
@@ -1713,20 +1731,24 @@ namespace ForbiddenRitesSuite.Bot
                 catch { }
             }
 
+            // Stable goal ordering for deterministic tie-breaks when two goals are equidistant.
+            var orderedGoals = goalCoords.Distinct().OrderBy(g => g.X).ThenBy(g => g.Y).ToList();
+
             void RunBfs(bool uncompletedOnly)
             {
                 var q = new Queue<Vector2i>();
-                foreach (var gc in goalCoords)
+                foreach (var gc in orderedGoals)
                 {
                     if (result.ContainsKey(gc))
                         continue;
-                    result[gc] = 0;
+                    result[gc] = (0, gc);
                     q.Enqueue(gc);
                 }
                 while (q.Count > 0)
                 {
                     var cur = q.Dequeue();
-                    int nextDist = result[cur] + 1;
+                    var curEntry = result[cur];
+                    int nextDist = curEntry.Hops + 1;
                     if (!adj.TryGetValue(cur, out var neighbors))
                         continue;
                     foreach (var nb in neighbors)
@@ -1735,7 +1757,7 @@ namespace ForbiddenRitesSuite.Bot
                             continue;
                         if (uncompletedOnly && byCoord.TryGetValue(nb, out var nbNode) && nbNode.IsCompleted)
                             continue;
-                        result[nb] = nextDist;
+                        result[nb] = (nextDist, curEntry.OriginGoal);
                         q.Enqueue(nb);
                     }
                 }
@@ -1743,7 +1765,7 @@ namespace ForbiddenRitesSuite.Bot
 
             // Prefer shortest uncompleted-node hop paths; if fog/completed nodes block, fall back to full graph.
             RunBfs(uncompletedOnly: true);
-            if (result.Count <= goalCoords.Count)
+            if (result.Count <= orderedGoals.Count)
             {
                 result.Clear();
                 RunBfs(uncompletedOnly: false);
@@ -1954,6 +1976,46 @@ namespace ForbiddenRitesSuite.Bot
         }
 
         /// <summary>
+        /// Prevents a distant Precursor Fortress/Gateway unlock (e.g. Eastern Gateway 24 hops away)
+        /// from starving a nearby Quest or Atlas Skill Point node (e.g. Slick 4 hops away).
+        /// </summary>
+        public static bool ShouldPreferNearbyQuestOrSkillPtOverPrecursor(
+            int nearestPrecursorHops,
+            int nearestQuestOrSkillPtHops,
+            int nearbyThreshold = 8,
+            int distantPrecursorThreshold = 12)
+        {
+            if (nearestQuestOrSkillPtHops < 0 || nearestQuestOrSkillPtHops > nearbyThreshold)
+                return false;
+            return nearestPrecursorHops < 0 ||
+                   nearestPrecursorHops > distantPrecursorThreshold ||
+                   nearestQuestOrSkillPtHops + 6 <= nearestPrecursorHops;
+        }
+
+        private static int GetMinUsableHopDistance(
+            List<AtlasPanel2.AtlasNode> fullAtlasList,
+            List<AtlasPanel2.AtlasNode> usableNodes,
+            List<AtlasPanel2.AtlasNode> goalNodes)
+        {
+            if (fullAtlasList == null || usableNodes == null || goalNodes == null ||
+                usableNodes.Count == 0 || goalNodes.Count == 0)
+            {
+                return -1;
+            }
+            var goalCoords = goalNodes.Select(g => g.Coordinate).Distinct().ToList();
+            if (goalCoords.Count == 0)
+                return -1;
+            var dists = ComputeAtlasHopDistancesToGoals(fullAtlasList, goalCoords);
+            int minHops = int.MaxValue;
+            foreach (var u in usableNodes)
+            {
+                if (dists.TryGetValue(u.Coordinate, out int h) && h < minHops)
+                    minHops = h;
+            }
+            return minHops == int.MaxValue ? -1 : minHops;
+        }
+
+        /// <summary>
         /// Selects the next unlocked, uncompleted AtlasNode prioritizing:
         /// 1. Tier 1: Atlas Skill Points &amp; Active Quests (Tower Relays / Enigma Chambers, Corrupted Nexus, Sealed Vault / Jado, Hilda, Expedition Caldera, ExtraAtlasPassiveGranted &gt; 0) via multi-goal BFS
         /// 2. Tier 2: League Hubs (Breach City / Hive Colony, Caer Tarth, Withered Willow, Unique maps)
@@ -2107,8 +2169,17 @@ namespace ForbiddenRitesSuite.Bot
                     }
                 }
 
-                strictPrecursorUnlock = prioritizeTowerPath && tier0PrecursorUnlockNodes.Count > 0;
-                if (tier0PrecursorUnlockNodes.Count > 0)
+                bool preferNearbyQuestOrSkillPt = false;
+                if (tier0PrecursorUnlockNodes.Count > 0 && (tier1QuestNodes.Count > 0 || tier1SkillPtNodes.Count > 0))
+                {
+                    int minPrecursorHops = GetMinUsableHopDistance(fullAtlasList, usable, tier0PrecursorUnlockNodes);
+                    var otherTier1 = tier1QuestNodes.Count > 0 ? tier1QuestNodes : tier1SkillPtNodes;
+                    int minOtherHops = GetMinUsableHopDistance(fullAtlasList, usable, otherTier1);
+                    preferNearbyQuestOrSkillPt = ShouldPreferNearbyQuestOrSkillPtOverPrecursor(minPrecursorHops, minOtherHops);
+                }
+
+                strictPrecursorUnlock = prioritizeTowerPath && tier0PrecursorUnlockNodes.Count > 0 && !preferNearbyQuestOrSkillPt;
+                if (tier0PrecursorUnlockNodes.Count > 0 && !preferNearbyQuestOrSkillPt)
                     tier1GoalNodes.AddRange(tier0PrecursorUnlockNodes);
                 else if (tier1QuestNodes.Count > 0)
                     tier1GoalNodes.AddRange(tier1QuestNodes);
@@ -2150,6 +2221,7 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             IReadOnlyDictionary<Vector2i, int> hopDistancesToGoal = null;
+            IReadOnlyDictionary<Vector2i, (int Hops, Vector2i OriginGoal)> hopOriginsToGoal = null;
             var bfsGoals = activeGoalNodes.Select(g => g.Coordinate).Distinct().ToList();
             if (bfsGoals.Count == 0)
             {
@@ -2165,7 +2237,12 @@ namespace ForbiddenRitesSuite.Bot
             {
                 try
                 {
-                    hopDistancesToGoal = ComputeAtlasHopDistancesToGoals(fullAtlasList, bfsGoals);
+                    var withOrigins = ComputeAtlasHopDistancesWithGoalOrigins(fullAtlasList, bfsGoals);
+                    hopOriginsToGoal = withOrigins;
+                    var distOnly = new Dictionary<Vector2i, int>(withOrigins.Count);
+                    foreach (var kv in withOrigins)
+                        distOnly[kv.Key] = kv.Value.Hops;
+                    hopDistancesToGoal = distOnly;
                 }
                 catch { }
             }
@@ -2178,6 +2255,21 @@ namespace ForbiddenRitesSuite.Bot
                     if (hopDistancesToGoal.TryGetValue(u.Coordinate, out int uh) && uh < minUsableHops)
                         minUsableHops = uh;
                 }
+            }
+
+            // 1. Prefer finite-hop BFS-connected nodes when targeting Quest/SkillPt goals so a
+            // disconnected Euclidean neighbor (e.g. Sun Temple @ {25,6} with hops=-1) never hijacks
+            // routing away from a real connected path (e.g. Lofty Summit 5 hops -> Slick / Sealed Vault).
+            if (hopDistancesToGoal != null && hopDistancesToGoal.Count > 0 && activeGoalNodes.Count > 0)
+            {
+                var connectedUsable = usable
+                    .Where(n => hopDistancesToGoal.ContainsKey(n.Coordinate) ||
+                                n.IsCorruptedNexus ||
+                                n.ExtraAtlasPassiveGranted > 0 ||
+                                (prioritizeTowerPath && n.IsTower))
+                    .ToList();
+                if (connectedUsable.Count > 0)
+                    usable = connectedUsable;
             }
 
             // Respect layout blacklist (!IsBlacklisted), NEVER excluding Precursor Towers, Fortress/Gateway nodes, Corrupted Nexus, Unique/Extra-Passive maps,
@@ -2233,7 +2325,20 @@ namespace ForbiddenRitesSuite.Bot
                 if (tier1GoalNodes.Count > 0)
                 {
                     string goalName = closestGoalNode?.Area?.Name ?? chosenName;
-                    int hops = (hopDistancesToGoal != null && hopDistancesToGoal.TryGetValue(chosen.Coordinate, out int h)) ? h : -1;
+                    int hops = -1;
+                    if (hopOriginsToGoal != null && hopOriginsToGoal.TryGetValue(chosen.Coordinate, out var hit))
+                    {
+                        hops = hit.Hops;
+                        if (atlasByCoord.TryGetValue(hit.OriginGoal, out var originNode) &&
+                            !string.IsNullOrWhiteSpace(originNode.Area?.Name))
+                        {
+                            goalName = originNode.Area.Name;
+                        }
+                    }
+                    else if (hopDistancesToGoal != null && hopDistancesToGoal.TryGetValue(chosen.Coordinate, out int h))
+                    {
+                        hops = h;
+                    }
                     CurrentAtlasGoalSummary = hops >= 0
                         ? $"Quest/SkillPt: {goalName} (via {chosenName}, {hops} hop(s))"
                         : $"Quest/SkillPt: {goalName} (via {chosenName})";
@@ -2241,6 +2346,12 @@ namespace ForbiddenRitesSuite.Bot
                 else if (tier2GoalNodes.Count > 0)
                 {
                     string goalName = closestGoalNode?.Area?.Name ?? chosenName;
+                    if (hopOriginsToGoal != null && hopOriginsToGoal.TryGetValue(chosen.Coordinate, out var hit) &&
+                        atlasByCoord.TryGetValue(hit.OriginGoal, out var originNode) &&
+                        !string.IsNullOrWhiteSpace(originNode.Area?.Name))
+                    {
+                        goalName = originNode.Area.Name;
+                    }
                     CurrentAtlasGoalSummary = $"LeagueHub/Unique: {goalName} (via {chosenName})";
                 }
                 else if (chosen.IsTower && !chosen.IsCompleted)

@@ -638,7 +638,8 @@ namespace ForbiddenRitesSuite.Routine
                             !orderedEntries.Any(e => MatchesPriorityEntry(s, e) &&
                                                      (IsRoleBuffOrGuard(e.Role) ||
                                                       IsRoleMobilityOrGapClose(e.Role) ||
-                                                      IsEntryOnCooldown(e, s, ctx))))
+                                                      IsRoleCrossbowReload(e, s) ||
+                                                      !PassesWalkThenStrikeConditions(e, s))))
                 .OrderBy(s => (s.Name.Equals("Attack", StringComparison.OrdinalIgnoreCase) ||
                                s.Name.Equals("Default Attack", StringComparison.OrdinalIgnoreCase) ||
                                s.Name.Equals("Punch", StringComparison.OrdinalIgnoreCase)) ? 1 : 0)
@@ -1130,6 +1131,10 @@ namespace ForbiddenRitesSuite.Routine
                 return LogicResult.Unprovided;
 
             bool executed;
+            string executedSkillName = decision.SkillName;
+            string executedMatchedEntry = decision.MatchedEntrySkillName;
+            bool executedWeaponSwapDelay = decision.RequiresWeaponSwapDelay;
+
             if (decision.ActionKind == GenericRotationActionKind.CastBuffOrGuard ||
                 decision.ActionKind == GenericRotationActionKind.SwapCrossbowAmmo)
             {
@@ -1167,6 +1172,14 @@ namespace ForbiddenRitesSuite.Routine
                         executed = isOffNavmeshBoss
                             ? await CastSkillOn(fallbackBasicSlot, primaryTarget, true)
                             : await CastSkillAt(fallbackBasicSlot, primaryTarget.Position, true);
+                        if (executed)
+                        {
+                            // Bug #5 fix: record cooldown/swap bookkeeping against the actual executed fallback skill, not the failed primary decision.
+                            var fbSkill = LokiPoe.InGameState.SkillBarHud.Slot(fallbackBasicSlot);
+                            executedSkillName = fbSkill?.Name ?? string.Empty;
+                            executedMatchedEntry = null;
+                            executedWeaponSwapDelay = false;
+                        }
                     }
                     else if (allowMoveCloser &&
                              (ctx.CombatStyle == CombatStyle.Melee || ctx.CombatStyle == CombatStyle.Quarterstaff))
@@ -1188,12 +1201,12 @@ namespace ForbiddenRitesSuite.Routine
             if (!executed)
                 return LogicResult.Unprovided;
 
-            if (!string.IsNullOrWhiteSpace(decision.SkillName))
-                _genericSkillLastCastMs[decision.SkillName] = nowMs;
-            if (!string.IsNullOrWhiteSpace(decision.MatchedEntrySkillName))
-                _genericSkillLastCastMs[decision.MatchedEntrySkillName] = nowMs;
+            if (!string.IsNullOrWhiteSpace(executedSkillName))
+                _genericSkillLastCastMs[executedSkillName] = nowMs;
+            if (!string.IsNullOrWhiteSpace(executedMatchedEntry))
+                _genericSkillLastCastMs[executedMatchedEntry] = nowMs;
 
-            if (decision.RequiresWeaponSwapDelay)
+            if (executedWeaponSwapDelay)
             {
                 _lastWeaponSwapMs = nowMs;
                 int swapDelay = Math.Max(250, plan?.WeaponSwapGuardMs ?? 250);

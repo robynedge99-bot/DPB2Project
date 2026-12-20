@@ -736,6 +736,21 @@ namespace ForbiddenRitesSuite.Tests
             var skipped = ForbiddenRitesRoutine.SelectGenericRotationAction(warriorPlan, normalSingleCtx);
             Assert.Equal(GenericRotationActionKind.None, skipped.ActionKind);
 
+            // Issue #4b regression: Without LoS, WalkThenStrike fallback must also block RareOrUniqueOnly Hammer of the Gods
+            var noLosNormalCtx = new GenericRotationContext
+            {
+                TargetDistance = 10f,
+                HasLineOfSight = false,
+                TargetIsRareOrUnique = false,
+                HostileCount = 1,
+                PlayerMana = 200,
+                PlayerManaPercent = 100f,
+                NowMs = 10_000,
+                BoundSkills = hammerOnly
+            };
+            var skippedNoLos = ForbiddenRitesRoutine.SelectGenericRotationAction(warriorPlan, noLosNormalCtx);
+            Assert.NotEqual("Hammer of the Gods", skippedNoLos.SkillName);
+
             // When an unlisted offensive fallback skill is also bound, it falls back to that skill instead of Hammer
             var hammerAndUnlisted = new[]
             {

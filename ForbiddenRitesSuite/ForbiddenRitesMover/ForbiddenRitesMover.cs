@@ -1180,7 +1180,7 @@ namespace ForbiddenRitesSuite.Mover
                 nextPoint = jitteredPoint;
             }
 
-            return IssueMoveInput(myPosition, nextPoint, settings, hasMoreWaypoints, extraRemainingDist, unjitteredPoint);
+            return IssueMoveInput(myPosition, nextPoint, settings, hasMoreWaypoints, extraRemainingDist, unjitteredPoint, closedDoorBounds);
         }
 
         private void ReapplyBlockedDoorsToPather()
@@ -1757,11 +1757,16 @@ namespace ForbiddenRitesSuite.Mover
             return bestProbe != Vector2i.Zero;
         }
 
+        private int _lastBreakableRecoveryId;
+        private Vector2i _lastBreakableRecoveryDest;
+        private int _breakableRecoveryAttempts;
+
         private void PerformStuckRecovery(Vector2i myPosition, Vector2i destination, ForbiddenRitesMoverSettings settings)
         {
             ResetMoveAndSprintState();
 
             // Smash blocking destructible urns/barrels/crates within 22f before hopping away
+            // Bug #3 fix: track (breakable.Id, destination) attempts and verify UseAt result so a failed breakable cannot loop forever.
             try
             {
                 var breakable = LokiPoe.ObjectManager.GetObjectsByType<Chest>()
@@ -1776,27 +1781,45 @@ namespace ForbiddenRitesSuite.Mover
                     .FirstOrDefault();
                 if (breakable != null && LokiPoe.ProcessHookManager.IsEnabled)
                 {
-                    var smashSlot = Enumerable.Range(1, 13)
-                        .Select(s => new { Slot = s, Skill = LokiPoe.InGameState.SkillBarHud.Slot(s) })
-                        .Where(x => x.Skill != null && x.Skill.CanUse(false, true, true) && !string.IsNullOrEmpty(x.Skill.Name) &&
-                                    !x.Skill.Name.Equals("Move", StringComparison.OrdinalIgnoreCase) &&
-                                    !x.Skill.Name.Contains("Convalescence", StringComparison.OrdinalIgnoreCase) &&
-                                    !x.Skill.Name.Contains("Offering", StringComparison.OrdinalIgnoreCase) &&
-                                    !x.Skill.Name.Contains("Sigil", StringComparison.OrdinalIgnoreCase))
-                        .OrderBy(x => (x.Skill.Name.Contains("Contagion", StringComparison.OrdinalIgnoreCase) ||
-                                       x.Skill.Name.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase) ||
-                                       x.Skill.Name.Contains("Chaos Bolt", StringComparison.OrdinalIgnoreCase) ||
-                                       x.Skill.Name.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) ? 0
-                                      : (x.Skill.Name.Contains("Attack", StringComparison.OrdinalIgnoreCase) ? 2 : 1))
-                        .ThenBy(x => x.Slot)
-                        .FirstOrDefault();
-                    if (smashSlot != null)
+                    bool sameBreakableForDest = breakable.Id == _lastBreakableRecoveryId &&
+                                                destination.Distance(_lastBreakableRecoveryDest) <= 6f;
+                    if (!sameBreakableForDest || _breakableRecoveryAttempts < 2)
                     {
-                        Log.InfoFormat("[ForbiddenRitesMover] Smashing blocking '{0}' at {1} (dist={2:F1}) with '{3}' (slot={4}).",
-                            breakable.Name, breakable.Position, breakable.Distance, smashSlot.Skill.Name, smashSlot.Slot);
-                        LokiPoe.InGameState.SkillBarHud.UseAt(smashSlot.Slot, false, breakable.Position);
-                        _stuckCounter = 0;
-                        return;
+                        var smashSlot = Enumerable.Range(1, 13)
+                            .Select(s => new { Slot = s, Skill = LokiPoe.InGameState.SkillBarHud.Slot(s) })
+                            .Where(x => x.Skill != null && x.Skill.CanUse(false, true, true) && !string.IsNullOrEmpty(x.Skill.Name) &&
+                                        !x.Skill.Name.Equals("Move", StringComparison.OrdinalIgnoreCase) &&
+                                        !x.Skill.Name.Contains("Convalescence", StringComparison.OrdinalIgnoreCase) &&
+                                        !x.Skill.Name.Contains("Offering", StringComparison.OrdinalIgnoreCase) &&
+                                        !x.Skill.Name.Contains("Sigil", StringComparison.OrdinalIgnoreCase))
+                            .OrderBy(x => (x.Skill.Name.Contains("Contagion", StringComparison.OrdinalIgnoreCase) ||
+                                           x.Skill.Name.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase) ||
+                                           x.Skill.Name.Contains("Chaos Bolt", StringComparison.OrdinalIgnoreCase) ||
+                                           x.Skill.Name.Contains("Unearth", StringComparison.OrdinalIgnoreCase)) ? 0
+                                          : (x.Skill.Name.Contains("Attack", StringComparison.OrdinalIgnoreCase) ? 2 : 1))
+                            .ThenBy(x => x.Slot)
+                            .FirstOrDefault();
+                        if (smashSlot != null)
+                        {
+                            Log.InfoFormat("[ForbiddenRitesMover] Smashing blocking '{0}' at {1} (dist={2:F1}) with '{3}' (slot={4}).",
+                                breakable.Name, breakable.Position, breakable.Distance, smashSlot.Skill.Name, smashSlot.Slot);
+                            var smashRes = LokiPoe.InGameState.SkillBarHud.UseAt(smashSlot.Slot, false, breakable.Position);
+                            if (sameBreakableForDest)
+                            {
+                                _breakableRecoveryAttempts++;
+                            }
+                            else
+                            {
+                                _lastBreakableRecoveryId = breakable.Id;
+                                _lastBreakableRecoveryDest = destination;
+                                _breakableRecoveryAttempts = 1;
+                            }
+                            if (smashRes == LokiPoe.InGameState.UseResult.None)
+                            {
+                                _stuckCounter = 0;
+                                return;
+                            }
+                        }
                     }
                 }
             }
@@ -2196,7 +2219,7 @@ namespace ForbiddenRitesSuite.Mover
                 turnCos);
         }
 
-        private bool IssueMoveInput(Vector2i myPosition, Vector2i point, ForbiddenRitesMoverSettings settings, bool hasMoreWaypoints = false, float extraRemainingDist = 0f, Vector2i unjitteredPoint = default)
+        private bool IssueMoveInput(Vector2i myPosition, Vector2i point, ForbiddenRitesMoverSettings settings, bool hasMoreWaypoints = false, float extraRemainingDist = 0f, Vector2i unjitteredPoint = default, List<(int MinX, int MinY, int MaxX, int MaxY)> closedDoorBounds = null)
         {
             Utility.BroadcastMessage(null, "Next_Selected_Walk_Position", point);
 
@@ -2325,8 +2348,13 @@ namespace ForbiddenRitesSuite.Mover
                 Vector2i drifted = new Vector2i(
                     point.X + (int)Math.Round(-fwdY * driftSign * driftMag),
                     point.Y + (int)Math.Round(fwdX * driftSign * driftMag));
-                if (ExilePather.IsWalkable(drifted))
+                // Bug #2 fix: verify raycast + closed-door intersection on the late drifted endpoint as well as walkability.
+                if (ExilePather.IsWalkable(drifted) &&
+                    ExilePather.Raycast(myPosition, drifted, out _) &&
+                    (closedDoorBounds == null || !IsSegmentBlockedByClosedDoor(myPosition, drifted, closedDoorBounds)))
+                {
                     point = drifted;
+                }
             }
 
             if (isActivelyMoving)
@@ -2334,7 +2362,8 @@ namespace ForbiddenRitesSuite.Mover
                 if (stopForFinalSingleClick)
                 {
                     ResetMoveAndSprintState();
-                    LokiPoe.InGameState.SkillBarHud.UseAt(moveSlot, false, point);
+                    var useRes = LokiPoe.InGameState.SkillBarHud.UseAt(moveSlot, false, point);
+                    return useRes == LokiPoe.InGameState.UseResult.None;
                 }
                 else
                 {
@@ -2344,7 +2373,12 @@ namespace ForbiddenRitesSuite.Mover
                     SetSprintState(safeToSprint && !hasBlockingHostile, inSharpTurnPivot, skipHostileScan: true);
                     if (wasSprinting && !safeToSprint && !keyHeld)
                     {
-                        LokiPoe.InGameState.SkillBarHud.BeginUseAt(moveSlot, false, point);
+                        var beginRes = LokiPoe.InGameState.SkillBarHud.BeginUseAt(moveSlot, false, point);
+                        if (beginRes != LokiPoe.InGameState.UseResult.None)
+                        {
+                            _isMoving = false;
+                            return false;
+                        }
                     }
                 }
             }
@@ -2359,12 +2393,19 @@ namespace ForbiddenRitesSuite.Mover
                 if (stopForFinalSingleClick)
                 {
                     _isMoving = false;
-                    LokiPoe.InGameState.SkillBarHud.UseAt(moveSlot, false, point);
+                    var useRes = LokiPoe.InGameState.SkillBarHud.UseAt(moveSlot, false, point);
+                    return useRes == LokiPoe.InGameState.UseResult.None;
                 }
                 else
                 {
+                    // Bug #1 fix: update _isMoving and sprint state only after BeginUseAt succeeds; propagate rejection.
+                    var beginRes = LokiPoe.InGameState.SkillBarHud.BeginUseAt(moveSlot, false, point);
+                    if (beginRes != LokiPoe.InGameState.UseResult.None)
+                    {
+                        _isMoving = false;
+                        return false;
+                    }
                     _isMoving = true;
-                    LokiPoe.InGameState.SkillBarHud.BeginUseAt(moveSlot, false, point);
                     SetSprintState(safeToSprint, inSharpTurnPivot);
                 }
             }
