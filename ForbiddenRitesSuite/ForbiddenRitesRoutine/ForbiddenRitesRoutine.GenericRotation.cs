@@ -925,7 +925,7 @@ namespace ForbiddenRitesSuite.Routine
                 };
             }
 
-            // 5. Fallback to bound offensive skill slots (exclude any skill blocked by SkillPriority cooldown or mana)
+            // 5. Fallback to bound offensive skill slots (exclude any skill blocked by SkillPriority role or entry conditions)
             var fallbackSkill = boundSkills
                 .Where(s => s != null && s.CanUse && s.IsOffensive &&
                             (s.ManaCost <= 0 || ctx.PlayerMana >= s.ManaCost) &&
@@ -934,7 +934,8 @@ namespace ForbiddenRitesSuite.Routine
                             !orderedEntries.Any(e => MatchesPriorityEntry(s, e) &&
                                                      (IsRoleBuffOrGuard(e.Role) ||
                                                       IsRoleMobilityOrGapClose(e.Role) ||
-                                                      IsEntryOnCooldown(e, s, ctx))))
+                                                      IsRoleCrossbowReload(e, s) ||
+                                                      !PassesEntryConditions(e, s, ctx, crossbowGuardMs, weaponSwapGuardMs))))
                 .OrderBy(s => (s.Name.Equals("Attack", StringComparison.OrdinalIgnoreCase) ||
                                s.Name.Equals("Default Attack", StringComparison.OrdinalIgnoreCase) ||
                                s.Name.Equals("Punch", StringComparison.OrdinalIgnoreCase)) ? 1 : 0)

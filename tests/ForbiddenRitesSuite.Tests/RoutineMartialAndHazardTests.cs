@@ -464,6 +464,19 @@ namespace ForbiddenRitesSuite.Tests
         }
 
         [Fact]
+        public void ShouldCastSoulrendOnPack_RequiresDecayAndTargetsMagicOrDenseNormalPacks()
+        {
+            Assert.True(ForbiddenRitesRoutine.ShouldCastSoulrendOnPack(5, Rarity.Magic, true, 1, 40f, 1800));
+            Assert.True(ForbiddenRitesRoutine.ShouldCastSoulrendOnPack(5, Rarity.Normal, true, 3, 30f, 1800));
+            Assert.False(ForbiddenRitesRoutine.ShouldCastSoulrendOnPack(5, Rarity.Normal, true, 2, 80f, 2500));
+            Assert.False(ForbiddenRitesRoutine.ShouldCastSoulrendOnPack(5, Rarity.Magic, false, 5, 80f, 2500));
+            Assert.False(ForbiddenRitesRoutine.ShouldCastSoulrendOnPack(5, Rarity.Normal, false, 6, 80f, 2500));
+            Assert.False(ForbiddenRitesRoutine.ShouldCastSoulrendOnPack(5, Rarity.Magic, true, 3, 29.9f, 2500));
+            Assert.False(ForbiddenRitesRoutine.ShouldCastSoulrendOnPack(5, Rarity.Magic, true, 3, 60f, 1799));
+            Assert.False(ForbiddenRitesRoutine.ShouldCastSoulrendOnPack(-1, Rarity.Magic, true, 3, 60f, 2500));
+        }
+
+        [Fact]
         public void ShouldSkipSoloBossContagion_AllowsApplicationForDarkEffigyAndSkipsWhenActiveOrLowMana()
         {
             // Solo Unique boss with ED active, no Contagion yet, healthy mana -> DO NOT skip (allows Dark Effigy + Chaotic Freeze)
@@ -510,6 +523,17 @@ namespace ForbiddenRitesSuite.Tests
             Assert.True(ForbiddenRitesRoutine.ShouldSkipProfaneRitualForDotAndDash(true, false));
             Assert.False(ForbiddenRitesRoutine.ShouldSkipProfaneRitualForDotAndDash(true, true));
             Assert.False(ForbiddenRitesRoutine.ShouldSkipProfaneRitualForDotAndDash(false, false));
+
+            // Small-pack rush: <= 5 Normal/Magic mobs > 14f away in Endgame maps (no Rare/Unique, not Ritual/boss gate, healthy HP/ES)
+            Assert.True(ForbiddenRitesRoutine.ShouldRushSmallTrashPack(true, true, false, false, 1, 22f, false));
+            Assert.True(ForbiddenRitesRoutine.ShouldRushSmallTrashPack(true, true, false, false, 5, 14.1f, false));
+            Assert.False(ForbiddenRitesRoutine.ShouldRushSmallTrashPack(true, true, false, false, 6, 30f, false));
+            Assert.False(ForbiddenRitesRoutine.ShouldRushSmallTrashPack(true, true, false, false, 3, 14.0f, false));
+            Assert.False(ForbiddenRitesRoutine.ShouldRushSmallTrashPack(true, true, false, true, 2, 30f, false));
+            Assert.False(ForbiddenRitesRoutine.ShouldRushSmallTrashPack(true, true, true, false, 3, 30f, false));
+            Assert.False(ForbiddenRitesRoutine.ShouldRushSmallTrashPack(true, false, false, false, 3, 30f, false));
+            Assert.False(ForbiddenRitesRoutine.ShouldRushSmallTrashPack(true, true, false, false, 3, 30f, true));
+            Assert.False(ForbiddenRitesRoutine.ShouldRushSmallTrashPack(false, true, false, false, 3, 30f, false));
         }
 
         [Fact]
@@ -682,6 +706,71 @@ namespace ForbiddenRitesSuite.Tests
             Assert.True(ForbiddenRitesRoutine.IsBeastTelegraphSkill("geometry_spell", ""));
             Assert.True(ForbiddenRitesRoutine.IsBeastTelegraphSkill("change_to_stance1", ""));
             Assert.False(ForbiddenRitesRoutine.IsBeastTelegraphSkill("Basic Attack", "Basic Attack"));
+        }
+
+        [Fact]
+        public void SelectGenericRotationAction_FallbackOffensive_RespectsRareOrUniqueOnlyAndPackSize()
+        {
+            string root = SuiteTestHelpers.ResolveRepoRoot();
+            var warriorPlan = GenericBuildRotationPlan.FromJson(
+                File.ReadAllText(Path.Combine(root, "BuildProfiles", "Warrior_Sunder_Titan.json")), 80);
+
+            var hammerOnly = new[]
+            {
+                new BoundSkillSnapshot { Slot = 5, Name = "Hammer of the Gods", CanUse = true, IsOffensive = true }
+            };
+
+            var normalSingleCtx = new GenericRotationContext
+            {
+                TargetDistance = 10f,
+                HasLineOfSight = true,
+                TargetIsRareOrUnique = false,
+                HostileCount = 1,
+                PlayerMana = 200,
+                PlayerManaPercent = 100f,
+                NowMs = 10_000,
+                BoundSkills = hammerOnly
+            };
+
+            // Issue #4 regression: Hammer of the Gods (RareOrUniqueOnly) must NOT fire via FallbackOffensive on a single normal enemy
+            var skipped = ForbiddenRitesRoutine.SelectGenericRotationAction(warriorPlan, normalSingleCtx);
+            Assert.Equal(GenericRotationActionKind.None, skipped.ActionKind);
+
+            // When an unlisted offensive fallback skill is also bound, it falls back to that skill instead of Hammer
+            var hammerAndUnlisted = new[]
+            {
+                new BoundSkillSnapshot { Slot = 1, Name = "Basic Slash", CanUse = true, IsOffensive = true },
+                new BoundSkillSnapshot { Slot = 5, Name = "Hammer of the Gods", CanUse = true, IsOffensive = true }
+            };
+            var normalWithFallbackCtx = new GenericRotationContext
+            {
+                TargetDistance = 10f,
+                HasLineOfSight = true,
+                TargetIsRareOrUnique = false,
+                HostileCount = 1,
+                PlayerMana = 200,
+                PlayerManaPercent = 100f,
+                NowMs = 10_000,
+                BoundSkills = hammerAndUnlisted
+            };
+            var basicFallback = ForbiddenRitesRoutine.SelectGenericRotationAction(warriorPlan, normalWithFallbackCtx);
+            Assert.Equal(GenericRotationActionKind.FallbackOffensive, basicFallback.ActionKind);
+            Assert.Equal("Basic Slash", basicFallback.SkillName);
+
+            // Against a Rare/Unique target, Hammer of the Gods fires normally
+            var rareCtx = new GenericRotationContext
+            {
+                TargetDistance = 10f,
+                HasLineOfSight = true,
+                TargetIsRareOrUnique = true,
+                HostileCount = 1,
+                PlayerMana = 200,
+                PlayerManaPercent = 100f,
+                NowMs = 10_000,
+                BoundSkills = hammerOnly
+            };
+            var rareDecision = ForbiddenRitesRoutine.SelectGenericRotationAction(warriorPlan, rareCtx);
+            Assert.Equal("Hammer of the Gods", rareDecision.SkillName);
         }
     }
 }
