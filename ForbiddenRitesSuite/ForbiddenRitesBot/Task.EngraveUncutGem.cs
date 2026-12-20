@@ -294,17 +294,17 @@ namespace ForbiddenRitesSuite.Bot
 
         private static readonly BuildProfileHostGemPlan[] FallbackChaosDotLichGemPlan =
         {
-            new BuildProfileHostGemPlan { SkillName = "Essence Drain", Aliases = new List<string> { "Essence Drain", "Siphon", "EssenceDrain" }, WeaponSet = 1, PreferredSlot = 1, Priority = 100, MinLevel = 1, TargetSupports = new List<string> { "Swift Affliction II", "Swift Affliction I", "Chain III", "Chain II", "Chain I", "Zenith II", "Zenith I", "Considered Casting", "Rapid Casting II", "Rapid Casting I", "Chaos Mastery" } },
-            new BuildProfileHostGemPlan { SkillName = "Contagion", Aliases = new List<string> { "Contagion" }, WeaponSet = 1, PreferredSlot = 2, Priority = 98, MinLevel = 1, TargetSupports = new List<string> { "Unleash", "Magnified Area II", "Magnified Area I", "Chaotic Freeze", "Rapid Casting II", "Rapid Casting I", "Prolonged Duration II", "Prolonged Duration I" } },
-            new BuildProfileHostGemPlan { SkillName = "Dark Effigy", Aliases = new List<string> { "Dark Effigy", "GenericDeployTotem", "DarkEffigy" }, WeaponSet = 1, PreferredSlot = 7, Priority = 96, MinLevel = 14, TargetSupports = new List<string> { "Controlled Destruction", "Withering Touch", "Urgent Totems III", "Urgent Totems II", "Urgent Totems I", "Overabundance II", "Overabundance I", "Rapid Casting II", "Rapid Casting I", "Execute II", "Execute I" } },
-            new BuildProfileHostGemPlan { SkillName = "Despair", Aliases = new List<string> { "Despair" }, WeaponSet = 1, PreferredSlot = 3, Priority = 94, MinLevel = 22, TargetSupports = new List<string> { "Heightened Curse", "Decaying Hex", "Efficiency II", "Efficiency I", "Impending Doom", "Ritualistic Curse", "Prolonged Duration II", "Prolonged Duration I" } },
+            new BuildProfileHostGemPlan { SkillName = "Essence Drain", Aliases = new List<string> { "Essence Drain", "Siphon", "EssenceDrain" }, WeaponSet = 1, PreferredSlot = 1, Priority = 100, MinLevel = 1, TargetSupports = new List<string> { "Chain III", "Chain II", "Chain I", "Considered Casting", "Zenith II", "Zenith I", "Swift Affliction II", "Swift Affliction I", "Deliberation", "Rapid Casting II", "Rapid Casting I", "Chaos Mastery" } },
+            new BuildProfileHostGemPlan { SkillName = "Contagion", Aliases = new List<string> { "Contagion" }, WeaponSet = 1, PreferredSlot = 2, Priority = 98, MinLevel = 1, TargetSupports = new List<string> { "Efficiency II", "Efficiency I", "Decay", "Unleash", "Rapid Casting II", "Rapid Casting I", "Chaotic Freeze", "Magnified Area II", "Magnified Area I", "Arcane Surge", "Prolonged Duration II", "Prolonged Duration I" } },
+            new BuildProfileHostGemPlan { SkillName = "Dark Effigy", Aliases = new List<string> { "Dark Effigy", "GenericDeployTotem", "DarkEffigy" }, WeaponSet = 1, PreferredSlot = 7, Priority = 96, MinLevel = 14, TargetSupports = new List<string> { "Vorana's Siege", "Execute III", "Execute II", "Execute I", "Withering Touch", "Urgent Totems II", "Urgent Totems I", "Urgent Totems III", "Efficiency II", "Efficiency I", "Controlled Destruction", "Rapid Casting II", "Rapid Casting I" } },
+            new BuildProfileHostGemPlan { SkillName = "Despair", Aliases = new List<string> { "Despair" }, WeaponSet = 2, PreferredSlot = 3, Priority = 94, MinLevel = 22, TargetSupports = new List<string> { "Doedre's Undoing", "Heightened Curse", "Efficiency II", "Efficiency I", "Decaying Hex", "Impending Doom", "Ritualistic Curse", "Prolonged Duration II", "Prolonged Duration I" } },
             new BuildProfileHostGemPlan { SkillName = "Soul Extraction", Aliases = new List<string> { "Soul Extraction", "SoulExtraction" }, WeaponSet = 1, PreferredSlot = 6, Priority = 90, MinLevel = 31, TargetSupports = new List<string> { "Acrimony", "Considered Casting", "Swift Affliction II", "Swift Affliction I", "Burgeon II", "Burgeon I", "Prolonged Duration II", "Prolonged Duration I" } },
             new BuildProfileHostGemPlan { SkillName = "Unearth", Aliases = new List<string> { "Unearth", "BoneCone" }, WeaponSet = 1, PreferredSlot = 11, Priority = 86, MinLevel = 1, TargetSupports = new List<string> { "Minion Mastery", "Meat Shield", "Feeding Frenzy" } },
             new BuildProfileHostGemPlan { SkillName = "Profane Ritual", Aliases = new List<string> { "Profane Ritual", "ProfaneRitual" }, WeaponSet = 1, PreferredSlot = 11, Priority = 82, MinLevel = 14, TargetSupports = new List<string> { "Profusion II", "Profusion I", "Prolonged Duration II", "Prolonged Duration I" } },
             new BuildProfileHostGemPlan { SkillName = "Sigil of Power", Aliases = new List<string> { "Sigil of Power", "SigilOfPower", "CircleOfPower" }, WeaponSet = 2, PreferredSlot = 4, Priority = 80, MinLevel = 1, TargetSupports = new List<string> { "Magnified Area II", "Magnified Area I", "Prolonged Duration II", "Prolonged Duration I", "Clarity" } },
             new BuildProfileHostGemPlan { SkillName = "Withering Presence", Aliases = new List<string> { "Withering Presence", "WitheringPresence" }, WeaponSet = 1, PreferredSlot = -1, Priority = 95, MinLevel = 10, IsSpiritSkill = true, SpiritCost = 30, TargetSupports = new List<string> { "Clarity I", "Clarity", "Prolonged Duration II", "Prolonged Duration I" } },
             new BuildProfileHostGemPlan { SkillName = "Ravenous Swarm", Aliases = new List<string> { "Ravenous Swarm", "RavenousSwarm" }, WeaponSet = 1, PreferredSlot = -1, Priority = 91, MinLevel = 22, IsSpiritSkill = true, SpiritCost = 30, TargetSupports = new List<string> { "Withering Touch", "Deadly Poison", "Corrosion" } },
-            new BuildProfileHostGemPlan { SkillName = "Convalescence", Aliases = new List<string> { "Convalescence" }, WeaponSet = 1, PreferredSlot = 9, Priority = 89, MinLevel = 31, IsSpiritSkill = true, SpiritCost = 30, TargetSupports = new List<string> { "Second Wind II", "Second Wind I", "Cooldown Recovery II", "Cooldown Recovery I", "Prolonged Duration II", "Prolonged Duration I" } },
+            new BuildProfileHostGemPlan { SkillName = "Convalescence", Aliases = new List<string> { "Convalescence" }, WeaponSet = 1, PreferredSlot = 9, Priority = 89, MinLevel = 31, IsSpiritSkill = true, SpiritCost = 30, TargetSupports = new List<string> { "Prolonged Duration II", "Prolonged Duration I", "Cooldown Recovery II", "Cooldown Recovery I", "Uhtred's Constellation", "Rapid Casting II", "Rapid Casting I", "Second Wind II", "Second Wind I" } },
             new BuildProfileHostGemPlan { SkillName = "Blasphemy", Aliases = new List<string> { "Blasphemy" }, WeaponSet = 1, PreferredSlot = -1, Priority = 84, MinLevel = 31, IsSpiritSkill = true, SpiritCost = 60, TargetSupports = new List<string> { "Temporal Chains", "Ritualistic Curse", "Magnified Area II", "Magnified Area I", "Slow Potency", "Heightened Curse" } }
         };
 
@@ -2719,14 +2719,14 @@ namespace ForbiddenRitesSuite.Bot
             return s;
         }
 
-        private static bool IsSameSupportFamily(string a, string b)
+        internal static bool IsSameSupportFamily(string a, string b)
         {
             if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
                 return false;
             return string.Equals(StripSupportTierSuffix(a), StripSupportTierSuffix(b), StringComparison.OrdinalIgnoreCase);
         }
 
-        private static int ParseSupportTier(string name)
+        internal static int ParseSupportTier(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return 1;
             string s = name.Trim();

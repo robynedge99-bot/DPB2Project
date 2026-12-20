@@ -461,7 +461,7 @@ namespace ForbiddenRitesSuite.Bot
                             _lastConvalescenceAttemptEsPct = (long)Math.Round(LokiPoe.Me.EnergyShieldPercent);
                             ForbiddenRitesRoutine.NotifyConvalescenceActivated();
                             Log.InfoFormat("[FlaskAndDefenseTask] Activated Convalescence (ES={0:F0}%, Threshold={1:F0}%, Degen={2}).",
-                                LokiPoe.Me.EnergyShieldPercent, decayConfig.EnergyShieldEscapePercent, degenName ?? "None");
+                                LokiPoe.Me.EnergyShieldPercent, Math.Max(decayConfig.EnergyShieldEscapePercent, ForbiddenRitesSettings.Instance.EnergyShieldSkillPercent), degenName ?? "None");
                         }
                         else
                         {
@@ -571,19 +571,38 @@ namespace ForbiddenRitesSuite.Bot
                               !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) &&
                               !ForbiddenRitesRoutine.IsDamageImmune(m) &&
                               m.Distance <= 55f);
+                long sharedHazardCooldownMs = urgentExplosion ? 2400 : 5000;
                 if ((urgentExplosion || !hasCombatHostiles) &&
                     ForbiddenRitesRoutine.IsSafeFromViperSpearWall(safeSpot) &&
-                    nowMs - _lastHazardEscapeMs >= (urgentExplosion ? 1800 : 2200))
+                    nowMs - _lastHazardEscapeMs >= sharedHazardCooldownMs &&
+                    ForbiddenRitesRoutine.MsSinceLastSharedHazardEscape() >= sharedHazardCooldownMs)
                 {
-                    if (hasCombatHostiles && LokiPoe.Me.HealthPercent >= 65f && !hasDegen &&
-                        nowMs - _lastHazardEscapeMs < 4000)
+                    bool healthyPoolsSkipNonUrgent = !urgentExplosion &&
+                        LokiPoe.Me.HealthPercent >= 75f &&
+                        (LokiPoe.Me.EnergyShieldMax <= 0 || LokiPoe.Me.EnergyShieldPercent >= 70f) &&
+                        !hasDegen;
+                    if (healthyPoolsSkipNonUrgent)
                     {
-                        // Never let repeated hazard dodges starve CombatTask when HP is healthy.
+                        // Never cancel Spacebar Sprint / backtrack for non-urgent ground effects while HP/ES are healthy.
+                        return false;
+                    }
+                    bool healthyPoolsInCombat = hasCombatHostiles &&
+                        LokiPoe.Me.HealthPercent >= 75f &&
+                        (LokiPoe.Me.EnergyShieldMax <= 0 || LokiPoe.Me.EnergyShieldPercent >= 55f) &&
+                        !hasDegen;
+                    if (healthyPoolsInCombat)
+                    {
+                        // Never let repeated hazard dodges starve CombatTask when HP/ES are healthy.
                         return false;
                     }
                     _lastHazardEscapeMs = nowMs;
-                    Log.InfoFormat("[FlaskAndDefenseTask] Stepping off dangerous ground (urgent={0}) -> {1}", urgentExplosion, safeSpot);
-                    if (urgentExplosion)
+                    ForbiddenRitesRoutine.NotifySharedHazardEscape();
+                    bool shouldDodgeUrgent = urgentExplosion &&
+                        (LokiPoe.Me.HealthPercent < 75f ||
+                         (LokiPoe.Me.EnergyShieldMax > 0 && LokiPoe.Me.EnergyShieldPercent < 55f) ||
+                         hasDegen);
+                    Log.InfoFormat("[FlaskAndDefenseTask] Stepping off dangerous ground (urgent={0}, dodge={1}) -> {2}", urgentExplosion, shouldDodgeUrgent, safeSpot);
+                    if (shouldDodgeUrgent)
                     {
                         LokiPoe.ProcessHookManager.ClearAllKeyStates();
                         MouseManager.SetMousePos("FlaskAndDefenseTask.HazardDodge", safeSpot, false);

@@ -1534,12 +1534,13 @@ namespace ForbiddenRitesSuite.Bot
             return hasDelirium;
         }
 
-        private static bool IsPrecursorFortressProgressionNode(AtlasPanel2.AtlasNode n)
+        public static bool IsPrecursorTowerOrFortressArea(string areaId, string areaName)
         {
-            if (n == null) return false;
-            string aName = n.Area?.Name ?? string.Empty;
-            string aId = n.Area?.Id ?? string.Empty;
-            return aId.StartsWith("MapUniqueReactor", StringComparison.OrdinalIgnoreCase) ||
+            string aId = areaId ?? string.Empty;
+            string aName = areaName ?? string.Empty;
+            return aId.Equals("MapUniqueInitialTower", StringComparison.OrdinalIgnoreCase) ||
+                   aName.Contains("Precursor Tower", StringComparison.OrdinalIgnoreCase) ||
+                   aId.StartsWith("MapUniqueReactor", StringComparison.OrdinalIgnoreCase) ||
                    aId.Equals("MapUberBoss_Divinity", StringComparison.OrdinalIgnoreCase) ||
                    aName.Contains("Ancient Gateway", StringComparison.OrdinalIgnoreCase) ||
                    aName.Contains("Western Gateway", StringComparison.OrdinalIgnoreCase) ||
@@ -1547,6 +1548,21 @@ namespace ForbiddenRitesSuite.Bot
                    aName.Contains("Origin Tower", StringComparison.OrdinalIgnoreCase) ||
                    aName.Contains("Precursor Fortress", StringComparison.OrdinalIgnoreCase) ||
                    aName.Contains("Enigma", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsInitialPrecursorTowerNode(AtlasPanel2.AtlasNode n)
+        {
+            if (n == null) return false;
+            string aName = n.Area?.Name ?? string.Empty;
+            string aId = n.Area?.Id ?? string.Empty;
+            return aId.Equals("MapUniqueInitialTower", StringComparison.OrdinalIgnoreCase) ||
+                   aName.Contains("Precursor Tower", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsPrecursorFortressProgressionNode(AtlasPanel2.AtlasNode n)
+        {
+            if (n == null) return false;
+            return IsPrecursorTowerOrFortressArea(n.Area?.Id, n.Area?.Name);
         }
 
         public static bool IsJadoAnomalyNode(AtlasPanel2.AtlasNode n)
@@ -1735,6 +1751,25 @@ namespace ForbiddenRitesSuite.Bot
             return result;
         }
 
+        public static double ComputeAtlasGoalHopPenalty(
+            int? hops,
+            double euclid,
+            bool isExtraPassiveOrUnique,
+            bool strictPrecursorUnlock)
+        {
+            bool useFullPenalty = strictPrecursorUnlock || !isExtraPassiveOrUnique;
+            if (hops.HasValue)
+            {
+                return useFullPenalty
+                    ? Math.Min(60000.0, hops.Value * 1800.0) + Math.Min(1200.0, euclid * 20.0)
+                    : Math.Min(4000.0, hops.Value * 500.0) + Math.Min(400.0, euclid * 8.0);
+            }
+
+            return useFullPenalty
+                ? 65000.0 + Math.Min(6000.0, euclid * 80.0)
+                : 4000.0 + Math.Min(2000.0, euclid * 25.0);
+        }
+
         private static double ScoreLiveAtlasNode(
             AtlasPanel2.AtlasNode n,
             Vector2i anchorCoord,
@@ -1744,7 +1779,8 @@ namespace ForbiddenRitesSuite.Bot
             Vector2i? nearestAtlasPointGoalCoord = null,
             IReadOnlyDictionary<Vector2i, int> hopDistancesToGoal = null,
             bool fogFrontierMode = false,
-            int unrevealedConnectedCount = 0)
+            int unrevealedConnectedCount = 0,
+            bool strictPrecursorUnlock = false)
         {
             AnalyzeLiveAtlasNode(n, out bool hasBoss, out bool hasDelirium, out bool hasVisibleOverIcon, out int leagueCount);
 
@@ -1806,33 +1842,36 @@ namespace ForbiddenRitesSuite.Bot
                 fogFrontierMode,
                 unrevealedConnectedCount);
 
-            if (IsPrecursorFortressProgressionNode(n) && !n.IsCompleted)
+            if ((IsPrecursorFortressProgressionNode(n) || (prioritizeTowerPath && n.IsTower)) && !n.IsCompleted)
             {
-                baseScore += 35000.0;
+                baseScore += 50000.0;
             }
-            else if (IsExpeditionCalderaNode(n) && !n.IsCompleted)
+            else if (!strictPrecursorUnlock)
             {
-                baseScore += 34000.0;
-            }
-            else if (IsJadoAnomalyNode(n) && !n.IsCompleted)
-            {
-                baseScore += 32000.0;
-            }
-            else if (IsHildaCampsiteNode(n) && !n.IsCompleted && IsHildaCampsiteQuestReachStep())
-            {
-                baseScore += 32000.0;
-            }
-            else if (IsGreatBeastHuntNode(n) && !n.IsCompleted && !IsPinnacleOrKeyedAtlasArea(n))
-            {
-                baseScore += 32000.0;
-            }
-            else if (IsBreachCityNode(n) && !n.IsCompleted)
-            {
-                baseScore += 28000.0;
-            }
-            else if (n.IsUnique && !n.IsCompleted && !IsPinnacleOrKeyedAtlasArea(n))
-            {
-                baseScore += 18000.0;
+                if (IsExpeditionCalderaNode(n) && !n.IsCompleted)
+                {
+                    baseScore += 34000.0;
+                }
+                else if (IsJadoAnomalyNode(n) && !n.IsCompleted)
+                {
+                    baseScore += 32000.0;
+                }
+                else if (IsHildaCampsiteNode(n) && !n.IsCompleted && IsHildaCampsiteQuestReachStep())
+                {
+                    baseScore += 32000.0;
+                }
+                else if (IsGreatBeastHuntNode(n) && !n.IsCompleted && !IsPinnacleOrKeyedAtlasArea(n))
+                {
+                    baseScore += 32000.0;
+                }
+                else if (IsBreachCityNode(n) && !n.IsCompleted)
+                {
+                    baseScore += 28000.0;
+                }
+                else if (n.IsUnique && !n.IsCompleted && !IsPinnacleOrKeyedAtlasArea(n))
+                {
+                    baseScore += 18000.0;
+                }
             }
 
             if (prioritizeDelirium &&
@@ -1841,32 +1880,22 @@ namespace ForbiddenRitesSuite.Bot
                 baseScore += 25000.0;
             }
 
-            if (nearestAtlasPointGoalCoord.HasValue &&
-                !IsPrecursorFortressProgressionNode(n) &&
-                !IsExpeditionCalderaNode(n) &&
-                !IsJadoAnomalyNode(n) &&
-                !IsHildaCampsiteNode(n) &&
-                !IsGreatBeastHuntNode(n) &&
-                !n.IsCorruptedNexus)
+            bool isExemptFromGoalHopPenalty =
+                IsPrecursorFortressProgressionNode(n) ||
+                (prioritizeTowerPath && n.IsTower) ||
+                (!strictPrecursorUnlock && (
+                    IsExpeditionCalderaNode(n) ||
+                    IsJadoAnomalyNode(n) ||
+                    IsHildaCampsiteNode(n) ||
+                    IsGreatBeastHuntNode(n) ||
+                    n.IsCorruptedNexus));
+            if (nearestAtlasPointGoalCoord.HasValue && !isExemptFromGoalHopPenalty)
             {
                 double euclid = n.Coordinate.Distance(nearestAtlasPointGoalCoord.Value);
                 if (hopDistancesToGoal != null && hopDistancesToGoal.Count > 1)
                 {
-                    if (hopDistancesToGoal.TryGetValue(n.Coordinate, out int hops))
-                    {
-                        if (n.ExtraAtlasPassiveGranted <= 0 && !n.IsUnique)
-                            baseScore -= Math.Min(15000.0, hops * 1800.0) + Math.Min(1200.0, euclid * 20.0);
-                        else
-                            baseScore -= Math.Min(4000.0, hops * 500.0) + Math.Min(400.0, euclid * 8.0);
-                    }
-                    else
-                    {
-                        // Disconnected branch from all active goal graphs — strong penalty so we don't detour into dead ends.
-                        if (n.ExtraAtlasPassiveGranted <= 0 && !n.IsUnique)
-                            baseScore -= 16000.0 + Math.Min(6000.0, euclid * 80.0);
-                        else
-                            baseScore -= 4000.0 + Math.Min(2000.0, euclid * 25.0);
-                    }
+                    int? hops = hopDistancesToGoal.TryGetValue(n.Coordinate, out int hVal) ? hVal : (int?)null;
+                    baseScore -= ComputeAtlasGoalHopPenalty(hops, euclid, n.ExtraAtlasPassiveGranted > 0 || n.IsUnique, strictPrecursorUnlock);
                 }
                 else
                 {
@@ -2003,6 +2032,7 @@ namespace ForbiddenRitesSuite.Bot
             Vector2i? nearestAtlasPointGoalCoord = null;
             var tier1GoalNodes = new List<AtlasPanel2.AtlasNode>();
             var tier2GoalNodes = new List<AtlasPanel2.AtlasNode>();
+            bool strictPrecursorUnlock = false;
             List<AtlasPanel2.AtlasNode> fullAtlasList = allList;
             var atlasByCoord = new Dictionary<Vector2i, AtlasPanel2.AtlasNode>();
 
@@ -2022,9 +2052,10 @@ namespace ForbiddenRitesSuite.Bot
                 if (uncompletedTowers.Count > 0)
                     nearestUncompletedTowerCoord = uncompletedTowers[0].Coordinate;
 
-                // Separate true Active Quest nodes (Enigma Chamber, Corrupted Nexus, Sealed Vault, Caldera, Hilda)
-                // from generic ExtraAtlasPassiveGranted > 0 nodes so a 0-hop random passive map never pulls the bot
-                // away from a 1-4 hop active quest target like Western Enigma Chamber!
+                // Prioritize Precursor Tower / Ancient Gateway / Fortress unlock nodes ahead of all other quests
+                // when prioritizeTowerPath is active (EndgameQuestInvestigateTower), then separate Active Quest nodes
+                // from generic ExtraAtlasPassiveGranted > 0 nodes.
+                var tier0PrecursorUnlockNodes = new List<AtlasPanel2.AtlasNode>();
                 var tier1QuestNodes = new List<AtlasPanel2.AtlasNode>();
                 var tier1SkillPtNodes = new List<AtlasPanel2.AtlasNode>();
                 foreach (var n in uncompleted)
@@ -2035,6 +2066,12 @@ namespace ForbiddenRitesSuite.Bot
                         continue;
                     if (DeathTierStepDownMapsRemaining > 0 && IsFailableOnFirstDeathMap(n.Area?.Name))
                         continue;
+
+                    if (prioritizeTowerPath && IsPrecursorFortressProgressionNode(n))
+                    {
+                        tier0PrecursorUnlockNodes.Add(n);
+                        continue;
+                    }
 
                     bool isQuestTarget =
                         IsPrecursorFortressProgressionNode(n) ||
@@ -2058,7 +2095,22 @@ namespace ForbiddenRitesSuite.Bot
                     }
                 }
 
-                if (tier1QuestNodes.Count > 0)
+                if (prioritizeTowerPath && tier0PrecursorUnlockNodes.Count == 0)
+                {
+                    foreach (var n in uncompleted)
+                    {
+                        if (n.IsTower && !IsPinnacleOrKeyedAtlasArea(n) && TryGetIsAccessRequirementMet(n) != false &&
+                            (!IsRiteExcludedTowerArea(n.Area?.Name) || LastKnownCoreAtlasPointsAllocated == 0))
+                        {
+                            tier0PrecursorUnlockNodes.Add(n);
+                        }
+                    }
+                }
+
+                strictPrecursorUnlock = prioritizeTowerPath && tier0PrecursorUnlockNodes.Count > 0;
+                if (tier0PrecursorUnlockNodes.Count > 0)
+                    tier1GoalNodes.AddRange(tier0PrecursorUnlockNodes);
+                else if (tier1QuestNodes.Count > 0)
                     tier1GoalNodes.AddRange(tier1QuestNodes);
                 else if (tier1SkillPtNodes.Count > 0)
                     tier1GoalNodes.AddRange(tier1SkillPtNodes);
@@ -2097,17 +2149,6 @@ namespace ForbiddenRitesSuite.Bot
                     .First().Coordinate;
             }
 
-            // Respect layout blacklist (!IsBlacklisted), NEVER excluding Precursor Towers, Fortress/Gateway nodes, Corrupted Nexus, Unique/Extra-Passive maps,
-            // or a direct bridge node within 8 grid units of our Atlas-point / Fortress goal.
-            var nonBlacklisted = usable
-                .Where(n => n.IsTower || IsPrecursorFortressProgressionNode(n) || IsExpeditionCalderaNode(n) ||
-                            n.IsCorruptedNexus || n.ExtraAtlasPassiveGranted > 0 || n.IsUnique ||
-                            (nearestAtlasPointGoalCoord.HasValue && n.Coordinate.Distance(nearestAtlasPointGoalCoord.Value) <= 8.0) ||
-                            !Poe2LootTriageEngine.IsIgnoredEndgameAtlasNode(n.Area?.Name))
-                .ToList();
-            if (nonBlacklisted.Count > 0)
-                usable = nonBlacklisted;
-
             IReadOnlyDictionary<Vector2i, int> hopDistancesToGoal = null;
             var bfsGoals = activeGoalNodes.Select(g => g.Coordinate).Distinct().ToList();
             if (bfsGoals.Count == 0)
@@ -2128,6 +2169,28 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 catch { }
             }
+
+            int minUsableHops = int.MaxValue;
+            if (strictPrecursorUnlock && hopDistancesToGoal != null && hopDistancesToGoal.Count > 0)
+            {
+                foreach (var u in usable)
+                {
+                    if (hopDistancesToGoal.TryGetValue(u.Coordinate, out int uh) && uh < minUsableHops)
+                        minUsableHops = uh;
+                }
+            }
+
+            // Respect layout blacklist (!IsBlacklisted), NEVER excluding Precursor Towers, Fortress/Gateway nodes, Corrupted Nexus, Unique/Extra-Passive maps,
+            // shortest-hop Precursor unlock bridge nodes, or a direct bridge node within 8 grid units of our Atlas-point / Fortress goal.
+            var nonBlacklisted = usable
+                .Where(n => n.IsTower || IsPrecursorFortressProgressionNode(n) || IsExpeditionCalderaNode(n) ||
+                            n.IsCorruptedNexus || n.ExtraAtlasPassiveGranted > 0 || n.IsUnique ||
+                            (strictPrecursorUnlock && minUsableHops < int.MaxValue && hopDistancesToGoal != null && hopDistancesToGoal.TryGetValue(n.Coordinate, out int nh) && nh <= minUsableHops) ||
+                            (nearestAtlasPointGoalCoord.HasValue && n.Coordinate.Distance(nearestAtlasPointGoalCoord.Value) <= 8.0) ||
+                            !Poe2LootTriageEngine.IsIgnoredEndgameAtlasNode(n.Area?.Name))
+                .ToList();
+            if (nonBlacklisted.Count > 0)
+                usable = nonBlacklisted;
 
             // If we have active goals and hopDistancesToGoal is available, pick the closest reachable goal for display/tie-breaking
             AtlasPanel2.AtlasNode closestGoalNode = null;
@@ -2159,7 +2222,8 @@ namespace ForbiddenRitesSuite.Bot
                     nearestAtlasPointGoalCoord,
                     hopDistancesToGoal,
                     fogFrontierMode,
-                    fogFrontierMode ? CountUnrevealedConnectedNeighbors(n, atlasByCoord) : 0))
+                    fogFrontierMode ? CountUnrevealedConnectedNeighbors(n, atlasByCoord) : 0,
+                    strictPrecursorUnlock))
                 .ThenBy(n => n.Coordinate.Distance(anchorCoord))
                 .FirstOrDefault();
 

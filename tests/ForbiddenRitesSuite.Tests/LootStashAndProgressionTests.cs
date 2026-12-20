@@ -422,5 +422,141 @@ namespace ForbiddenRitesSuite.Tests
             Assert.False(Poe2LootTriageEngine.IsSocketableOrRuneItem("Runeforged Mace", "One Hand Mace", "Metadata/Items/Weapons/OneHandWeapons/Maces/Runeforged"));
             Assert.False(Poe2LootTriageEngine.IsSocketableOrRuneItem("Wingbeat Talisman", "Talisman", "Metadata/Items/Weapons/TwoHandWeapons/Talismans/Talisman12"));
         }
+
+        [Fact]
+        public void AtlasProgression_IsPrecursorTowerOrFortressArea_MatchesInitialTowerAndGateways()
+        {
+            Assert.True(AtlasProgressionService.IsPrecursorTowerOrFortressArea("MapUniqueInitialTower", "Precursor Tower"));
+            Assert.True(AtlasProgressionService.IsPrecursorTowerOrFortressArea("MapUniqueInitialTower", "Unknown"));
+            Assert.True(AtlasProgressionService.IsPrecursorTowerOrFortressArea("MapSomeArea", "Precursor Tower"));
+            Assert.True(AtlasProgressionService.IsPrecursorTowerOrFortressArea("MapUniqueReactor_01", "Origin Chamber"));
+            Assert.True(AtlasProgressionService.IsPrecursorTowerOrFortressArea("MapUberBoss_Divinity", "Origin Tower"));
+            Assert.True(AtlasProgressionService.IsPrecursorTowerOrFortressArea("MapGateway", "Ancient Gateway"));
+            Assert.True(AtlasProgressionService.IsPrecursorTowerOrFortressArea("MapEnigma", "Western Enigma Chamber"));
+
+            Assert.False(AtlasProgressionService.IsPrecursorTowerOrFortressArea("MapRugosa", "Rugosa"));
+            Assert.False(AtlasProgressionService.IsPrecursorTowerOrFortressArea("MapCaldera", "Caldera"));
+            Assert.False(AtlasProgressionService.IsPrecursorTowerOrFortressArea("MapBackwash", "Backwash"));
+        }
+
+        [Fact]
+        public void AtlasProgression_ComputeAtlasGoalHopPenalty_PreservesGradientBeyondNineHopsAndStrictMode()
+        {
+            double p10 = AtlasProgressionService.ComputeAtlasGoalHopPenalty(10, 0, isExtraPassiveOrUnique: false, strictPrecursorUnlock: false);
+            double p25 = AtlasProgressionService.ComputeAtlasGoalHopPenalty(25, 0, isExtraPassiveOrUnique: false, strictPrecursorUnlock: false);
+            double pDisc = AtlasProgressionService.ComputeAtlasGoalHopPenalty(null, 0, isExtraPassiveOrUnique: false, strictPrecursorUnlock: false);
+
+            Assert.True(p10 < p25);
+            Assert.Equal(27000.0, p25 - p10, precision: 3);
+            Assert.True(pDisc > p25);
+
+            double pUniqueNonStrict = AtlasProgressionService.ComputeAtlasGoalHopPenalty(10, 0, isExtraPassiveOrUnique: true, strictPrecursorUnlock: false);
+            double pUniqueStrict = AtlasProgressionService.ComputeAtlasGoalHopPenalty(10, 0, isExtraPassiveOrUnique: true, strictPrecursorUnlock: true);
+
+            Assert.True(pUniqueNonStrict <= 4000.0);
+            Assert.True(pUniqueStrict >= 18000.0);
+        }
+
+        [Fact]
+        public void StrongboxEncounter_Constants_SupportKitingAndMultiWaveClears()
+        {
+            Assert.True(LootAndInteractTask.StrongboxEncounterTimeoutMs >= 60000);
+            Assert.True(LootAndInteractTask.StrongboxEncounterLeashDist >= 180f);
+            Assert.True(LootAndInteractTask.StrongboxHostileClearRadius >= 110f);
+        }
+
+        [Fact]
+        public void MapDeviceTask_ResolveWaystoneCraftIntent_PreservesJuicedIntentAfterClosingAtlas()
+        {
+            var persisted = MapDeviceTask.ResolveWaystoneCraftIntent(
+                liveIsJuicedNode: false,
+                pendingCraftWantRare: true,
+                liveTargetExplicitModsReq: 0,
+                pendingCraftMinExplicitMods: 4);
+
+            Assert.True(persisted.EffectiveIsJuiced);
+            Assert.Equal(4, persisted.EffectiveExplicitModsReq);
+
+            var liveHigher = MapDeviceTask.ResolveWaystoneCraftIntent(
+                liveIsJuicedNode: true,
+                pendingCraftWantRare: false,
+                liveTargetExplicitModsReq: 6,
+                pendingCraftMinExplicitMods: 2);
+
+            Assert.True(liveHigher.EffectiveIsJuiced);
+            Assert.Equal(6, liveHigher.EffectiveExplicitModsReq);
+        }
+
+        [Fact]
+        public void EndgameMapTask_ShouldAbortPortalWaitOnDamage_DetectsEsAndHpDrops()
+        {
+            Assert.False(EndgameMapTask.ShouldAbortPortalWaitOnDamage(1692, 4550, 1692, 4550));
+            Assert.False(EndgameMapTask.ShouldAbortPortalWaitOnDamage(1692, 4550, 1660, 4450));
+            Assert.True(EndgameMapTask.ShouldAbortPortalWaitOnDamage(1692, 4550, 1692, 4399));
+            Assert.True(EndgameMapTask.ShouldAbortPortalWaitOnDamage(1692, 4550, 1641, 4550));
+        }
+
+        [Fact]
+        public void Routine_IsIgnoredDaemonNameOrMetadata_IgnoresVaalFlameSentry()
+        {
+            Assert.True(ForbiddenRitesSuite.Routine.ForbiddenRitesRoutine.IsIgnoredDaemonNameOrMetadata(
+                "Flame Sentry",
+                "Metadata/Monsters/VaalConstructs/Ball/VaalBowlingBallSpawned"));
+            Assert.False(ForbiddenRitesSuite.Routine.ForbiddenRitesRoutine.IsIgnoredDaemonNameOrMetadata(
+                "Bramble Rhoa",
+                "Metadata/Monsters/Rhoa/RhoaMap"));
+        }
+
+        [Fact]
+        public void EndgameMapTask_IsPostBossInArea_TracksBossDefeatForLootRelease()
+        {
+            EndgameMapTask.MarkPostBossAreaForTests(0);
+            Assert.False(EndgameMapTask.IsPostBossInArea(0x48677EDB));
+            EndgameMapTask.MarkPostBossAreaForTests(0x48677EDB);
+            Assert.True(EndgameMapTask.IsPostBossInArea(0x48677EDB));
+            Assert.False(EndgameMapTask.IsPostBossInArea(0x11111111));
+            EndgameMapTask.MarkPostBossAreaForTests(0);
+        }
+
+        [Fact]
+        public void Lich10Profile_AndFallback_EnforceDeadrabbitGuideInvariants()
+        {
+            string repoRoot = SuiteTestHelpers.ResolveRepoRoot();
+            string profilePath = Path.Combine(repoRoot, "BuildProfiles", "Witch_ED_Contagion_Lich_1_0.json");
+            var profile = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(profilePath));
+
+            var stages = (Newtonsoft.Json.Linq.JArray)profile["Stages"];
+            Assert.True(stages.Count >= 3);
+            foreach (var stage in stages)
+            {
+                var weights = (Newtonsoft.Json.Linq.JObject)stage["StatWeights"];
+                Assert.True((double)weights["WitheredMagnitude"] > 0.0);
+            }
+
+            var gems = (Newtonsoft.Json.Linq.JArray)profile["BuildGemPlan"];
+            var ed = gems.Single(g => (string)g["SkillName"] == "Essence Drain");
+            var contagion = gems.Single(g => (string)g["SkillName"] == "Contagion");
+            var despair = gems.Single(g => (string)g["SkillName"] == "Despair");
+            var effigy = gems.Single(g => (string)g["SkillName"] == "Dark Effigy");
+
+            var edSupports = ed["TargetSupports"].Values<string>().ToList();
+            var contagionSupports = contagion["TargetSupports"].Values<string>().ToList();
+            var effigySupports = effigy["TargetSupports"].Values<string>().ToList();
+
+            Assert.DoesNotContain("Execute III", edSupports);
+            Assert.Contains("Efficiency II", contagionSupports);
+            Assert.Contains("Decay", contagionSupports);
+            Assert.Equal(2, (int)despair["WeaponSet"]);
+            Assert.Contains("Execute III", effigySupports);
+            Assert.Contains("Vorana's Siege", effigySupports);
+            Assert.DoesNotContain(effigySupports, s => s != null && s.StartsWith("Overabundance", StringComparison.OrdinalIgnoreCase));
+
+            string engineSrc = File.ReadAllText(Path.Combine(repoRoot, "ForbiddenRitesSuite", "ForbiddenRitesBot", "Poe2BuildProfileEngine.cs"));
+            Assert.Contains("WitheredMagnitude", engineSrc);
+            string engraveSrc = File.ReadAllText(Path.Combine(repoRoot, "ForbiddenRitesSuite", "ForbiddenRitesBot", "Task.EngraveUncutGem.cs"));
+            Assert.Contains("Vorana's Siege", engraveSrc);
+            Assert.Contains("Doedre's Undoing", engraveSrc);
+            Assert.Contains("Uhtred's Constellation", engraveSrc);
+        }
     }
 }

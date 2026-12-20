@@ -355,6 +355,10 @@ namespace ForbiddenRitesSuite.Bot
         private uint _lastForwardTransitionAreaHash;
         private readonly Stopwatch _sealedBossBarrierSw = new Stopwatch();
         private readonly Stopwatch _sealedBossRespawnCooldownSw = new Stopwatch();
+        private readonly Stopwatch _lastBossArenaIconSteerSw = new Stopwatch();
+        private readonly Stopwatch _bossArenaIconSteerTotalSw = new Stopwatch();
+        private uint _bossArenaIconSteerHash;
+        private bool _bossArenaIconSteerSuppressed;
         private uint _sealedBossRespawnAreaHash;
         private int _sealedBossRespawnAttempts;
         private readonly Dictionary<int, int> _transitionAttempts = new Dictionary<int, int>();

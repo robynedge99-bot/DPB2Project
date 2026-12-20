@@ -57,6 +57,11 @@ namespace ForbiddenRitesSuite.Bot
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool IsIconic(IntPtr hWnd);
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+
+        private const uint MOUSEEVENTF_WHEEL = 0x0800;
+
         public enum AtlasSubtreePool
         {
             Generic,
@@ -896,6 +901,302 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        public static AtlasSubtreePool? MapAtlasTreeTooltipToPool(string tooltip)
+        {
+            if (string.IsNullOrWhiteSpace(tooltip))
+                return null;
+            if (tooltip.Contains("Breach Skill Points", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Breach;
+            if (tooltip.Contains("Expedition Skill Points", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Expedition;
+            if (tooltip.Contains("Delirium Skill Points", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Delirium;
+            if (tooltip.Contains("Ritual Skill Points", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Ritual;
+            if (tooltip.Contains("Abyss Skill Points", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Abyss;
+            if (tooltip.Contains("Temple Skill Points", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Temple;
+            if (tooltip.Contains("Atlas Skill Points", StringComparison.OrdinalIgnoreCase))
+                return AtlasSubtreePool.Generic;
+            return null;
+        }
+
+        private static bool TryGetElementClientCenter(Element el, out int cx, out int cy, bool allowOffscreen = false)
+        {
+            cx = 0;
+            cy = 0;
+            if (el == null)
+                return false;
+            try
+            {
+                var getRect = typeof(Element).GetMethod("GetClientRect", Type.EmptyTypes);
+                object rectObj = getRect?.Invoke(el, null);
+                if (rectObj == null)
+                    return false;
+                var rt = rectObj.GetType();
+                float x = Convert.ToSingle(rt.GetProperty("X")?.GetValue(rectObj));
+                float y = Convert.ToSingle(rt.GetProperty("Y")?.GetValue(rectObj));
+                float w = Convert.ToSingle(rt.GetProperty("Width")?.GetValue(rectObj));
+                float h = Convert.ToSingle(rt.GetProperty("Height")?.GetValue(rectObj));
+                if (w <= 1f || h <= 1f)
+                    return false;
+                cx = (int)Math.Round(x + w * 0.5f);
+                cy = (int)Math.Round(y + h * 0.5f);
+                return allowOffscreen || (cx > 0 && cy > 0);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static int ResolveAtlasTabButtonIndex(IReadOnlyList<string> tooltips, AtlasSubtreePool targetPool)
+        {
+            if (tooltips == null || tooltips.Count == 0)
+                return -1;
+
+            for (int i = 0; i < tooltips.Count; i++)
+            {
+                var mapped = MapAtlasTreeTooltipToPool(tooltips[i]);
+                if (mapped.HasValue && mapped.Value == targetPool)
+                    return i;
+            }
+
+            if (tooltips.Count >= 7)
+            {
+                int fallbackIdx = targetPool switch
+                {
+                    AtlasSubtreePool.Generic => 0,
+                    AtlasSubtreePool.Breach => 1,
+                    AtlasSubtreePool.Expedition => 2,
+                    AtlasSubtreePool.Delirium => 3,
+                    AtlasSubtreePool.Ritual => 4,
+                    AtlasSubtreePool.Abyss => 5,
+                    AtlasSubtreePool.Temple => 6,
+                    _ => -1
+                };
+                if (fallbackIdx >= 0 && fallbackIdx < tooltips.Count)
+                    return fallbackIdx;
+            }
+
+            return -1;
+        }
+
+        private static Element FindAtlasSubtreeTabList(Element panel)
+        {
+            if (panel?.Children == null)
+                return null;
+
+            // Search BFS up to depth 3 because AtlasSkillPanel.Children re-indexes between
+            // Children[2].Children[0] and Children[8].Children[0] across PoE2 / DPB2 builds.
+            var queue = new Queue<(Element El, int Depth)>();
+            queue.Enqueue((panel, 0));
+            Element fallbackSevenList = null;
+
+            while (queue.Count > 0)
+            {
+                var (cur, depth) = queue.Dequeue();
+                if (cur?.Children == null || cur.Children.Count == 0)
+                    continue;
+
+                int matchedTooltips = 0;
+                for (int i = 0; i < cur.Children.Count; i++)
+                {
+                    var child = cur.Children[i];
+                    if (child == null) continue;
+                    string tip = string.Empty;
+                    try { tip = child.Tooltip?.Text ?? string.Empty; } catch { }
+                    if (MapAtlasTreeTooltipToPool(tip).HasValue)
+                        matchedTooltips++;
+                }
+
+                if (matchedTooltips >= 3)
+                    return cur;
+
+                if (fallbackSevenList == null && cur.Children.Count == 7 && depth >= 1)
+                {
+                    bool allHaveSize = true;
+                    for (int i = 0; i < 7; i++)
+                    {
+                        if (!TryGetElementClientCenter(cur.Children[i], out _, out _))
+                        {
+                            allHaveSize = false;
+                            break;
+                        }
+                    }
+                    if (allHaveSize)
+                        fallbackSevenList = cur;
+                }
+
+                if (depth < 3)
+                {
+                    for (int i = 0; i < cur.Children.Count; i++)
+                    {
+                        var child = cur.Children[i];
+                        if (child?.Children != null && child.Children.Count > 0)
+                            queue.Enqueue((child, depth + 1));
+                    }
+                }
+            }
+
+            return fallbackSevenList;
+        }
+
+        private static async Task<bool> TrySelectAtlasSubtreeTabAsync(AtlasSubtreePool targetPool)
+        {
+            try
+            {
+                var panel = DreamPoeBot.Loki.Controllers.GameController.Instance?.Game?.IngameState?.IngameUi?.AtlasSkillPanel;
+                var tabList = FindAtlasSubtreeTabList(panel);
+                if (tabList == null || tabList.Children == null || tabList.Children.Count == 0)
+                {
+                    Log.WarnFormat("[AutoAllocatePassivesTask] Could not locate AtlasSkillPanel subtree tab list for '{0}' (panelChildren={1}).",
+                        targetPool, panel?.Children?.Count ?? -1);
+                    return false;
+                }
+
+                var tooltips = new List<string>(tabList.Children.Count);
+                for (int i = 0; i < tabList.Children.Count; i++)
+                {
+                    string tip = string.Empty;
+                    try { tip = tabList.Children[i]?.Tooltip?.Text ?? string.Empty; } catch { }
+                    tooltips.Add(tip);
+                }
+
+                int btnIdx = ResolveAtlasTabButtonIndex(tooltips, targetPool);
+                if (btnIdx < 0 || btnIdx >= tabList.Children.Count)
+                {
+                    Log.WarnFormat("[AutoAllocatePassivesTask] Could not resolve tab button index for '{0}' among {1} tab(s).",
+                        targetPool, tabList.Children.Count);
+                    return false;
+                }
+
+                var targetBtn = tabList.Children[btnIdx];
+                if (!TryGetElementClientCenter(targetBtn, out int cx, out int cy))
+                {
+                    Log.WarnFormat("[AutoAllocatePassivesTask] Tab button '{0}' (idx={1}) has invalid client rect.", targetPool, btnIdx);
+                    return false;
+                }
+
+                Log.InfoFormat("[AutoAllocatePassivesTask] Selecting Atlas subtree tab '{0}' (idx={1}) @ ({2},{3}).", targetPool, btnIdx, cx, cy);
+                MouseManager.SetMousePosition(new Vector2i(cx, cy), false);
+                await Coroutine.Sleep(60);
+                MouseManager.ClickLMB(cx, cy);
+                await Coroutine.Sleep(360);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.WarnFormat("[AutoAllocatePassivesTask] TrySelectAtlasSubtreeTabAsync({0}) failed: {1}", targetPool, ex.Message);
+                return false;
+            }
+        }
+
+        private static async Task<bool> TryClickAtlasNodeElementAsync(int nodeId, long nodeAddr)
+        {
+            if (nodeAddr == 0)
+                return false;
+            try
+            {
+                var el = LokiPoe.GetElement<Element>(nodeAddr);
+                if (!TryGetElementClientCenter(el, out int cx, out int cy, allowOffscreen: true))
+                {
+                    Log.InfoFormat("[AutoAllocatePassivesTask] Node {0} (addr=0x{1:X}) has no valid client rect; cannot click/pan.", nodeId, nodeAddr);
+                    return false;
+                }
+
+                var cl = LokiPoe.ClientWindowInfo.Client;
+                int winW = Math.Max(800, cl.Right - cl.Left);
+                int winH = Math.Max(600, cl.Bottom - cl.Top);
+                if (cx < 60 || cx > winW - 120 || cy < 80 || cy > winH - 140)
+                {
+                    // Zoom out AtlasSkillsUi canvas up to 5 notches and re-check client rect before giving up.
+                    int midX = winW / 2;
+                    int midY = winH / 2;
+                    MouseManager.SetMousePosition(new Vector2i(midX, midY), false);
+                    for (int z = 0; z < 5; z++)
+                    {
+                        await Coroutine.Sleep(50);
+                        mouse_event(MOUSEEVENTF_WHEEL, 0, 0, unchecked((uint)-240), UIntPtr.Zero);
+                        await Coroutine.Sleep(160);
+                        el = LokiPoe.GetElement<Element>(nodeAddr);
+                        if (TryGetElementClientCenter(el, out cx, out cy, allowOffscreen: true) &&
+                            cx >= 60 && cx <= winW - 120 && cy >= 80 && cy <= winH - 140)
+                        {
+                            Log.InfoFormat("[AutoAllocatePassivesTask] Zoomed out AtlasSkillsUi ({0} step(s)) to bring node {1} into viewport @ ({2},{3}).", z + 1, nodeId, cx, cy);
+                            break;
+                        }
+                    }
+                    if (cx < 60 || cx > winW - 120 || cy < 80 || cy > winH - 140)
+                    {
+                        // Bounded pan-drag toward the node when it lies outside the zoomed-out canvas
+                        // (e.g. Abyss/Temple trees centered around Y=1500..2000 or negative X).
+                        for (int p = 0; p < 5; p++)
+                        {
+                            int dx = midX - cx;
+                            int dy = midY - cy;
+                            int dragX = Math.Clamp(dx, -360, 360);
+                            int dragY = Math.Clamp(dy, -300, 300);
+                            if (Math.Abs(dragX) < 12 && Math.Abs(dragY) < 12)
+                                break;
+
+                            int sx = midX;
+                            int sy = midY;
+                            int ex = Math.Clamp(sx + dragX, 120, winW - 180);
+                            int ey = Math.Clamp(sy + dragY, 120, winH - 160);
+                            MouseManager.SetMousePosition(new Vector2i(sx, sy), false);
+                            await Coroutine.Sleep(50);
+                            MouseManager.PressLMB(sx, sy);
+                            try
+                            {
+                                await Coroutine.Sleep(50);
+                                MouseManager.SetMousePosition(new Vector2i(ex, ey), false);
+                                await Coroutine.Sleep(110);
+                            }
+                            finally
+                            {
+                                MouseManager.ReleaseLMB(ex, ey);
+                            }
+                            await Coroutine.Sleep(180);
+
+                            el = LokiPoe.GetElement<Element>(nodeAddr);
+                            if (TryGetElementClientCenter(el, out cx, out cy, allowOffscreen: true) &&
+                                cx >= 60 && cx <= winW - 120 && cy >= 80 && cy <= winH - 140)
+                            {
+                                Log.InfoFormat("[AutoAllocatePassivesTask] Panned AtlasSkillsUi ({0} drag(s)) to bring node {1} into viewport @ ({2},{3}).", p + 1, nodeId, cx, cy);
+                                break;
+                            }
+                        }
+                    }
+
+                    if (cx < 60 || cx > winW - 120 || cy < 80 || cy > winH - 140)
+                    {
+                        Log.InfoFormat("[AutoAllocatePassivesTask] Node {0} rect center ({1},{2}) still outside safe viewport ({3}x{4}) after zoom-out + pan.", nodeId, cx, cy, winW, winH);
+                        return false;
+                    }
+                }
+
+                bool applyBefore = LokiPoe.InGameState.AtlasSkillsUi.IsApplyEnabled || LokiPoe.InGameState.AtlasSkillsUi.IsApplyVisible;
+                MouseManager.SetMousePosition(new Vector2i(cx, cy), false);
+                await Coroutine.Sleep(80);
+                MouseManager.ClickLMB(cx, cy);
+                await Coroutine.Sleep(260);
+                bool applyAfter = LokiPoe.InGameState.AtlasSkillsUi.IsApplyEnabled || LokiPoe.InGameState.AtlasSkillsUi.IsApplyVisible;
+                if (applyAfter && !applyBefore)
+                    return true;
+                bool isNowAlloc = LokiPoe.InGameState.AtlasSkillsUi.IsAllocated(nodeId);
+                if (!isNowAlloc && !applyAfter)
+                    Log.InfoFormat("[AutoAllocatePassivesTask] Direct click on node {0} @ ({1},{2}) did not enable Apply (applyBefore={3}, applyAfter={4}).", nodeId, cx, cy, applyBefore, applyAfter);
+                return isNowAlloc || applyAfter;
+            }
+            catch (Exception ex)
+            {
+                Log.WarnFormat("[AutoAllocatePassivesTask] TryClickAtlasNodeElementAsync({0}) failed: {1}", nodeId, ex.Message);
+                return false;
+            }
+        }
+
         private static readonly Dictionary<AtlasSubtreePool, int> _cappedAtlasPoolPoints =
             new Dictionary<AtlasSubtreePool, int>();
 
@@ -1003,6 +1304,8 @@ namespace ForbiddenRitesSuite.Bot
             int atlasLoopGuard = 0;
             bool anyConfirmed = false;
             var suppressedPoolsThisPass = new HashSet<AtlasSubtreePool>();
+            var poolAssignFailures = new Dictionary<AtlasSubtreePool, int>();
+            AtlasSubtreePool? lastSelectedTabPool = null;
 
             while (allocated < 20 && atlasLoopGuard < 40)
             {
@@ -1015,6 +1318,19 @@ namespace ForbiddenRitesSuite.Bot
                     .ToList();
                 if (livePools.Count == 0)
                     break;
+
+                var activePool = livePools[0].Key;
+                if (lastSelectedTabPool != activePool)
+                {
+                    bool tabSelected = await TrySelectAtlasSubtreeTabAsync(activePool);
+                    lastSelectedTabPool = activePool;
+                    if (!tabSelected)
+                    {
+                        Log.WarnFormat("[AutoAllocatePassivesTask] Skipping Atlas subtree pool '{0}' this pass because tab selection failed.", activePool);
+                        suppressedPoolsThisPass.Add(activePool);
+                        continue;
+                    }
+                }
 
                 var dict = LokiPoe.InGameState.AtlasSkillsUi.Dictionary_AtlasPassive;
                 if (dict == null || dict.Count == 0)
@@ -1127,32 +1443,32 @@ namespace ForbiddenRitesSuite.Bot
                 AtlasProgressionService.UpdateCoreAtlasPointsAllocated(coreAllocatedCount);
 
                 AtlasAllocationPick nextPick = null;
-                foreach (var poolKvp in livePools)
-                {
-                    nextPick = SelectNextAtlasPassiveCandidate(
-                        poolKvp.Key,
-                        allCandidates,
-                        effectiveStrategy,
-                        playerLevel,
-                        _failedAtlasNodeIds);
-                    if (nextPick != null)
-                        break;
-
-                    Log.InfoFormat("[AutoAllocatePassivesTask] No eligible planned/safe node found for {0} pool ({1} pts avail, strategy={2}); skipping {0} this visit.",
-                        poolKvp.Key, poolKvp.Value, effectiveStrategy);
-                    if (!allCandidates.Any(c => ClassifyAtlasSubtree(c.DatId, c.NodeId) == poolKvp.Key && !c.IsAllocated && c.CanBeAllocate))
-                    {
-                        _cappedAtlasPoolPoints[poolKvp.Key] = poolKvp.Value;
-                        Log.InfoFormat("[AutoAllocatePassivesTask] {0} pool has 0 allocatable nodes (tree capped/gateway-gated at {1} pts); suppressing Ctrl+U re-open until point count changes.",
-                            poolKvp.Key, poolKvp.Value);
-                    }
-                    suppressedPoolsThisPass.Add(poolKvp.Key);
-                }
-
+                nextPick = SelectNextAtlasPassiveCandidate(
+                    activePool,
+                    allCandidates,
+                    effectiveStrategy,
+                    playerLevel,
+                    _failedAtlasNodeIds);
                 if (nextPick == null)
                 {
-                    _exhaustedAtlasAllocAreaHash = curHash;
-                    break;
+                    bool poolPresentInLoadedDict = allCandidates.Any(c => ClassifyAtlasSubtree(c.DatId, c.NodeId) == activePool);
+                    if (!poolPresentInLoadedDict)
+                    {
+                        Log.WarnFormat("[AutoAllocatePassivesTask] Loaded AtlasSkillsUi dictionary ({0} nodes) contains 0 nodes for pool '{1}' — tab switch did not load '{1}'; skipping this pass without capping.",
+                            allCandidates.Count, activePool);
+                        suppressedPoolsThisPass.Add(activePool);
+                        continue;
+                    }
+                    Log.InfoFormat("[AutoAllocatePassivesTask] No eligible planned/safe node found for {0} pool ({1} pts avail, strategy={2}); skipping {0} this visit.",
+                        activePool, livePools[0].Value, effectiveStrategy);
+                    if (!allCandidates.Any(c => ClassifyAtlasSubtree(c.DatId, c.NodeId) == activePool && !c.IsAllocated && c.CanBeAllocate))
+                    {
+                        _cappedAtlasPoolPoints[activePool] = livePools[0].Value;
+                        Log.InfoFormat("[AutoAllocatePassivesTask] {0} pool has 0 allocatable nodes (tree capped/gateway-gated at {1} pts); suppressing Ctrl+U re-open until point count changes.",
+                            activePool, livePools[0].Value);
+                    }
+                    suppressedPoolsThisPass.Add(activePool);
+                    continue;
                 }
 
                 Log.InfoFormat("[AutoAllocatePassivesTask] [{0}] Allocating Atlas Passive '{1}' (Id={2}, Variant={3}, Reason={4}, Strategy={5})...",
@@ -1163,18 +1479,28 @@ namespace ForbiddenRitesSuite.Bot
                     : LokiPoe.InGameState.AtlasSkillsUi.ChoosePassive(nextPick.NodeId);
                 await Coroutine.Sleep(220);
 
-                // DreamPoeBot.dll 0.4.5.104 ChoosePassive() checks GenericAtlasPassivePointsAvailable and returns NoPassivesToUse
-                // even when a League subtree (Delirium/Breach/Ritual/Expedition/Abyss/Temple) has available points.
-                if (chErr == LokiPoe.InGameState.ChoosePassiveError.NoPassivesToUse &&
+                // DreamPoeBot.dll 0.4.5.104/0.4.6.15 ChoosePassive() can return NoPassivesToUse or FailedToAssign
+                // on League sub-trees (Delirium/Breach/Ritual/Expedition/Abyss/Temple) even when CanBeAllocate is true.
+                if ((chErr == LokiPoe.InGameState.ChoosePassiveError.NoPassivesToUse ||
+                     chErr == LokiPoe.InGameState.ChoosePassiveError.FailedToAssign) &&
                     nextPick.Pool != AtlasSubtreePool.Generic &&
                     nextPick.VariantMasteryId <= 0 &&
-                    dict.TryGetValue(nextPick.NodeId, out long fallbackNodeAddr) &&
-                    TryChooseLeagueAtlasPassiveFallback(nextPick.NodeId, fallbackNodeAddr))
+                    dict.TryGetValue(nextPick.NodeId, out long fallbackNodeAddr))
                 {
-                    Log.InfoFormat("[AutoAllocatePassivesTask] League-wheel fallback selected '{0}' (Id={1}, Pool={2}).",
-                        nextPick.Name, nextPick.NodeId, nextPick.Pool);
-                    chErr = LokiPoe.InGameState.ChoosePassiveError.None;
-                    await Coroutine.Sleep(220);
+                    if (TryChooseLeagueAtlasPassiveFallback(nextPick.NodeId, fallbackNodeAddr))
+                    {
+                        Log.InfoFormat("[AutoAllocatePassivesTask] League-wheel internal fallback selected '{0}' (Id={1}, Pool={2}).",
+                            nextPick.Name, nextPick.NodeId, nextPick.Pool);
+                        chErr = LokiPoe.InGameState.ChoosePassiveError.None;
+                        await Coroutine.Sleep(220);
+                    }
+                    else if (await TryClickAtlasNodeElementAsync(nextPick.NodeId, fallbackNodeAddr))
+                    {
+                        Log.InfoFormat("[AutoAllocatePassivesTask] Direct GetClientRect click fallback selected '{0}' (Id={1}, Pool={2}).",
+                            nextPick.Name, nextPick.NodeId, nextPick.Pool);
+                        chErr = LokiPoe.InGameState.ChoosePassiveError.None;
+                        await Coroutine.Sleep(220);
+                    }
                 }
 
                 if (chErr == LokiPoe.InGameState.ChoosePassiveError.None)
@@ -1187,6 +1513,7 @@ namespace ForbiddenRitesSuite.Bot
                         await Coroutine.Sleep(260);
                     }
                     allocated++;
+                    poolAssignFailures.Remove(nextPick.Pool);
                     if (nextPick.Pool == AtlasSubtreePool.Generic)
                         allocatedGeneric++;
                     anyConfirmed = true;
@@ -1204,7 +1531,21 @@ namespace ForbiddenRitesSuite.Bot
                     Log.WarnFormat("[AutoAllocatePassivesTask] ChoosePassive({0}, variant={1}) returned {2}; blacklisting node for this session.",
                         nextPick.NodeId, nextPick.VariantMasteryId, chErr);
                     _failedAtlasNodeIds.Add(nextPick.NodeId);
+                    poolAssignFailures.TryGetValue(nextPick.Pool, out int failCnt);
+                    failCnt++;
+                    poolAssignFailures[nextPick.Pool] = failCnt;
+                    if (failCnt >= 2)
+                    {
+                        suppressedPoolsThisPass.Add(nextPick.Pool);
+                        Log.WarnFormat("[AutoAllocatePassivesTask] Suppressing Atlas subtree pool '{0}' for this pass after {1} consecutive {2} results.",
+                            nextPick.Pool, failCnt, chErr);
+                    }
                 }
+            }
+
+            if (allocated == 0 && suppressedPoolsThisPass.Count > 0)
+            {
+                _exhaustedAtlasAllocAreaHash = curHash;
             }
 
             if (initialCoreAllocatedCount >= 0 && allocatedGeneric > 0)
@@ -1926,7 +2267,9 @@ namespace ForbiddenRitesSuite.Bot
 
         private static System.Collections.Generic.HashSet<ushort> ComputeOffPathAllocatedNodes(
             System.Collections.Generic.IReadOnlyList<string> targetNotables,
-            int minEsForCi)
+            int minEsForCi,
+            System.Collections.Generic.IReadOnlyList<string> set1Notables = null,
+            System.Collections.Generic.IReadOnlyList<string> set2Notables = null)
         {
             var offPath = new System.Collections.Generic.HashSet<ushort>();
             var graph = LokiPoe.InstanceInfo.PassiveSkillGraph;
@@ -1972,8 +2315,15 @@ namespace ForbiddenRitesSuite.Bot
                            CanAllocateChaosInoculation(IsEternalLifeAllocated(), LokiPoe.Me.EnergyShieldMax, minEsForCi);
             int totalPointBudget = allocatedIds.Count + Math.Max(0, SafeGetPassiveSkillPointsAvailable());
 
-            // Build the minimal on-path spine from root through targetNotables up to our total point budget
-            foreach (var targetName in targetNotables)
+            // Build the minimal on-path spine from root through targetNotables (+ optional Weapon Set 1/2 notables) up to our total point budget
+            var combinedTargets = new System.Collections.Generic.List<string>(targetNotables.Count + (set1Notables?.Count ?? 0) + (set2Notables?.Count ?? 0));
+            combinedTargets.AddRange(targetNotables);
+            if (set1Notables != null)
+                combinedTargets.AddRange(set1Notables);
+            if (set2Notables != null)
+                combinedTargets.AddRange(set2Notables);
+
+            foreach (var targetName in combinedTargets)
             {
                 if (string.IsNullOrWhiteSpace(targetName))
                     continue;
@@ -2075,9 +2425,45 @@ namespace ForbiddenRitesSuite.Bot
             return offPath;
         }
 
+        private static uint _cachedOffPathAreaHash;
+        private static int _cachedOffPathAllocCount = -1;
+        private static int _cachedOffPathTargetSig;
+        private static readonly Stopwatch _cachedOffPathSw = new Stopwatch();
+        private static HashSet<ushort> _cachedOffPathResult;
+
+        private static System.Collections.Generic.HashSet<ushort> GetCachedOffPathAllocatedNodes(
+            System.Collections.Generic.IReadOnlyList<string> targetNotables,
+            int minEsForCi,
+            System.Collections.Generic.IReadOnlyList<string> set1Notables = null,
+            System.Collections.Generic.IReadOnlyList<string> set2Notables = null)
+        {
+            uint areaHash = LokiPoe.LocalData.AreaHash;
+            int allocCount = SafeGetPassiveSkillIds()?.Count ?? -1;
+            int targetSig = (targetNotables?.Count ?? 0) * 10000 + (set1Notables?.Count ?? 0) * 100 + (set2Notables?.Count ?? 0) + minEsForCi;
+            if (_cachedOffPathResult != null &&
+                _cachedOffPathAreaHash == areaHash &&
+                _cachedOffPathAllocCount == allocCount &&
+                _cachedOffPathTargetSig == targetSig &&
+                _cachedOffPathSw.IsRunning &&
+                _cachedOffPathSw.ElapsedMilliseconds < 15000)
+            {
+                return _cachedOffPathResult;
+            }
+
+            var computed = ComputeOffPathAllocatedNodes(targetNotables, minEsForCi, set1Notables, set2Notables);
+            _cachedOffPathAreaHash = areaHash;
+            _cachedOffPathAllocCount = allocCount;
+            _cachedOffPathTargetSig = targetSig;
+            _cachedOffPathResult = computed;
+            _cachedOffPathSw.Restart();
+            return computed;
+        }
+
         private async Task<bool> TryRespecOffPathNodesInTown(
             System.Collections.Generic.IReadOnlyList<string> targetNotables,
-            int minEsForCi)
+            int minEsForCi,
+            System.Collections.Generic.IReadOnlyList<string> set1Notables = null,
+            System.Collections.Generic.IReadOnlyList<string> set2Notables = null)
         {
             var wa = LokiPoe.LocalData.WorldArea;
             if (wa == null || (!wa.IsTown && !wa.IsHideoutArea))
@@ -2100,7 +2486,7 @@ namespace ForbiddenRitesSuite.Bot
             // If we are already inside Hooded One's Refund Passives UI, finish the refund pass
             if (LokiPoe.InGameState.SkillsUi.IsOpened && LokiPoe.InGameState.SkillsUi.IsRefundPassivesEnabled)
             {
-                var offPathActive = ComputeOffPathAllocatedNodes(targetNotables, minEsForCi);
+                var offPathActive = ComputeOffPathAllocatedNodes(targetNotables, minEsForCi, set1Notables, set2Notables);
                 int queued = 0;
                 bool progress = true;
                 while (progress && queued < 15)
@@ -2171,7 +2557,7 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
             }
 
-            var offPathIds = ComputeOffPathAllocatedNodes(targetNotables, minEsForCi);
+            var offPathIds = GetCachedOffPathAllocatedNodes(targetNotables, minEsForCi, set1Notables, set2Notables);
             if (offPathIds.Count < 3)
             {
                 SavePersistedRespecLevel(charName, level);
@@ -2237,7 +2623,7 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
             }
 
-            if (LokiPoe.MyPosition.Distance(hooded.Position) > 18f)
+            if (LokiPoe.MyPosition.Distance(hooded.Position) > 26f)
             {
                 PlayerMoverManager.Current?.MoveTowards(hooded.Position);
                 await Coroutine.Sleep(50);
@@ -2345,8 +2731,8 @@ namespace ForbiddenRitesSuite.Bot
                 .DefaultIfEmpty(7500)
                 .Min() ?? 7500;
 
-            // Cost-effective Hooded One respec in town (only refunds off-path leaf nodes, keeps on-path spine)
-            if (await TryRespecOffPathNodesInTown(targetNotables, minEsForCi))
+            // Cost-effective Hooded One respec in town (only refunds off-path leaf nodes, keeps on-path spine + Weapon Set 1/2 targets)
+            if (await TryRespecOffPathNodesInTown(targetNotables, minEsForCi, set1Notables, set2Notables))
                 return true;
 
             // Never interfere while user or another task has Refund Passives mode open

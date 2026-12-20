@@ -135,12 +135,15 @@ namespace ForbiddenRitesSuite.Bot
             int playerBonusCharmSlots,
             bool hasCharmControl4to6,
             int highestOccupiedCharmSlotIndex = -1,
-            int maxCharmSlots = MaxCharmSlots)
+            int maxCharmSlots = MaxCharmSlots,
+            int authoritativeTotalCharmSlots = 0)
         {
             int capLimit = Math.Max(1, maxCharmSlots);
-            int statCapacity = 1 + Math.Max(0, explicitBeltBonusCharmSlots) + Math.Max(0, playerBonusCharmSlots);
+            int statCapacity = authoritativeTotalCharmSlots > 0
+                ? authoritativeTotalCharmSlots
+                : 1 + Math.Max(0, explicitBeltBonusCharmSlots) + Math.Max(0, playerBonusCharmSlots);
             int occupiedCapacity = highestOccupiedCharmSlotIndex >= 0 ? highestOccupiedCharmSlotIndex + 1 : 0;
-            int legacyBeltCap = (!hasCharmControl4to6 && beltCols >= 3 && beltCols <= 5) ? (beltCols - 2) : 0;
+            int legacyBeltCap = (authoritativeTotalCharmSlots <= 0 && !hasCharmControl4to6 && beltCols >= 3 && beltCols <= 5) ? (beltCols - 2) : 0;
             int capacity = Math.Max(Math.Max(statCapacity, occupiedCapacity), legacyBeltCap);
             return Math.Clamp(capacity, 1, capLimit);
         }
@@ -150,6 +153,7 @@ namespace ForbiddenRitesSuite.Bot
             int beltCols = 0;
             int beltBonus = 0;
             int playerBonus = 0;
+            int authoritativeTotal = 0;
             bool hasCharm4to6 = false;
             int highestOccupied = -1;
 
@@ -200,6 +204,14 @@ namespace ForbiddenRitesSuite.Bot
                         if (kv.Value <= 0) continue;
                         string k = kv.Key.ToString();
                         if (!k.Contains("CharmSlot", StringComparison.OrdinalIgnoreCase)) continue;
+                        // LocalCharmSlots on Me.Stats is already rolled into NumCharmSlots/VirtualNumCharmSlots
+                        if (k.StartsWith("Local", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(k, "NumCharmSlots", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(k, "VirtualNumCharmSlots", StringComparison.OrdinalIgnoreCase))
+                        {
+                            authoritativeTotal = Math.Max(authoritativeTotal, kv.Value);
+                            continue;
+                        }
                         if (k.Contains("Additional", StringComparison.OrdinalIgnoreCase) ||
                             k.Contains("Extra", StringComparison.OrdinalIgnoreCase) ||
                             k.Contains("Bonus", StringComparison.OrdinalIgnoreCase))
@@ -223,7 +235,7 @@ namespace ForbiddenRitesSuite.Bot
             }
             catch { }
 
-            return ComputeUnlockedCharmSlotCapacity(beltCols, beltBonus, playerBonus, hasCharm4to6, highestOccupied, MaxCharmSlots);
+            return ComputeUnlockedCharmSlotCapacity(beltCols, beltBonus, playerBonus, hasCharm4to6, highestOccupied, MaxCharmSlots, authoritativeTotal);
         }
 
         public static Dictionary<int, (int LocalId, string Name, int RequiredLevel, Rarity Rarity)> GetEquippedCharmsBySlotIndex()
@@ -570,7 +582,7 @@ namespace ForbiddenRitesSuite.Bot
                 IsWitchIdentifyCandidate(i) &&
                 !_failedIdentifyItemIds.Contains(i.LocalId)).ToList();
 
-            if (unidCandidates.Count > 0)
+            if (unidCandidates.Count > 0 && (isTown || batchFieldTriage))
             {
                 bool inEndgameHubForId = LokiPoe.CurrentWorldArea?.IsHideoutArea == true ||
                     string.Equals(LokiPoe.CurrentWorldArea?.Id, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase);

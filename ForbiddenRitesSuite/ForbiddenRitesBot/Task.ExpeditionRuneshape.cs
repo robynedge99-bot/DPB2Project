@@ -1209,8 +1209,8 @@ namespace ForbiddenRitesSuite.Bot
             if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
                 return false;
 
-            // Defer Expedition placement/detonation while timed Delirium Mirror fog or Travel-Node BossRush is active.
-            if (AtlasProgressionService.IsBossRushSprintActive())
+            // Defer Expedition placement/detonation only while timed Delirium Mirror fog is active.
+            if (AtlasProgressionService.IsTimedDeliriumMirrorSprintActive())
                 return false;
 
             try
@@ -1789,8 +1789,8 @@ namespace ForbiddenRitesSuite.Bot
             // because PoE2 Runes of Aldur remnants inside an Expedition site cannot complete until the explosive chain detonates and waves clear!
             Vector2i myPos = LokiPoe.MyPosition;
 
-            // Yield Expedition/Runeshapes during active timed Delirium Mirror or Travel-Node BossRush so we push straight to the Map Boss
-            if (AtlasProgressionService.IsBossRushSprintActive())
+            // Yield Expedition/Runeshapes only during active timed Delirium Mirror fog so we push straight to the Map Boss
+            if (AtlasProgressionService.IsTimedDeliriumMirrorSprintActive())
             {
                 if (LokiPoe.InGameState.RuneshapeConbinationsUi.IsOpened)
                 {

@@ -3,37 +3,39 @@
   "Class": "Witch",
   "Ascendancy": "Lich",
   "CombatStyle": "Caster",
-  "Description": "PoE2 1.0.0 Witch (Lich) Essence Drain + Contagion + Soul Extraction (Decay) + Dark Effigy [CI + Eternal Life + Atziri's Disdain + 10k+ ES]. SSF-viable Acts 1-6 -> Forgemaster's Bench & Trade2 endgame pivot at Lv 65-75+. WARNING: Do NOT allocate Withering Disintegration (zeroes DoT).",
+  "Description": "PoE2 1.0.0 Witch (Lich) Essence Drain + Contagion + Soul Extraction (Decay) + Dark Effigy synced to Deadrabbit Mobalytics guide (updated 2026-12-19T10:33:58Z). Uses Soulless Form -> Eternal Life -> Rupture the Soul + Atziri's Disdain (no CI). Weapon Set 1 = Chaos DoT/Spell; Weapon Set 2 = Despair/Curse (upper-right loops). WARNING: Do NOT allocate Withering Disintegration (zeroes DoT).",
   "PassiveTargetNotables": [
-    "Soulless Form",
-    "Eternal Life",
-    "Heavy Buffer",
-    "Chaos Inoculation",
-    "Whispers of Doom",
-    "Melding",
-    "Patient Barrier",
-    "Dampening Shield",
-    "Enhanced Barrier",
-    "Pure Energy",
-    "Essence Infusion",
+    "Entropy",
     "Practiced Signs",
-    "Spiral into Insanity",
-    "Spiral into Mania",
-    "Dependable Ward"
+    "Pure Energy",
+    "Dampening Shield",
+    "Melding",
+    "Insightfulness",
+    "Zone of Control",
+    "Efficient Casting",
+    "Heavy Buffer",
+    "Whispers of Doom",
+    "Enhanced Barrier",
+    "Dark Entries",
+    "Patient Barrier",
+    "Ingenuity",
+    "Pure Chaos",
+    "Convalescence",
+    "Apostle of Decay",
+    "Wither Away"
   ],
   "WeaponSet1Notables": [
     "Lingering Horror",
+    "Necrolyte",
+    "Potent Incantation",
     "Void",
-    "Dark Entries",
-    "Wither Away",
-    "Pure Chaos"
+    "Spiral into Insanity"
   ],
   "WeaponSet2Notables": [
-    "Affliction Enforcer",
-    "Cut to the Bone",
-    "Shredding Force",
-    "Ossification",
-    "Madness in the Bones"
+    "Lingering Whispers",
+    "Master of Hexes",
+    "Fated End",
+    "Impending Doom"
   ],
   "ExcludedPassives": [
     "Withering Disintegration"
@@ -46,6 +48,30 @@
       "MaxLevel": 60,
       "RequiresChaosInoculation": false,
       "TargetMinEnergyShieldForCI": 0,
+      "PassiveTargetNotables": [
+        "Entropy",
+        "Potent Incantation",
+        "Practiced Signs",
+        "Pure Energy",
+        "Heavy Buffer",
+        "Whispers of Doom",
+        "Patient Barrier",
+        "Enhanced Barrier",
+        "Spiral into Insanity"
+      ],
+      "WeaponSet1Notables": [
+        "Lingering Horror",
+        "Void",
+        "Dark Entries",
+        "Wither Away",
+        "Pure Chaos"
+      ],
+      "WeaponSet2Notables": [
+        "Zone of Control",
+        "Lingering Whispers",
+        "Master of Hexes",
+        "Impending Doom"
+      ],
       "TargetUniques": [
         "Enfolding Dawn",
         "Lifesprig",
@@ -65,6 +91,7 @@
         "ChaosDamage": 2.6,
         "SpellDamage": 2.2,
         "DamageOverTime": 2.8,
+        "WitheredMagnitude": 3.0,
         "CastSpeed": 2.4,
         "Spirit": 4.5,
         "MovementVelocity": 4.2,
@@ -86,8 +113,42 @@
       "MaxLevel": 72,
       "RequiresChaosInoculation": false,
       "TargetMinEnergyShieldForCI": 0,
+      "PassiveTargetNotables": [
+        "Entropy",
+        "Practiced Signs",
+        "Pure Energy",
+        "Dampening Shield",
+        "Melding",
+        "Insightfulness",
+        "Zone of Control",
+        "Efficient Casting",
+        "Heavy Buffer",
+        "Whispers of Doom",
+        "Enhanced Barrier",
+        "Dark Entries",
+        "Patient Barrier",
+        "Ingenuity",
+        "Pure Chaos",
+        "Convalescence",
+        "Apostle of Decay",
+        "Wither Away"
+      ],
+      "WeaponSet1Notables": [
+        "Lingering Horror",
+        "Necrolyte",
+        "Potent Incantation",
+        "Void",
+        "Spiral into Insanity"
+      ],
+      "WeaponSet2Notables": [
+        "Lingering Whispers",
+        "Master of Hexes",
+        "Fated End",
+        "Impending Doom"
+      ],
       "TargetUniques": [
         "Atziri's Disdain",
+        "Darkness Enthroned",
         "Enfolding Dawn",
         "Windscream"
       ],
@@ -104,6 +165,7 @@
         "ChaosDamage": 2.8,
         "SpellDamage": 2.4,
         "DamageOverTime": 3.2,
+        "WitheredMagnitude": 4.2,
         "CastSpeed": 2.6,
         "Spirit": 4.5,
         "MovementVelocity": 4.0,
@@ -123,15 +185,37 @@
       "StageName": "Endgame_CI_Decay_Lich",
       "MinLevel": 73,
       "MaxLevel": 100,
-      "RequiresChaosInoculation": true,
-      "TargetMinEnergyShieldForCI": 7500,
+      "RequiresChaosInoculation": false,
+      "TargetMinEnergyShieldForCI": 0,
+      "PassiveTargetNotables": [
+        "Practiced Signs",
+        "Pure Energy",
+        "Dampening Shield",
+        "Entropy",
+        "Efficient Casting",
+        "Melding",
+        "Whispers of Doom",
+        "Ingenuity",
+        "Patient Barrier",
+        "Final Barrage",
+        "Overzealous",
+        "Enhanced Barrier",
+        "Void",
+        "Heavy Buffer",
+        "Convalescence",
+        "Zone of Control",
+        "Master of Hexes",
+        "Refocus",
+        "Dependable Ward",
+        "Pure Chaos"
+      ],
       "WeaponSet1Notables": [
         "Potent Incantation",
         "Dark Entries",
+        "Apostle of Decay",
         "Wither Away",
-        "Distant Dreamer",
-        "Ikiaho's Teachings",
-        "Arohongui's Crescent"
+        "Necrolyte",
+        "Lingering Horror"
       ],
       "WeaponSet2Notables": [
         "Lingering Whispers",
@@ -141,6 +225,7 @@
       ],
       "TargetUniques": [
         "Atziri's Disdain",
+        "Darkness Enthroned",
         "Windscream",
         "Enfolding Dawn"
       ],
@@ -159,18 +244,19 @@
         "ChaosDamage": 3.0,
         "SpellDamage": 2.8,
         "DamageOverTime": 3.8,
+        "WitheredMagnitude": 5.5,
         "CastSpeed": 2.8,
         "Spirit": 5.0,
         "MovementVelocity": 4.0,
         "MovementSpeed": 4.0,
         "EnergyShield": 4.2,
-        "Life": 0.0,
+        "Life": 1.4,
         "ManaRegeneration": 2.8,
         "FireResist": 3.2,
         "ColdResist": 3.2,
         "LightningResist": 3.2,
         "AllResist": 8.5,
-        "ChaosResist": 0.0,
+        "ChaosResist": 2.8,
         "Intelligence": 1.5
       }
     }
@@ -185,7 +271,7 @@
       "MinLevel": 1,
       "IsSpiritSkill": false,
       "SpiritCost": 0,
-      "TargetSupports": [ "Swift Affliction II", "Swift Affliction I", "Chain III", "Chain II", "Chain I", "Execute III", "Zenith II", "Zenith I", "Considered Casting", "Rapid Casting II", "Rapid Casting I", "Chaos Mastery" ]
+      "TargetSupports": [ "Chain III", "Chain II", "Chain I", "Considered Casting", "Zenith II", "Zenith I", "Swift Affliction II", "Swift Affliction I", "Deliberation", "Rapid Casting II", "Rapid Casting I", "Chaos Mastery" ]
     },
     {
       "SkillName": "Contagion",
@@ -196,18 +282,18 @@
       "MinLevel": 1,
       "IsSpiritSkill": false,
       "SpiritCost": 0,
-      "TargetSupports": [ "Unleash", "Magnified Area II", "Magnified Area I", "Chaotic Freeze", "Rapid Casting II", "Rapid Casting I", "Prolonged Duration II", "Prolonged Duration I" ]
+      "TargetSupports": [ "Efficiency II", "Efficiency I", "Decay", "Unleash", "Rapid Casting II", "Rapid Casting I", "Chaotic Freeze", "Magnified Area II", "Magnified Area I", "Arcane Surge", "Prolonged Duration II", "Prolonged Duration I" ]
     },
     {
       "SkillName": "Despair",
       "Aliases": [ "Despair" ],
-      "WeaponSet": 1,
+      "WeaponSet": 2,
       "PreferredSlot": 3,
       "Priority": 94,
       "MinLevel": 22,
       "IsSpiritSkill": false,
       "SpiritCost": 0,
-      "TargetSupports": [ "Heightened Curse", "Decaying Hex", "Efficiency II", "Efficiency I", "Impending Doom", "Ritualistic Curse", "Prolonged Duration II", "Prolonged Duration I" ]
+      "TargetSupports": [ "Doedre's Undoing", "Heightened Curse", "Efficiency II", "Efficiency I", "Decaying Hex", "Impending Doom", "Ritualistic Curse", "Prolonged Duration II", "Prolonged Duration I" ]
     },
     {
       "SkillName": "Sigil of Power",
@@ -229,7 +315,18 @@
       "MinLevel": 14,
       "IsSpiritSkill": false,
       "SpiritCost": 0,
-      "TargetSupports": [ "Controlled Destruction", "Withering Touch", "Urgent Totems III", "Urgent Totems II", "Urgent Totems I", "Overabundance II", "Overabundance I", "Rapid Casting II", "Rapid Casting I", "Execute II", "Execute I" ]
+      "TargetSupports": [ "Vorana's Siege", "Execute III", "Execute II", "Execute I", "Withering Touch", "Urgent Totems II", "Urgent Totems I", "Urgent Totems III", "Efficiency II", "Efficiency I", "Controlled Destruction", "Rapid Casting II", "Rapid Casting I" ]
+    },
+    {
+      "SkillName": "Soulrend",
+      "Aliases": [ "Soulrend", "SoulRend" ],
+      "WeaponSet": 2,
+      "PreferredSlot": 5,
+      "Priority": 91,
+      "MinLevel": 41,
+      "IsSpiritSkill": false,
+      "SpiritCost": 0,
+      "TargetSupports": [ "Swift Affliction II", "Swift Affliction I", "Acrimony", "Deliberation", "Chaos Mastery", "Derange" ]
     },
     {
       "SkillName": "Convalescence",
@@ -240,7 +337,7 @@
       "MinLevel": 31,
       "IsSpiritSkill": true,
       "SpiritCost": 30,
-      "TargetSupports": [ "Prolonged Duration II", "Prolonged Duration I", "Cooldown Recovery II", "Cooldown Recovery I", "Second Wind II", "Second Wind I" ]
+      "TargetSupports": [ "Prolonged Duration II", "Prolonged Duration I", "Cooldown Recovery II", "Cooldown Recovery I", "Uhtred's Constellation", "Rapid Casting II", "Rapid Casting I", "Second Wind II", "Second Wind I" ]
     },
     {
       "SkillName": "Withering Presence",
@@ -250,8 +347,8 @@
       "Priority": 95,
       "MinLevel": 10,
       "IsSpiritSkill": true,
-      "SpiritCost": 30,
-      "TargetSupports": [ "Clarity I", "Clarity", "Prolonged Duration II", "Prolonged Duration I" ]
+      "SpiritCost": 40,
+      "TargetSupports": [ "Prolonged Duration II", "Prolonged Duration I", "Clarity I", "Clarity" ]
     },
     {
       "SkillName": "Blasphemy",

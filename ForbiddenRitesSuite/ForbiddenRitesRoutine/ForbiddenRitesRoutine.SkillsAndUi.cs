@@ -658,6 +658,7 @@ namespace ForbiddenRitesSuite.Routine
             AddCheck(root, "Auto-cast Despair / Enfeeble on Rare & Unique monsters", settings.AutoCurseRaresAndBosses, v => settings.AutoCurseRaresAndBosses = v);
             AddCheck(root, "Auto-raise Unearth Bone Constructs from usable corpses", settings.AutoSummonUnearth, v => settings.AutoSummonUnearth = v);
             AddCheck(root, "Speedrun XP Pacing: Skip 1-2 distant Normal stragglers when on/above safe XP curve", settings.SkipIsolatedWhiteStragglersOnXpPace, v => settings.SkipIsolatedWhiteStragglersOnXpPace = v);
+            AddCheck(root, "Dot-and-Dash map clear (<=2 trash: ED only; 3+: 1x Contagion+ED, skip extra ED/Profane Ritual)", settings.EnableDotAndDashMapClear, v => settings.EnableDotAndDashMapClear = v);
 
             // --- Ritual & Totem Sustain Controls ---
             AddCheck(root, "Sustain Dark Effigy Totems during active Ritual circles", settings.SustainTotemsInRituals, v => settings.SustainTotemsInRituals = v);

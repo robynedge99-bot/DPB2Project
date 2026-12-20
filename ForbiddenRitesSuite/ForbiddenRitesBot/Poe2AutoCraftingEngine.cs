@@ -1117,9 +1117,14 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             if (item.ItemLevel < 80)
-                return false;
+            {
+                int playerLvl = 1;
+                try { if (LokiPoe.IsInGame && LokiPoe.Me != null) playerLvl = LokiPoe.Me.Level; } catch { }
+                if (playerLvl >= 78 || item.ItemLevel < 65)
+                    return false;
+            }
 
-            // Keep backpack footprint compact: 1x1, 1x2, 2x1, 1x3 (Wand/Sceptre), or 2x2 (Focus/Helm/Gloves/Boots) — skip 2x3 Body Armours
+            // Keep backpack footprint compact: 1x1, 1x2, 2x1, 1x3 (Wand/Sceptre/Bow/Staff), or 2x2 (Focus/Helm/Gloves/Boots/Quiver) — skip 2x3 Body Armours
             int width = Math.Max(1, SafeGetSizeX(item));
             int height = Math.Max(1, SafeGetSizeY(item));
             int cells = width * height;
@@ -1132,12 +1137,22 @@ namespace ForbiddenRitesSuite.Bot
                     return true;
             }
 
-            // Compact iLvl 80+ pure/hybrid ES Focus, Helmet, Gloves, Boots
+            // Compact high-potential ES/Evasion/Armour/Quiver/Weapon bases across all classes
             if ((cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
                  cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
                  cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
                  cls.Contains("Boots", StringComparison.OrdinalIgnoreCase)) &&
-                item.BaseEnergyShield >= 45)
+                (item.BaseEnergyShield >= 45 || item.ItemLevel >= 65))
+            {
+                return true;
+            }
+
+            if (cls.Contains("Quiver", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Ring", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Amulet", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Belt", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -1153,6 +1168,64 @@ namespace ForbiddenRitesSuite.Bot
                     return true;
                 }
             }
+
+            return false;
+        }
+
+        public static double GetDynamicMinSaleFloorEx(int playerLevel, ForbiddenRitesSettings settings = null)
+        {
+            double configured = settings?.ProfitStopMinExaltValue ?? 20.0;
+            if (playerLevel > 0 && playerLevel < 80)
+                return Math.Max(3.0, Math.Min(configured, 3.0));
+            return Math.Max(10.0, Math.Min(configured, 10.0));
+        }
+
+        public static bool IsWeakSlotSelfUpgradeCraftCandidate(Item item, ForbiddenRitesSettings settings)
+        {
+            if (item == null || !item.IsValid || item.IsCorrupted || item.IsMirrored || item.Rarity == Rarity.Unique)
+                return false;
+
+            var s = settings ?? ForbiddenRitesSettings.Instance;
+            if (s != null && !s.EnableAutoCrafting)
+                return false;
+
+            if (!Poe2LootTriageEngine.IsWitchEquipCandidate(item))
+                return false;
+
+            int playerLvl = 1;
+            try { if (LokiPoe.IsInGame && LokiPoe.Me != null) playerLvl = LokiPoe.Me.Level; } catch { }
+            if (item.RequiredLevel > playerLvl)
+                return false;
+
+            if (item.ItemLevel > 0 && item.ItemLevel < Math.Max(60, playerLvl - 6))
+                return false;
+
+            // Check if the candidate's target slot is empty or meaningfully weaker/older iLvl
+            try
+            {
+                var ctrl = AutoIdentifyAndEquipTask.GetTargetEquipmentControl(item, out _);
+                var eq = ctrl?.Inventory?.Items?.FirstOrDefault();
+                if (eq == null || !eq.IsValid)
+                    return true;
+
+                int eqIlvl = eq.ItemLevel;
+                double eqScore = Poe2LootTriageEngine.ComputeWitchWeightedScore(eq);
+                bool slotWeak = eqScore < 120.0 || eqIlvl < Math.Max(55, playerLvl - 10);
+                if (!slotWeak && item.ItemLevel < eqIlvl + 2)
+                    return false;
+
+                if (item.Rarity <= Rarity.Magic)
+                    return slotWeak || item.ItemLevel >= eqIlvl + 4;
+
+                if (item.Rarity == Rarity.Rare && item.IsIdentified)
+                {
+                    int affixes = SafeCountAffixes(item);
+                    var (maxP, maxS) = GetBaseAffixSlotLimits(item.Name, isJewel: false);
+                    double candScore = Poe2LootTriageEngine.ComputeWitchWeightedScore(item);
+                    return affixes >= 2 && affixes < (maxP + maxS) && (slotWeak || candScore >= eqScore * 0.78);
+                }
+            }
+            catch { }
 
             return false;
         }
@@ -1176,7 +1249,10 @@ namespace ForbiddenRitesSuite.Bot
             if (IsCampaignWeakSlotCraftCandidate(item, s))
                 return true;
 
-            // 1. Compact iLvl 80+ Chase Bases & Normal/Magic Jewels
+            if (IsWeakSlotSelfUpgradeCraftCandidate(item, s))
+                return true;
+
+            // 1. Stage-Scaled Compact Chase Bases & Normal/Magic Jewels
             if (IsHighIlvlChaseCraftingBase(item, s))
                 return true;
 
@@ -1238,34 +1314,45 @@ namespace ForbiddenRitesSuite.Bot
             int affixCount = SafeCountAffixes(item);
             double witchScore = Poe2LootTriageEngine.ComputeWitchWeightedScore(item);
             double metaEx = EvaluateProfitStopMetaValueEx(item, s, out _);
+            double saleFloorEx = GetDynamicMinSaleFloorEx(playerLvl, s);
 
-            // 4. Priority-1 Off-Build Meta Roll or High-Potential Magic/Rare
-            if (metaEx >= (s?.ProfitStopMinExaltValue ?? 20))
+            // 4. Priority-1 Off-Build Meta Roll or High-Potential Magic/Rare (dynamic floor: 3 Ex < Lv80, 10 Ex >= Lv80)
+            if (metaEx >= saleFloorEx)
                 return true;
 
-            if (item.Rarity == Rarity.Magic && item.ItemLevel >= 79 && affixCount <= 2)
+            int minMagicIlvl = playerLvl >= 80 ? 79 : 65;
+            if (item.Rarity == Rarity.Magic && item.ItemLevel >= minMagicIlvl && affixCount <= 2)
             {
-                if (witchScore >= 165.0 || metaEx >= 12.0)
+                if (witchScore >= (playerLvl >= 80 ? 165.0 : 95.0) || metaEx >= saleFloorEx)
                     return true;
             }
 
-            // 5. Near-Miss 3-5 Mod Identified Rare (iLvl 79+ and >= 92% of equipped slot score with open affix room to finish)
-            if (item.Rarity == Rarity.Rare && item.ItemLevel >= 79 && affixCount >= 3 && affixCount <= 5 && Poe2LootTriageEngine.IsWitchEquipCandidate(item))
+            // 5. Stage-Scaled Near-Miss 3-5 Mod Identified Rare (open affix room to finish for self or sell)
+            int minRareIlvl = playerLvl >= 80 ? 79 : 65;
+            if (item.Rarity == Rarity.Rare && item.ItemLevel >= minRareIlvl && affixCount >= 3 && affixCount <= 5)
             {
-                double minKeep = s?.MinKeepRareScore ?? 135;
-                double eqScore = 0.0;
-                try
+                if (Poe2LootTriageEngine.IsWitchEquipCandidate(item))
                 {
-                    var targetCtrl = AutoIdentifyAndEquipTask.GetTargetEquipmentControl(item, out _);
-                    var eq = targetCtrl?.Inventory?.Items?.FirstOrDefault();
-                    if (eq != null && eq.IsValid)
-                        eqScore = Poe2LootTriageEngine.ComputeWitchWeightedScore(eq);
-                }
-                catch { }
+                    double minKeep = s?.MinKeepRareScore ?? 135;
+                    double eqScore = 0.0;
+                    try
+                    {
+                        var targetCtrl = AutoIdentifyAndEquipTask.GetTargetEquipmentControl(item, out _);
+                        var eq = targetCtrl?.Inventory?.Items?.FirstOrDefault();
+                        if (eq != null && eq.IsValid)
+                            eqScore = Poe2LootTriageEngine.ComputeWitchWeightedScore(eq);
+                    }
+                    catch { }
 
-                double threshold = eqScore > 40.0 ? Math.Max(180.0, eqScore * 0.92) : Math.Max(180.0, minKeep * 0.92);
-                if (witchScore >= threshold)
+                    double baseFloor = playerLvl >= 80 ? 180.0 : 105.0;
+                    double threshold = eqScore > 40.0 ? Math.Max(baseFloor, eqScore * 0.85) : Math.Max(baseFloor, minKeep * 0.85);
+                    if (witchScore >= threshold)
+                        return true;
+                }
+                else if (metaEx >= Math.Max(3.0, saleFloorEx * 0.8))
+                {
                     return true;
+                }
             }
 
             return false;
@@ -1430,12 +1517,33 @@ namespace ForbiddenRitesSuite.Bot
             int crit = Poe2LootTriageEngine.GetStatSumMatching(item, "CriticalStrikeMultiplier") +
                        Poe2LootTriageEngine.GetStatSumMatching(item, "CriticalDamage");
             int rarity = Poe2LootTriageEngine.GetStatSumMatching(item, "ItemFoundRarity");
+            int localPhysPct = Poe2LootTriageEngine.GetStatSumMatching(item, "LocalPhysicalDamagePosPct") +
+                               Poe2LootTriageEngine.GetStatSumMatching(item, "PhysicalDamagePosPct");
+            int localFlatEle = Poe2LootTriageEngine.GetStatSumMatching(item, "LocalMinimumAddedFireDamage") +
+                               Poe2LootTriageEngine.GetStatSumMatching(item, "LocalMaximumAddedFireDamage") +
+                               Poe2LootTriageEngine.GetStatSumMatching(item, "LocalMinimumAddedColdDamage") +
+                               Poe2LootTriageEngine.GetStatSumMatching(item, "LocalMaximumAddedColdDamage") +
+                               Poe2LootTriageEngine.GetStatSumMatching(item, "LocalMinimumAddedLightningDamage") +
+                               Poe2LootTriageEngine.GetStatSumMatching(item, "LocalMaximumAddedLightningDamage");
+            int localAtkSpd = Poe2LootTriageEngine.GetStatSumMatching(item, "LocalAttackSpeedPosPct") +
+                              Poe2LootTriageEngine.GetStatSumMatching(item, "LocalAttackSpeed");
+            int localCritChance = Poe2LootTriageEngine.GetStatSumMatching(item, "LocalCriticalStrikeChance");
+            int attackDmg = Poe2LootTriageEngine.GetStatSumMatching(item, "BowDamage") +
+                            Poe2LootTriageEngine.GetStatSumMatching(item, "ElementalDamageWithAttacks") +
+                            Poe2LootTriageEngine.GetStatSumMatching(item, "DamageWithAttackSkills");
+            int flatSpellDmg = Poe2LootTriageEngine.GetStatSumMatching(item, "SpellDamagePosPct") +
+                               Poe2LootTriageEngine.GetStatSumMatching(item, "ChaosDamagePosPct");
+            int itemEs = Math.Max(item.BaseEnergyShield, Poe2LootTriageEngine.GetStatSumMatching(item, "EnergyShield"));
+            int baseArmour = 0;
+            int baseEvasion = 0;
+            try { baseArmour = item.ArmorValue; } catch { }
+            try { baseEvasion = item.BaseEvasion; } catch { }
             int affixCount = SafeCountAffixes(item);
             double witchScore = cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase)
                 ? Poe2LootTriageEngine.ComputeWitchWeightedScore(item)
                 : 0.0;
 
-            return EvaluateBuiltInMetaArchetypeEx(
+            return EvaluateAllClassMetaArchetypeEx(
                 cls,
                 baseName,
                 gemLevels,
@@ -1444,12 +1552,20 @@ namespace ForbiddenRitesSuite.Bot
                 moveSpeed,
                 totalRes,
                 life,
-                item.BaseEnergyShield,
+                itemEs,
                 castOrAtkSpeed,
                 crit,
                 rarity,
                 affixCount,
                 witchScore,
+                localPhysPct,
+                localFlatEle,
+                localAtkSpd,
+                localCritChance,
+                attackDmg,
+                flatSpellDmg,
+                baseArmour,
+                baseEvasion,
                 out archetypeReason);
         }
 
@@ -1470,22 +1586,75 @@ namespace ForbiddenRitesSuite.Bot
             double witchScore,
             out string archetypeReason)
         {
+            return EvaluateAllClassMetaArchetypeEx(
+                itemClass, baseName, gemLevels, staffMoreSpellDmgPct, spirit, moveSpeed,
+                totalRes, life, baseEnergyShield, castOrAtkSpeed, crit, rarity, affixCount, witchScore,
+                localPhysPct: 0, localFlatEle: 0, localAtkSpd: 0, localCritChance: 0,
+                attackDmg: 0, flatSpellDmg: 0, baseArmour: 0, baseEvasion: 0,
+                out archetypeReason);
+        }
+
+        public static double EvaluateAllClassMetaArchetypeEx(
+            string itemClass,
+            string baseName,
+            int gemLevels,
+            int staffMoreSpellDmgPct,
+            int spirit,
+            int moveSpeed,
+            int totalRes,
+            int life,
+            int baseEnergyShield,
+            int castOrAtkSpeed,
+            int crit,
+            int rarity,
+            int affixCount,
+            double witchScore,
+            int localPhysPct,
+            int localFlatEle,
+            int localAtkSpd,
+            int localCritChance,
+            int attackDmg,
+            int flatSpellDmg,
+            int baseArmour,
+            int baseEvasion,
+            out string archetypeReason)
+        {
             archetypeReason = string.Empty;
             string cls = itemClass ?? string.Empty;
             string name = baseName ?? string.Empty;
+            bool isMartialWeapon = cls.Contains("Bow", StringComparison.OrdinalIgnoreCase) ||
+                                   cls.Contains("Crossbow", StringComparison.OrdinalIgnoreCase) ||
+                                   cls.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase) ||
+                                   cls.Contains("Spear", StringComparison.OrdinalIgnoreCase) ||
+                                   cls.Contains("Mace", StringComparison.OrdinalIgnoreCase) ||
+                                   cls.Contains("Sword", StringComparison.OrdinalIgnoreCase) ||
+                                   cls.Contains("Axe", StringComparison.OrdinalIgnoreCase) ||
+                                   cls.Contains("Flail", StringComparison.OrdinalIgnoreCase) ||
+                                   cls.Contains("Dagger", StringComparison.OrdinalIgnoreCase) ||
+                                   cls.Contains("Claw", StringComparison.OrdinalIgnoreCase);
 
-            // Archetype A: 25-35% MS + High Res + Life/ES Boots
+            // Archetype A: 25-35% MS + Res + Life/ES/Ev/Armour Boots (all classes)
             if (cls.Contains("Boots", StringComparison.OrdinalIgnoreCase))
             {
-                if (moveSpeed >= 30 && totalRes >= 75 && (life >= 70 || baseEnergyShield >= 140))
+                if (moveSpeed >= 30 && totalRes >= 75 && (life >= 70 || baseEnergyShield >= 140 || baseEvasion >= 250 || baseArmour >= 280))
                 {
                     archetypeReason = $"Meta {moveSpeed}% MS + {totalRes}% Res Boots";
                     return moveSpeed >= 35 ? 65.0 : 30.0;
                 }
-                if (moveSpeed >= 25 && totalRes >= 60 && (life >= 55 || baseEnergyShield >= 90))
+                if (moveSpeed >= 30 && totalRes >= 65)
+                {
+                    archetypeReason = $"Meta {moveSpeed}% MS + {totalRes}% Res Boots";
+                    return 18.0;
+                }
+                if (moveSpeed >= 25 && totalRes >= 60 && (life >= 55 || baseEnergyShield >= 90 || baseEvasion >= 150 || baseArmour >= 180))
                 {
                     archetypeReason = $"Early-League {moveSpeed}% MS + {totalRes}% Res Boots";
                     return 12.0;
+                }
+                if (moveSpeed >= 25 && totalRes >= 50)
+                {
+                    archetypeReason = $"Early-Map {moveSpeed}% MS + {totalRes}% Res Boots";
+                    return 5.0;
                 }
             }
 
@@ -1497,45 +1666,190 @@ namespace ForbiddenRitesSuite.Bot
                 return (gemLevels >= 4 && staffMoreSpellDmgPct >= 80) ? 75.0 : 35.0;
             }
 
-            // Archetype A3 (PoE2 1.0): High-ES + Spirit Body Armours (Scholar's Raiment / Vile Robe / ES chests)
-            if (cls.Contains("Body Armour", StringComparison.OrdinalIgnoreCase) &&
-                spirit >= 35 && (totalRes >= 55 || life >= 90 || baseEnergyShield >= 180))
+            // Archetype A3 (PoE2 1.0): High-ES / High-Ev / High-Armour / Spirit Body Armours (all classes)
+            if (cls.Contains("Body Armour", StringComparison.OrdinalIgnoreCase))
             {
-                archetypeReason = $"Meta +{spirit} Spirit Body Armour (Res={totalRes}%, ES={baseEnergyShield})";
-                return (spirit >= 45 && totalRes >= 70) ? 35.0 : 18.0;
+                if (spirit >= 35 && (totalRes >= 55 || life >= 90 || baseEnergyShield >= 180))
+                {
+                    archetypeReason = $"Meta +{spirit} Spirit Body Armour (Res={totalRes}%, ES={baseEnergyShield})";
+                    return (spirit >= 45 && totalRes >= 70) ? 35.0 : 18.0;
+                }
+                if (baseEnergyShield >= 550 || baseEvasion >= 1200 || baseArmour >= 1400)
+                {
+                    archetypeReason = $"High-Defense Chest (ES={baseEnergyShield}, Ev={baseEvasion}, Ar={baseArmour}, Res={totalRes}%)";
+                    return totalRes >= 60 ? 30.0 : 12.0;
+                }
+                if ((baseEnergyShield >= 300 || baseEvasion >= 700 || baseArmour >= 800) && (totalRes >= 45 || life >= 70 || spirit >= 25))
+                {
+                    archetypeReason = $"Early-Map Defense Chest (ES={baseEnergyShield}, Ev={baseEvasion}, Ar={baseArmour}, Res={totalRes}%)";
+                    return 6.0;
+                }
             }
 
-            // Archetype B: +3/+4/+5 Spell/Projectile/Melee/Minion Weapon or +3/+2 Spirit Amulet
-            if ((cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
-                 cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) ||
-                 cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
-                 cls.Contains("Bow", StringComparison.OrdinalIgnoreCase)) && gemLevels >= 4 && castOrAtkSpeed >= 15)
+            // Archetype B: Caster Weapons & Foci (Wand, Staff, Sceptre, Focus)
+            if (cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase))
             {
-                archetypeReason = $"Meta +{gemLevels} Skills + {castOrAtkSpeed}% Speed {name}";
-                return gemLevels >= 5 ? 85.0 : 35.0;
+                if (gemLevels >= 4 && castOrAtkSpeed >= 15)
+                {
+                    archetypeReason = $"Meta +{gemLevels} Skills + {castOrAtkSpeed}% Speed {name}";
+                    return gemLevels >= 5 ? 85.0 : 35.0;
+                }
+                if (gemLevels >= 3 && (flatSpellDmg >= 50 || castOrAtkSpeed >= 12 || spirit >= 30))
+                {
+                    archetypeReason = $"Strong +{gemLevels} Skills {name} (Dmg={flatSpellDmg}%, Spd={castOrAtkSpeed}%)";
+                    return gemLevels >= 4 ? 25.0 : 10.0;
+                }
+                if (gemLevels >= 2 && (flatSpellDmg >= 40 || castOrAtkSpeed >= 10 || spirit >= 25))
+                {
+                    archetypeReason = $"Early-Map +{gemLevels} Skills {name}";
+                    return 5.0;
+                }
+            }
+            if (cls.Contains("Focus", StringComparison.OrdinalIgnoreCase))
+            {
+                if (baseEnergyShield >= 260 && (gemLevels >= 2 || flatSpellDmg >= 45 || totalRes >= 45))
+                {
+                    archetypeReason = $"Meta High-ES Focus (ES={baseEnergyShield}, +{gemLevels}, Res={totalRes}%)";
+                    return gemLevels >= 2 ? 30.0 : 14.0;
+                }
+                if (baseEnergyShield >= 160 && (gemLevels >= 1 || flatSpellDmg >= 35 || totalRes >= 35))
+                {
+                    archetypeReason = $"Early-Map ES Focus (ES={baseEnergyShield})";
+                    return 5.0;
+                }
             }
 
-            if (cls.Contains("Amulet", StringComparison.OrdinalIgnoreCase) && ((gemLevels >= 2 && spirit >= 35) || gemLevels >= 3))
+            // Archetype B2: Martial Weapons (Bow, Crossbow, Quarterstaff, Spear, Mace, Sword, Axe, Flail, Dagger, Claw)
+            if (isMartialWeapon)
             {
-                archetypeReason = $"Meta +{gemLevels} Skills / +{spirit} Spirit Amulet";
-                return 55.0;
+                int effAtkSpd = Math.Max(localAtkSpd, castOrAtkSpeed);
+                if (gemLevels >= 4 && (effAtkSpd >= 15 || localPhysPct >= 100 || localFlatEle >= 120))
+                {
+                    archetypeReason = $"Meta +{gemLevels} Martial {name} (Phys={localPhysPct}%, EleSum={localFlatEle}, AS={effAtkSpd}%)";
+                    return gemLevels >= 5 ? 90.0 : 40.0;
+                }
+                if ((localPhysPct >= 120 && (effAtkSpd >= 12 || localCritChance >= 15)) ||
+                    (localFlatEle >= 220 && (effAtkSpd >= 12 || gemLevels >= 2)))
+                {
+                    archetypeReason = $"High-DPS {name} (Phys={localPhysPct}%, EleSum={localFlatEle}, AS={effAtkSpd}%)";
+                    return (localPhysPct >= 150 || localFlatEle >= 320) ? 45.0 : 20.0;
+                }
+                if ((gemLevels >= 2 && (localPhysPct >= 60 || localFlatEle >= 90 || effAtkSpd >= 10)) ||
+                    (localPhysPct >= 85 && effAtkSpd >= 10) ||
+                    (localFlatEle >= 140 && effAtkSpd >= 10))
+                {
+                    archetypeReason = $"Early-Map Martial {name} (+{gemLevels}, Phys={localPhysPct}%, EleSum={localFlatEle}, AS={effAtkSpd}%)";
+                    return 8.0;
+                }
             }
 
-            // Archetype C: Attack / Crit / Rarity / Triple-Res Ring or Gloves
-            if ((cls.Contains("Ring", StringComparison.OrdinalIgnoreCase) || cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase)) &&
-                ((castOrAtkSpeed >= 12 && crit >= 18 && totalRes >= 50) || (totalRes >= 105 && (life >= 80 || rarity >= 25))))
+            // Archetype B3: Quivers (Deadeye / Bow / Crossbow meta)
+            if (cls.Contains("Quiver", StringComparison.OrdinalIgnoreCase))
             {
-                archetypeReason = $"Meta Tri-Stat {name} (Res={totalRes}%, Spd={castOrAtkSpeed}%, Crit={crit}%)";
-                return 28.0;
+                if (gemLevels >= 2 && (attackDmg >= 25 || castOrAtkSpeed >= 10 || crit >= 18 || life >= 60))
+                {
+                    archetypeReason = $"Meta +{gemLevels} Proj Quiver (Atk={attackDmg}%, AS={castOrAtkSpeed}%, Crit={crit}%)";
+                    return (castOrAtkSpeed >= 10 && crit >= 18) ? 55.0 : 28.0;
+                }
+                if (gemLevels >= 1 && (attackDmg >= 20 || castOrAtkSpeed >= 8 || crit >= 15 || life >= 45))
+                {
+                    archetypeReason = $"Early-Map +{gemLevels} Proj Quiver";
+                    return 8.0;
+                }
             }
 
-            // Archetype D: 3-4 Synergy Mod Jewel
-            if (cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase) && affixCount >= 4)
+            // Archetype B4: Amulets (all classes)
+            if (cls.Contains("Amulet", StringComparison.OrdinalIgnoreCase))
             {
-                if (witchScore >= 145.0)
+                if ((gemLevels >= 2 && spirit >= 35) || gemLevels >= 3)
+                {
+                    archetypeReason = $"Meta +{gemLevels} Skills / +{spirit} Spirit Amulet";
+                    return 55.0;
+                }
+                if (gemLevels >= 2 && (life >= 60 || baseEnergyShield >= 45 || totalRes >= 40 || spirit >= 20))
+                {
+                    archetypeReason = $"Strong +{gemLevels} Skills Amulet";
+                    return 22.0;
+                }
+                if (gemLevels >= 1 && (spirit >= 25 || life >= 55 || totalRes >= 45))
+                {
+                    archetypeReason = $"Early-Map +{gemLevels} / +{spirit} Spirit Amulet";
+                    return 6.0;
+                }
+            }
+
+            // Archetype C: Attack / Crit / Rarity / Triple-Res Rings, Gloves, Helmets, Belts, Shields
+            if (cls.Contains("Ring", StringComparison.OrdinalIgnoreCase))
+            {
+                bool isBreachRing = name.Contains("Breach", StringComparison.OrdinalIgnoreCase);
+                if ((castOrAtkSpeed >= 12 && crit >= 18 && totalRes >= 50) || (totalRes >= 105 && (life >= 80 || rarity >= 25)))
+                {
+                    archetypeReason = $"Meta Tri-Stat {name} (Res={totalRes}%, Spd={castOrAtkSpeed}%, Crit={crit}%)";
+                    return isBreachRing ? 42.0 : 28.0;
+                }
+                if ((isBreachRing && (totalRes >= 80 || localFlatEle >= 60)) ||
+                    (totalRes >= 70 && (life >= 55 || baseEnergyShield >= 30 || rarity >= 15 || castOrAtkSpeed >= 8)))
+                {
+                    archetypeReason = $"Strong Res/Utility {name} (Res={totalRes}%, Life={life}, Rarity={rarity}%)";
+                    return isBreachRing ? 15.0 : 7.0;
+                }
+            }
+
+            if (cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase))
+            {
+                if ((castOrAtkSpeed >= 12 && crit >= 18 && totalRes >= 50) || (totalRes >= 105 && (life >= 80 || rarity >= 25)))
+                {
+                    archetypeReason = $"Meta Tri-Stat {name} (Res={totalRes}%, Spd={castOrAtkSpeed}%, Crit={crit}%)";
+                    return 28.0;
+                }
+                if ((gemLevels >= 2 || castOrAtkSpeed >= 10) && (totalRes >= 45 || life >= 60 || baseEnergyShield >= 90))
+                {
+                    archetypeReason = $"Strong {name} (+{gemLevels}, AS/CS={castOrAtkSpeed}%, Res={totalRes}%)";
+                    return 8.0;
+                }
+            }
+
+            if (cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase))
+            {
+                if (gemLevels >= 2 && (totalRes >= 45 || life >= 65 || baseEnergyShield >= 160))
+                {
+                    archetypeReason = $"Meta +{gemLevels} Skills Helmet (ES={baseEnergyShield}, Res={totalRes}%)";
+                    return 24.0;
+                }
+                if ((baseEnergyShield >= 220 || baseEvasion >= 450 || baseArmour >= 500) && totalRes >= 50)
+                {
+                    archetypeReason = $"Early-Map Defense Helmet (Res={totalRes}%)";
+                    return 6.0;
+                }
+            }
+
+            if (cls.Contains("Belt", StringComparison.OrdinalIgnoreCase) && totalRes >= 70 && (life >= 70 || baseEnergyShield >= 35))
+            {
+                archetypeReason = $"Meta High-Res Belt (Res={totalRes}%, Life={life})";
+                return totalRes >= 100 ? 22.0 : 6.0;
+            }
+
+            if (cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) &&
+                (baseArmour >= 500 || baseEvasion >= 450 || baseEnergyShield >= 180) && totalRes >= 50)
+            {
+                archetypeReason = $"Strong Defense Shield (Res={totalRes}%)";
+                return totalRes >= 80 ? 18.0 : 6.0;
+            }
+
+            // Archetype D: 3-4 Synergy Mod Jewel (Witch or Attack/Crit/Defense)
+            if (cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase))
+            {
+                if (affixCount >= 4 && witchScore >= 145.0)
                 {
                     archetypeReason = $"4-Mod Synergy Jewel (Score={witchScore:F0})";
                     return 25.0;
+                }
+                if (affixCount >= 3 && (witchScore >= 90.0 || (crit >= 15 && (castOrAtkSpeed >= 4 || attackDmg >= 12 || flatSpellDmg >= 12))))
+                {
+                    archetypeReason = $"{affixCount}-Mod Meta Jewel (Score={witchScore:F0}, Crit={crit}%)";
+                    return affixCount >= 4 ? 12.0 : 5.0;
                 }
             }
 
@@ -1548,7 +1862,9 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
 
             var s = settings ?? ForbiddenRitesSettings.Instance;
-            int minProfitEx = s?.ProfitStopMinExaltValue ?? 20;
+            int playerLvl = 1;
+            try { if (LokiPoe.IsInGame && LokiPoe.Me != null) playerLvl = LokiPoe.Me.Level; } catch { }
+            double minProfitEx = GetDynamicMinSaleFloorEx(playerLvl, s);
             double estValueEx = EvaluateProfitStopMetaValueEx(item, s, out string reason);
             if (estValueEx < minProfitEx)
                 return false;
@@ -1962,12 +2278,12 @@ namespace ForbiddenRitesSuite.Bot
                 bool campaignMode = !IsEndgameCraftingContext();
                 var workItems = new List<(Item Item, bool FromStash)>();
 
-                if (campaignMode)
+                if (campaignMode || LokiPoe.Me?.Level < 80)
                 {
                     foreach (var bpCand in mainCtrl.Inventory.Items
                         .Where(i => i != null && i.IsValid && !i.IsCorrupted && !i.IsMirrored &&
                                     !ProcessedBatchItemIds.Contains(i.LocalId) &&
-                                    IsCampaignWeakSlotCraftCandidate(i, s))
+                                    (IsCampaignWeakSlotCraftCandidate(i, s) || IsWeakSlotSelfUpgradeCraftCandidate(i, s)))
                         .Take(3)
                         .ToList())
                     {
@@ -2092,34 +2408,52 @@ namespace ForbiddenRitesSuite.Bot
                         var (maxP, maxS) = GetBaseAffixSlotLimits(bpItem.Name, isJewel);
                         int maxAffixes = maxP + maxS;
                         double rareScore = Poe2LootTriageEngine.ComputeWitchWeightedScore(bpItem);
-                        if (affixes >= 3 && affixes < maxAffixes && rareScore >= 105.0 && bankroll.ExaltedOrbs >= 10)
+                        if (affixes >= 3 && affixes < maxAffixes && bankroll.ExaltedOrbs >= 10)
                         {
-                            HasDesecratedModifier(bpItem, out bool unrevealed);
-                            bool hasDesecrated = HasDesecratedModifier(bpItem, out _);
-                            string boneName = SelectPreservedBoneForBase(bpItem);
+                            bool isSelfWeakCand = IsWeakSlotSelfUpgradeCraftCandidate(bpItem, s);
+                            double metaCandEx = EvaluateProfitStopMetaValueEx(bpItem, s, out _);
+                            int maxExSlams = isSelfWeakCand ? 2 : 1;
+                            if (rareScore >= 105.0 || isSelfWeakCand || metaCandEx >= 4.0)
+                            {
+                                HasDesecratedModifier(bpItem, out bool unrevealed);
+                                bool hasDesecrated = HasDesecratedModifier(bpItem, out _);
+                                string boneName = SelectPreservedBoneForBase(bpItem);
+                                bool allowTier2Here = s.EnableTier2OmenAndPerfectOrbCrafting && bpItem.ItemLevel >= 78 && bankroll.ExaltedOrbs >= Math.Max(50, s.MinExaltReserveForTier2Crafting);
 
-                            if (!hasDesecrated && !string.IsNullOrEmpty(boneName) &&
-                                CanDesecrateSide(bpItem.Class, isPrefix: false) &&
-                                await TryApplyCurrencyFromBackpackOrStashAsync(boneName, bpItem.LocalId, InventoryTabType.AbyssStash))
-                            {
-                                RecordCraftSpend(boneName, $"Desecrated '{bpItem.Name}' with {boneName} (queued for Well of Souls)");
-                                lock (StateLock)
+                                if (allowTier2Here && !hasDesecrated && !string.IsNullOrEmpty(boneName) &&
+                                    CanDesecrateSide(bpItem.Class, isPrefix: false) &&
+                                    await TryApplyCurrencyFromBackpackOrStashAsync(boneName, bpItem.LocalId, InventoryTabType.AbyssStash))
                                 {
-                                    _queuedDesecratedCount++;
-                                    Telemetry.QueuedDesecratedCount = _queuedDesecratedCount;
-                                    if (rareScore >= 130.0)
-                                        _hasGuaranteedDesecratedSlotUpgrade = true;
+                                    RecordCraftSpend(boneName, $"Desecrated '{bpItem.Name}' with {boneName} (queued for Well of Souls)");
+                                    lock (StateLock)
+                                    {
+                                        _queuedDesecratedCount++;
+                                        Telemetry.QueuedDesecratedCount = _queuedDesecratedCount;
+                                        if (rareScore >= 130.0)
+                                            _hasGuaranteedDesecratedSlotUpgrade = true;
+                                    }
+                                    craftedAny = true;
+                                    bpItem = FindItemAtBackpackAnchor(anchorPos);
                                 }
-                                craftedAny = true;
-                                bpItem = FindItemAtBackpackAnchor(anchorPos);
-                            }
-                            else if (!unrevealed && await TryApplyCurrencyFromBackpackOrStashAsync("Exalted Orb", bpItem.LocalId, InventoryTabType.Currency))
-                            {
-                                RecordCraftSpend("Exalted Orb", $"Controlled Exalt slam on '{bpItem.Name}'");
-                                craftedAny = true;
-                                bpItem = FindItemAtBackpackAnchor(anchorPos);
-                                if (bpItem != null)
-                                    TryRouteProfitStopHitToMerchantQueue(bpItem, s);
+                                else if (!unrevealed)
+                                {
+                                    for (int slam = 0; slam < maxExSlams && bankroll.ExaltedOrbs >= 10; slam++)
+                                    {
+                                        bpItem = FindItemAtBackpackAnchor(anchorPos);
+                                        if (bpItem == null || SafeCountAffixes(bpItem) >= maxAffixes)
+                                            break;
+                                        if (!await TryApplyCurrencyFromBackpackOrStashAsync("Exalted Orb", bpItem.LocalId, InventoryTabType.Currency))
+                                            break;
+                                        bankroll.ExaltedOrbs--;
+                                        string slammedName = "item";
+                                        bpItem = FindItemAtBackpackAnchor(anchorPos);
+                                        try { if (bpItem != null && bpItem.IsValid) slammedName = bpItem.FullName ?? bpItem.Name ?? "item"; } catch { }
+                                        RecordCraftSpend("Exalted Orb", $"Controlled Exalt slam on '{slammedName}'");
+                                        craftedAny = true;
+                                        if (bpItem != null && TryRouteProfitStopHitToMerchantQueue(bpItem, s))
+                                            break;
+                                    }
+                                }
                             }
                         }
                     }
@@ -2140,8 +2474,43 @@ namespace ForbiddenRitesSuite.Bot
 
                         if (isImmediateUpgrade)
                         {
+                            // Apply 20% Quality & Artificer Socket ONLY AFTER explicit affixes confirm the item beats equipped!
+                            string upgCls = bpItem.Class ?? string.Empty;
+                            string qualOrb = GetQualityCurrencyForClass(upgCls);
+                            if (!string.IsNullOrEmpty(qualOrb))
+                            {
+                                for (int q = 0; q < 4; q++)
+                                {
+                                    bpItem = FindItemAtBackpackAnchor(anchorPos);
+                                    if (bpItem == null) break;
+                                    int curQ = 20;
+                                    try { curQ = bpItem.Quality; } catch { }
+                                    if (curQ >= 20) break;
+                                    if (!await TryApplyCurrencyFromBackpackOrStashAsync(qualOrb, bpItem.LocalId, InventoryTabType.Currency))
+                                        break;
+                                    craftedAny = true;
+                                }
+                            }
+                            bpItem = FindItemAtBackpackAnchor(anchorPos);
+                            if (bpItem != null)
+                            {
+                                int curSockets = 0;
+                                try { curSockets = bpItem.SocketCount; } catch { }
+                                int targetSockets = upgCls.Contains("Body", StringComparison.OrdinalIgnoreCase) ||
+                                                    upgCls.Contains("Staff", StringComparison.OrdinalIgnoreCase) ||
+                                                    upgCls.Contains("Bow", StringComparison.OrdinalIgnoreCase) ||
+                                                    upgCls.Contains("Crossbow", StringComparison.OrdinalIgnoreCase) ||
+                                                    upgCls.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+                                if (curSockets < targetSockets)
+                                {
+                                    await TryApplyCurrencyFromBackpackOrStashAsync("Artificer's Orb", bpItem.LocalId, InventoryTabType.Currency);
+                                    bpItem = FindItemAtBackpackAnchor(anchorPos);
+                                }
+                            }
                             lock (StateLock) { Telemetry.SelfUpgradesCrafted++; }
-                            Log.InfoFormat("[Poe2AutoCraftingEngine] Crafted self-upgrade '{0}'! Keeping in backpack for immediate equip.", bpItem.FullName ?? bpItem.Name);
+                            string upgName = "item";
+                            try { if (bpItem != null && bpItem.IsValid) upgName = bpItem.FullName ?? bpItem.Name ?? "item"; } catch { }
+                            Log.InfoFormat("[Poe2AutoCraftingEngine] Crafted self-upgrade '{0}'! Keeping in backpack for immediate equip.", upgName);
                         }
                         else
                         {
@@ -2542,13 +2911,14 @@ namespace ForbiddenRitesSuite.Bot
             if (_preAngeBoostAreaHash == curHash)
                 return false;
 
-            var mainItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items;
+            var mainItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
             if (mainItems == null || mainItems.Count == 0)
             {
-                _preAngeBoostAreaHash = curHash;
                 return false;
             }
 
+            bool hasUnidentifiedItems = mainItems.Any(i => i != null && i.IsValid && !i.IsIdentified && !i.IsCorrupted && !i.IsMirrored);
             var sellableAnchors = mainItems
                 .Where(i => i != null && i.IsValid && !i.IsCorrupted && !i.IsMirrored && i.IsIdentified &&
                             Poe2MarketAndMerchantEngine.IsMerchantSellableItem(i, s))
@@ -2558,7 +2928,8 @@ namespace ForbiddenRitesSuite.Bot
 
             if (sellableAnchors.Count == 0)
             {
-                _preAngeBoostAreaHash = curHash;
+                if (!hasUnidentifiedItems)
+                    _preAngeBoostAreaHash = curHash;
                 return false;
             }
 
@@ -2599,7 +2970,11 @@ namespace ForbiddenRitesSuite.Bot
                             item = FindItemAtBackpackAnchor(anchorPos);
                             if (item == null) break;
                             int affixes = SafeCountAffixes(item);
-                            if (affixes >= maxAffixes || !(isJewel || rareScore >= 105.0))
+                            int playerLvlNow = 1;
+                            try { if (LokiPoe.IsInGame && LokiPoe.Me != null) playerLvlNow = LokiPoe.Me.Level; } catch { }
+                            double crossMetaEx = EvaluateProfitStopMetaValueEx(item, s, out _);
+                            bool strongEnoughToSlam = isJewel || rareScore >= 105.0 || crossMetaEx >= GetDynamicMinSaleFloorEx(playerLvlNow, s);
+                            if (affixes >= maxAffixes || !strongEnoughToSlam)
                                 break;
 
                             if (!await TryApplyCurrencyFromBackpackOrStashAsync("Exalted Orb", item.LocalId, InventoryTabType.Currency))
@@ -2687,7 +3062,10 @@ namespace ForbiddenRitesSuite.Bot
                         if (await TryApplyCurrencyFromBackpackOrStashAsync("Artificer's Orb", item.LocalId, InventoryTabType.Currency))
                         {
                             boostedAny = true;
-                            RecordCraftSpend("Artificer's Orb", $"Pre-Ange socket on '{item.FullName ?? item.Name}'");
+                            item = FindItemAtBackpackAnchor(anchorPos);
+                            string sockName = "item";
+                            try { if (item != null && item.IsValid) sockName = item.FullName ?? item.Name ?? "item"; } catch { }
+                            RecordCraftSpend("Artificer's Orb", $"Pre-Ange socket on '{sockName}'");
                         }
                     }
                 }

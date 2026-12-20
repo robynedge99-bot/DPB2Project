@@ -353,5 +353,65 @@ namespace ForbiddenRitesSuite.Tests
             Assert.NotNull(picked);
             Assert.Equal(new Vector2i(412, 518), pos);
         }
+
+        [Fact]
+        public void ResolveGemCategoryFilter_AndClipViewportGuard_MatchPoE2GemTabLayout()
+        {
+            Assert.Equal("uncut", TownVendorAndStashTask.ResolveGemCategoryFilter("Uncut Support Gem (Level 5)", "UncutSupportGemStackable"));
+            Assert.Equal("uncut", TownVendorAndStashTask.ResolveGemCategoryFilter("Uncut Skill Gem (Level 14)", "UncutSkillGemStackable"));
+            Assert.Equal("support", TownVendorAndStashTask.ResolveGemCategoryFilter("Swift Affliction I", "Support Gem"));
+            Assert.Equal("persistent buff", TownVendorAndStashTask.ResolveGemCategoryFilter("Blasphemy", "Spirit Gem"));
+            Assert.Equal("skill", TownVendorAndStashTask.ResolveGemCategoryFilter("Essence Drain", "Skill Gem"));
+
+            // Viewport clip guard prevents clicking off-screen Level 2 (Y=885) / Level 1 (Y=941) slots outside Y=[191..749]
+            Assert.True(TownVendorAndStashTask.IsPointInsideClipViewport(new Vector2i(54, 242), 191f, 749f));
+            Assert.True(TownVendorAndStashTask.IsPointInsideClipViewport(new Vector2i(54, 724), 191f, 749f));
+            Assert.False(TownVendorAndStashTask.IsPointInsideClipViewport(new Vector2i(67, 895), 191f, 749f));
+            Assert.False(TownVendorAndStashTask.IsPointInsideClipViewport(new Vector2i(54, 150), 191f, 749f));
+        }
+
+        [Fact]
+        public void ResolveGemTabTargetSlot_PrefersIsHighlightedByRegexEvenWhenNotTransparent()
+        {
+            var nonMatch = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                IsItemTransparent = false,
+                IsHighlightedByRegex = false,
+                Width = 48f,
+                Height = 48f,
+                ClickLocation = new Vector2i(54, 242)
+            };
+            var regexMatch = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                IsItemTransparent = false,
+                IsHighlightedByRegex = true,
+                Width = 48f,
+                Height = 48f,
+                ClickLocation = new Vector2i(150, 242)
+            };
+            var grid = new TownVendorAndStashTask.GemTabUiNode
+            {
+                IsVisible = true,
+                Children = new[]
+                {
+                    new TownVendorAndStashTask.GemTabUiNode
+                    {
+                        IsVisible = true,
+                        Children = new[]
+                        {
+                            new TownVendorAndStashTask.GemTabUiNode { IsVisible = true, Text = "Level 1" },
+                            new TownVendorAndStashTask.GemTabUiNode { IsVisible = true, Children = new[] { nonMatch, regexMatch } }
+                        }
+                    }
+                }
+            };
+
+            var picked = TownVendorAndStashTask.ResolveGemTabTargetSlot(new[] { grid }, targetUncutLevel: 0, out Vector2i pos, out bool found);
+            Assert.True(found);
+            Assert.Same(regexMatch, picked);
+            Assert.Equal(new Vector2i(150, 242), pos);
+        }
     }
 }

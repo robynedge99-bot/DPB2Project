@@ -50,6 +50,16 @@ namespace ForbiddenRitesSuite.Bot
         public static bool IsNewPostTraversePortal(int portalId, HashSet<int> preTraversePortalIds) =>
             portalId > 0 && (preTraversePortalIds == null || !preTraversePortalIds.Contains(portalId));
 
+        public static (bool EffectiveIsJuiced, int EffectiveExplicitModsReq) ResolveWaystoneCraftIntent(
+            bool liveIsJuicedNode,
+            bool pendingCraftWantRare,
+            int liveTargetExplicitModsReq,
+            int pendingCraftMinExplicitMods)
+        {
+            return (liveIsJuicedNode || pendingCraftWantRare,
+                    Math.Max(liveTargetExplicitModsReq, pendingCraftMinExplicitMods));
+        }
+
         public static void NotifyEnteredMapInstance()
         {
             _activeMapCompleted = false;
@@ -202,6 +212,8 @@ namespace ForbiddenRitesSuite.Bot
         private bool _activeNodeIsTower;
         private int _activeNodeMinTier = 1;
         private int _activeNodeMinExplicitMods;
+        private bool _pendingCraftWantRareWaystone;
+        private int _pendingCraftMinExplicitMods;
         private AtlasPanel2.BiomeEnum? _activeNodeBiome;
         private Vector2i _activeNodeCoord = Vector2i.Zero;
         private int _slotAttemptsOnActiveNode;
@@ -225,6 +237,8 @@ namespace ForbiddenRitesSuite.Bot
             _activeNodeIsTower = false;
             _activeNodeMinTier = 1;
             _activeNodeMinExplicitMods = 0;
+            _pendingCraftWantRareWaystone = false;
+            _pendingCraftMinExplicitMods = 0;
             _activeNodeBiome = null;
             _activeNodeCoord = Vector2i.Zero;
             _slotAttemptsOnActiveNode = 0;
@@ -635,6 +649,8 @@ namespace ForbiddenRitesSuite.Bot
                     _activeNodeIsTower = false;
                     _activeNodeMinTier = 1;
                     _activeNodeMinExplicitMods = 0;
+            _pendingCraftWantRareWaystone = false;
+            _pendingCraftMinExplicitMods = 0;
                     _slotAttemptsOnActiveNode = 0;
                     _traverseAttemptsOnActiveNode = 0;
                     _mapDeviceOperationSw.Reset();
@@ -845,6 +861,8 @@ namespace ForbiddenRitesSuite.Bot
                 _mapDeviceOperationSw.Reset();
                 _pannedAtlasThisOpen = false;
                 _activeNodeMinExplicitMods = 0;
+            _pendingCraftWantRareWaystone = false;
+            _pendingCraftMinExplicitMods = 0;
 
                 bool requestedSustain = TownVendorAndStashTask.RequestEndgameSustainPass("NoRunnableWaystone");
                 if (!_noWaystoneLogSw.IsRunning || _noWaystoneLogSw.ElapsedMilliseconds >= 5000)
@@ -927,6 +945,12 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 catch { }
 
+                (isJuicedNode, targetExplicitModsReq) = ResolveWaystoneCraftIntent(
+                    isJuicedNode,
+                    _pendingCraftWantRareWaystone,
+                    targetExplicitModsReq,
+                    _pendingCraftMinExplicitMods);
+
                 int runnableT15Count = invItems?.Count(w =>
                     WaystoneManager.CanIdentifyOrUseInMapDevice(w, hasWisdomScroll) &&
                     !WaystoneManager.HasLethalModifier(w) &&
@@ -971,6 +995,8 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     if (LokiPoe.InGameState.AtlasUi.IsOpened)
                     {
+                        _pendingCraftWantRareWaystone = wantRareWaystone;
+                        _pendingCraftMinExplicitMods = Math.Max(_pendingCraftMinExplicitMods, targetExplicitModsReq);
                         await ForbiddenRitesSuite.Bot.UiEscapeGuard.SafeCloseUiAsync(
                             () => LokiPoe.InGameState.AtlasUi.IsOpened, 250, 2, "MapDeviceTask.CloseAtlasBeforeCraft");
                         _mapDeviceOperationSw.Reset();
@@ -978,6 +1004,8 @@ namespace ForbiddenRitesSuite.Bot
                         return true;
                     }
 
+                    _pendingCraftWantRareWaystone = false;
+                    _pendingCraftMinExplicitMods = 0;
                     _craftedWaystoneIds.Add(waystone.LocalId);
                     if (await EnsureInventoryUiOpenAsync())
                     {
@@ -1022,7 +1050,7 @@ namespace ForbiddenRitesSuite.Bot
 
                         if (wantRareWaystone)
                         {
-                            int reqRegalMin = needsExplicitUpgrade ? 1 : 4;
+                            int reqRegalMin = needsExplicitUpgrade ? 1 : 3;
                             var liveRegal = mainCtrl?.Inventory?.Items?.FirstOrDefault(i => i != null && i.IsValid &&
                                 string.Equals(i.Name, "Regal Orb", StringComparison.OrdinalIgnoreCase) && i.StackCount >= reqRegalMin);
                             var postAugMagicWs = mainCtrl?.Inventory?.Items?.FirstOrDefault(i => i != null && i.IsValid &&
@@ -1041,7 +1069,7 @@ namespace ForbiddenRitesSuite.Bot
                         if (wantSixModWaystone)
                         {
                             int maxSlams = needsExplicitUpgrade ? Math.Max(2, targetExplicitModsReq) : 2;
-                            int reqExaltMin = needsExplicitUpgrade ? 1 : 6;
+                            int reqExaltMin = needsExplicitUpgrade ? 1 : 5;
                             for (int exStep = 0; exStep < maxSlams; exStep++)
                             {
                                 var liveExalt = mainCtrl?.Inventory?.Items?.FirstOrDefault(i => i != null && i.IsValid &&
@@ -1104,6 +1132,8 @@ namespace ForbiddenRitesSuite.Bot
                 _mapDeviceOperationSw.Reset();
                 _pannedAtlasThisOpen = false;
                 _activeNodeMinExplicitMods = 0;
+            _pendingCraftWantRareWaystone = false;
+            _pendingCraftMinExplicitMods = 0;
                 TownVendorAndStashTask.RequestEndgameSustainPass("UnderModdedWaystoneForExplicitGate");
                 return false;
             }
@@ -1300,6 +1330,8 @@ namespace ForbiddenRitesSuite.Bot
                         _activeNodeIsTower = false;
                         _activeNodeMinTier = 1;
                         _activeNodeMinExplicitMods = 0;
+            _pendingCraftWantRareWaystone = false;
+            _pendingCraftMinExplicitMods = 0;
                         _slotAttemptsOnActiveNode = 0;
                         _traverseAttemptsOnActiveNode = 0;
                     }
@@ -1382,6 +1414,8 @@ namespace ForbiddenRitesSuite.Bot
                         _mapDeviceOperationSw.Reset();
                         _pannedAtlasThisOpen = false;
                         _activeNodeMinExplicitMods = 0;
+            _pendingCraftWantRareWaystone = false;
+            _pendingCraftMinExplicitMods = 0;
                         TownVendorAndStashTask.RequestEndgameSustainPass("NoIdentifiedWaystoneForSlot");
                         return false;
                     }
@@ -1514,6 +1548,8 @@ namespace ForbiddenRitesSuite.Bot
                     _slotAttemptsOnActiveNode = 0;
                     _activeNodeMinTier = 1;
                     _activeNodeMinExplicitMods = 0;
+            _pendingCraftWantRareWaystone = false;
+            _pendingCraftMinExplicitMods = 0;
                     _mapDeviceOperationSw.Reset();
                     _pannedAtlasThisOpen = false;
                     _hildaAllocAttemptedThisOpen = false;
@@ -1556,6 +1592,8 @@ namespace ForbiddenRitesSuite.Bot
                     _activeMapAreaName = null;
                     _activeNodeMinTier = 1;
                     _activeNodeMinExplicitMods = 0;
+            _pendingCraftWantRareWaystone = false;
+            _pendingCraftMinExplicitMods = 0;
                     if (wasActiveMapCompleted)
                     {
                         foreach (int pid in preTraversePortalIds)
@@ -1590,6 +1628,8 @@ namespace ForbiddenRitesSuite.Bot
                         MarkNodeFailed(_activeNodeCoord, $"TraverseFailed({travRes})");
                     _activeNodeMinTier = 1;
                     _activeNodeMinExplicitMods = 0;
+            _pendingCraftWantRareWaystone = false;
+            _pendingCraftMinExplicitMods = 0;
                     _traverseAttemptsOnActiveNode = 0;
                     await ForbiddenRitesSuite.Bot.UiEscapeGuard.SafeCloseUiAsync(
                         () => LokiPoe.InGameState.AtlasUi.IsOpened, 250, 2, "MapDeviceTask.TraverseFailedReset");
@@ -1690,6 +1730,9 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
+            Log.InfoFormat("[MapDeviceTask] Atlas Goal: {0} (prioritizeTower={1}, maxWsTier={2}).",
+                AtlasProgressionService.CurrentAtlasGoalSummary, prioritizeTower, maxWsTier);
+
             // Prioritize Rite of the Nameless / Crux of Nothingness 5-map chain when active and target is non-quest/non-tower
             try
             {
@@ -1769,6 +1812,8 @@ namespace ForbiddenRitesSuite.Bot
                     _activeNodeIsTower = false;
                     _activeNodeMinTier = 1;
                     _activeNodeMinExplicitMods = 0;
+            _pendingCraftWantRareWaystone = false;
+            _pendingCraftMinExplicitMods = 0;
                     return true;
                 }
             }
@@ -1786,6 +1831,8 @@ namespace ForbiddenRitesSuite.Bot
                 _activeNodeIsTower = false;
                 _activeNodeMinTier = 1;
                 _activeNodeMinExplicitMods = 0;
+            _pendingCraftWantRareWaystone = false;
+            _pendingCraftMinExplicitMods = 0;
                 return true;
             }
 

@@ -103,7 +103,7 @@ namespace ForbiddenRitesSuite.Bot
                     return true;
                 }
                 _noHideoutTooltipAtMapCount[targetHub] = AtlasProgressionService.CompletedMapsSessionCount;
-                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.AtlasUi.IsOpened, 250, 2, "EndgameHubUnlockTask.AtlasClose");
+                // Keep AtlasUi open so MapDeviceTask can immediately launch a map without bouncing Escape -> Interact.
                 return false;
             }
 
@@ -384,7 +384,7 @@ namespace ForbiddenRitesSuite.Bot
                     if (_attemptedHubs.Contains(c.Hub))
                         continue;
                     if (_noHideoutTooltipAtMapCount.TryGetValue(c.Hub, out int cachedAtMap) &&
-                        cachedAtMap >= AtlasProgressionService.CompletedMapsSessionCount)
+                        (AtlasProgressionService.CompletedMapsSessionCount - cachedAtMap) < 5)
                     {
                         continue;
                     }

@@ -52,6 +52,7 @@ namespace ForbiddenRitesSuite.Bot
         private bool _sawBossDropsMaterialized;
         private bool _bossDropsSettled;
         private readonly Stopwatch _portalCooldownSw = new Stopwatch();
+        private readonly Stopwatch _portalClearHostilesSw = new Stopwatch();
         private readonly Stopwatch _mapContentHoldLogSw = new Stopwatch();
         private readonly Stopwatch _mapContentHoldDurationSw = new Stopwatch();
         private readonly Stopwatch _frontierExhaustedHoldSw = new Stopwatch();
@@ -61,6 +62,10 @@ namespace ForbiddenRitesSuite.Bot
         private uint _frontierExhaustedReleaseLoggedHash;
         private uint _silentExitTimeoutLoggedHash;
         private int _portalCastFailCount;
+        private static uint _postBossAreaHash;
+
+        public static void MarkPostBossAreaForTests(uint areaHash) => _postBossAreaHash = areaHash;
+        public static bool IsPostBossInArea(uint areaHash) => areaHash != 0 && _postBossAreaHash == areaHash;
 
         public string Name => "EndgameMapTask";
         public string Description => "Executes endgame map >=90% clearing, boss tracking, Precursor Beacon guard, Delirium finish, and clean portal exit.";
@@ -96,6 +101,7 @@ namespace ForbiddenRitesSuite.Bot
             _sawBossDropsMaterialized = false;
             _bossDropsSettled = false;
             _portalCooldownSw.Reset();
+            _portalClearHostilesSw.Reset();
             _mapContentHoldDurationSw.Reset();
             _mapContentHoldLogSw.Reset();
             _mapContentHoldTimeoutLoggedHash = 0;
@@ -194,6 +200,11 @@ namespace ForbiddenRitesSuite.Bot
             {
                 return false;
             }
+        }
+
+        public static bool ShouldAbortPortalWaitOnDamage(int startHp, int startEs, int curHp, int curEs)
+        {
+            return (startEs > 0 && curEs < startEs - 150) || (startHp > 0 && curHp < startHp - 50);
         }
 
         public static bool IsCurrentAreaAbyss()
@@ -378,6 +389,7 @@ namespace ForbiddenRitesSuite.Bot
                 _sawBossDropsMaterialized = false;
                 _bossDropsSettled = false;
                 _portalCooldownSw.Reset();
+            _portalClearHostilesSw.Reset();
                 _mapContentHoldDurationSw.Reset();
                 _deliriumFinishAttemptCount = 0;
                 _deliriumFinishAttemptHash = currentHash;
@@ -472,7 +484,7 @@ namespace ForbiddenRitesSuite.Bot
                     }
                     else
                     {
-                        bool deliriumBossRush = AtlasProgressionService.IsBossRushSprintActive();
+                        bool deliriumBossRush = AtlasProgressionService.IsTimedDeliriumMirrorSprintActive();
                         bool hasNearbyLootOrPoi35 = !deliriumBossRush && (
                             LokiPoe.ObjectManager.GetObjectsByType<WorldItem>()
                                 .Any(w => w != null && w.IsValid && w.IsTargetable &&
@@ -529,6 +541,7 @@ namespace ForbiddenRitesSuite.Bot
                     _bossKillSettleSw.Restart();
                     _sawBossDropsMaterialized = false;
                     _bossDropsSettled = false;
+                    _postBossAreaHash = currentHash;
                     Log.InfoFormat("[EndgameMapTask] Unique map boss defeated in '{0}' — holding 4.8s at {1} for delayed boss loot fountain.",
                         area.Name, _lastBossPos);
                 }
@@ -548,7 +561,8 @@ namespace ForbiddenRitesSuite.Bot
             {
                 bool bossDropsMaterialized = LokiPoe.ObjectManager.GetObjectsByType<WorldItem>()
                     .Any(w => w != null && w.IsValid && w.IsTargetable && w.Distance <= 55f &&
-                              (w.HasVisibleHighlightLabel || LootAndInteractTask.IsAlwaysLootableEvenWhenLabelHidden(w.Item)));
+                              (w.HasVisibleHighlightLabel || LootAndInteractTask.IsAlwaysLootableEvenWhenLabelHidden(w.Item)) &&
+                              LootAndInteractTask.ShouldPickUpItem(w.Item, ForbiddenRitesSettings.Instance));
                 if (bossDropsMaterialized)
                 {
                     _sawBossDropsMaterialized = true;
@@ -664,7 +678,10 @@ namespace ForbiddenRitesSuite.Bot
                     if (qs != null && qs.TryGetValue("EndgameQuestInvestigateTower", out var qEntry) &&
                         qEntry.Value != null &&
                         ((qEntry.Value.QuestStateText ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase) ||
-                         qEntry.Value.Id == 146 || qEntry.Value.Id == 255))
+                         qEntry.Value.Id == 146 || qEntry.Value.Id == 255) &&
+                        !LokiPoe.ObjectManager.GetObjectsByType<Npc>().Any(n =>
+                            n != null && n.IsValid && n.IsTargetable && n.HasNpcFloatingIcon && n.Distance <= 95f &&
+                            (n.Name ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase)))
                     {
                         precursorTowerQuestDone = true;
                     }
@@ -819,6 +836,11 @@ namespace ForbiddenRitesSuite.Bot
                                (o.Name ?? string.Empty).Contains("Precursor Beacon", StringComparison.OrdinalIgnoreCase) ||
                                (o.Name ?? string.Empty).Contains("Precursor Relay", StringComparison.OrdinalIgnoreCase)));
 
+                bool hasNearbyQuestDoryani = AtlasProgressionService.IsPrecursorTowerOrFortressArea(area.Id, area.Name) &&
+                    LokiPoe.ObjectManager.GetObjectsByType<Npc>()
+                        .Any(n => n != null && n.IsValid && n.IsTargetable && n.HasNpcFloatingIcon && n.Distance <= 95f &&
+                                  (n.Name ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase));
+
                 bool hasNearbyVisibleLoot = LootAndInteractTask.HasNearbyLootableWorldItem(60f);
 
                 bool hasUninspectedRitual = LootAndInteractTask.HasUninspectedRitualFavorsReady(currentHash);
@@ -844,6 +866,7 @@ namespace ForbiddenRitesSuite.Bot
 
                 string exitHoldReason = hasNearbyRareOrBoss ? "NearbyRareOrBoss"
                     : hasUnactivatedTowerBeacon ? "UnactivatedTowerBeacon"
+                    : hasNearbyQuestDoryani ? "QuestDoryaniDialog"
                     : hasNearbyVisibleLoot ? "NearbyVisibleLoot"
                     : hasUninspectedRitual ? "UninspectedRitualFavors"
                     : hasNearbyUnfinishedPoi ? "NearbyUnfinishedPoi"
@@ -854,7 +877,8 @@ namespace ForbiddenRitesSuite.Bot
                     if (!_silentExitHoldSw.IsRunning)
                         _silentExitHoldSw.Start();
 
-                    long holdTimeoutMs = string.Equals(exitHoldReason, "UnactivatedTowerBeacon", StringComparison.Ordinal) ? 15000 : 10000;
+                    long holdTimeoutMs = (string.Equals(exitHoldReason, "UnactivatedTowerBeacon", StringComparison.Ordinal) ||
+                                          string.Equals(exitHoldReason, "QuestDoryaniDialog", StringComparison.Ordinal)) ? 15000 : 10000;
                     if (frontierExhausted && _silentExitHoldSw.ElapsedMilliseconds >= holdTimeoutMs)
                     {
                         if (_silentExitTimeoutLoggedHash != currentHash)
@@ -925,9 +949,51 @@ namespace ForbiddenRitesSuite.Bot
                     Log.InfoFormat("[EndgameMapTask] Map '{0}' completed (MonstersRemaining={1}/{2}, NativeComplete={3}) — taking Town Portal to Refuge.",
                         area.Name, monstersRemaining, _maxMonstersRemainingSeen, nativeIsMapCompleted);
                     await Coroutines.FinishCurrentAction(true);
+                    if (LootAndInteractTask.HasNearbyLootableWorldItem(95f))
+                    {
+                        Log.Info("[EndgameMapTask] Aborting Town Portal click — late lootable item(s) spawned within 95f during FinishCurrentAction.");
+                        return false;
+                    }
                     await Coroutines.InteractWith(portal, false);
                     await Coroutine.Sleep(700);
                     return true;
+                }
+
+                var blockingHostile = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                    .Where(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable && !m.IsHidden &&
+                                !m.CannotDie && !m.IsImprisoned && m.Distance <= 55f &&
+                                !ForbiddenRitesSuite.Routine.ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) &&
+                                !ForbiddenRitesSuite.Routine.ForbiddenRitesRoutine.IsDamageImmune(m))
+                    .OrderBy(m => m.Distance)
+                    .FirstOrDefault();
+                if (blockingHostile != null)
+                {
+                    if (!_portalClearHostilesSw.IsRunning)
+                        _portalClearHostilesSw.Restart();
+                    if (_portalClearHostilesSw.ElapsedMilliseconds < 12000)
+                    {
+                        return false; // Yield to CombatTask + FlaskAndDefenseTask to clear nearby attackers before casting Town Portal!
+                    }
+                    // Still blocked after 12s: sprint ~120f directly AWAY from the nearest hostile to find a safe portal spot
+                    Vector2i myPos = LokiPoe.MyPosition;
+                    float dx = myPos.X - blockingHostile.Position.X;
+                    float dy = myPos.Y - blockingHostile.Position.Y;
+                    float len = (float)Math.Sqrt(dx * dx + dy * dy);
+                    if (len < 1f) { dx = 1f; dy = 0f; len = 1f; }
+                    Vector2i fleeCand = new Vector2i(myPos.X + (int)(dx / len * 120f), myPos.Y + (int)(dy / len * 120f));
+                    Vector2i fleeWalk = ExilePather.IsWalkable(fleeCand) ? fleeCand : ExilePather.FastWalkablePositionFor(fleeCand, 45, true);
+                    if (fleeWalk != Vector2i.Zero && fleeWalk.Distance(myPos) >= 25f)
+                    {
+                        Log.InfoFormat("[EndgameMapTask] Evacuating away from '{0}' ({1:F0}f) {2} -> {3} before casting Town Portal.",
+                            blockingHostile.Name, blockingHostile.Distance, myPos, fleeWalk);
+                        PlayerMoverManager.Current?.MoveTowards(fleeWalk);
+                        await Coroutine.Sleep(350);
+                        return true;
+                    }
+                }
+                else
+                {
+                    _portalClearHostilesSw.Reset();
                 }
 
                 if (!_portalCooldownSw.IsRunning || _portalCooldownSw.ElapsedMilliseconds >= 5000)
@@ -942,6 +1008,8 @@ namespace ForbiddenRitesSuite.Bot
                     LokiPoe.ProcessHookManager.ClearAllKeyStates();
                     await Coroutines.FinishCurrentAction(true);
                     await Coroutine.Sleep(150);
+                    int portalStartHp = LokiPoe.Me?.Health ?? 0;
+                    int portalStartEs = LokiPoe.Me?.EnergyShield ?? 0;
                     LokiPoe.InGameState.OpenPortal();
 
                     Portal spawnedMapPortal = null;
@@ -950,12 +1018,23 @@ namespace ForbiddenRitesSuite.Bot
                         await Coroutine.Sleep(200);
                         if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead)
                             return true;
+                        int curHp = LokiPoe.Me.Health;
+                        int curEs = LokiPoe.Me.EnergyShield;
+                        if (ShouldAbortPortalWaitOnDamage(portalStartHp, portalStartEs, curHp, curEs))
+                        {
+                            Log.InfoFormat("[EndgameMapTask] Aborting Town Portal channel wait — took damage (HP {0}->{1}, ES {2}->{3}); yielding to combat/defense.",
+                                portalStartHp, curHp, portalStartEs, curEs);
+                            return false;
+                        }
                         spawnedMapPortal = LokiPoe.ObjectManager.GetObjectsByType<Portal>()
                             .Where(p => p != null && p.IsValid && p.IsTargetable && p.Distance <= 40f)
                             .OrderBy(p => p.Distance)
                             .FirstOrDefault();
                         if (spawnedMapPortal != null)
+                        {
+                            _portalClearHostilesSw.Reset();
                             break;
+                        }
                     }
 
                     if (spawnedMapPortal != null && spawnedMapPortal.Distance <= 16f)
@@ -1133,6 +1212,8 @@ namespace ForbiddenRitesSuite.Bot
             if (shouldLatchAreaHash)
             {
                 _deliriumFinishedAreaHash = currentHash;
+                MapSessionStateStore.RecordDeliriumFinished(currentHash);
+                AtlasProgressionService.MarkDeliriumTimedOut(currentHash);
                 Log.WarnFormat("[EndgameMapTask] Delirium encounter remained active after {0}/{1} end attempts — latching area finish guard to prevent exit deadlock.",
                     _deliriumFinishAttemptCount, MaxDeliriumFinishAttempts);
                 return false;

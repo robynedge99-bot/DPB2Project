@@ -172,6 +172,18 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        public static Vector2i ComputePoiPatrolWaypoint(Vector2i anchorCenter, float radius, int stepIndex)
+        {
+            int r = (int)Math.Round(Math.Max(12f, radius));
+            return (stepIndex & 3) switch
+            {
+                0 => new Vector2i(anchorCenter.X + r, anchorCenter.Y),
+                1 => new Vector2i(anchorCenter.X, anchorCenter.Y - r),
+                2 => new Vector2i(anchorCenter.X - r, anchorCenter.Y),
+                _ => new Vector2i(anchorCenter.X, anchorCenter.Y + r)
+            };
+        }
+
         public static bool IsFrontierExhaustedForCurrentArea => _activeInstance?._frontierExhaustedForCurrentArea ?? false;
 
         public static void NotifyExternalTaskActive()
@@ -708,7 +720,8 @@ namespace ForbiddenRitesSuite.Bot
 
                     float dist = m.Distance;
                     if (!hasNearbyHostiles && m.IsTargetable && dist <= 55f &&
-                        !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) && !ForbiddenRitesRoutine.IsDamageImmune(m))
+                        !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) && !ForbiddenRitesRoutine.IsDamageImmune(m) &&
+                        !ForbiddenRitesRoutine.IsTargetBlacklisted(m.Id))
                     {
                         hasNearbyHostiles = true;
                     }
@@ -738,6 +751,90 @@ namespace ForbiddenRitesSuite.Bot
                                             (boss.IsHostile || boss.Health < boss.MaxHealth))
                 : null;
             bool activeBossNearby = activeBoss != null || sealedBoss != null;
+            bool sealedByBossArenaBlocker = closedBossSpikeGate || LokiPoe.ObjectManager.Objects
+                .Any(o => o != null && o.IsValid && o.Distance <= 90f &&
+                          o.Metadata != null &&
+                          (o.Metadata.Contains("BossArenaBlocker", StringComparison.OrdinalIgnoreCase) ||
+                           o.Metadata.Contains("BossForceFieldDoorVisuals", StringComparison.OrdinalIgnoreCase)));
+            bool hasDeadUniqueInArena = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                .Any(m => m != null && m.IsValid && m.Rarity == Rarity.Unique && (m.IsDead || m.Health <= 0) && m.Distance <= 350f);
+            uint curAreaHashForArena = LokiPoe.LocalData.AreaHash;
+            bool postBossAlreadyKilled = EndgameMapTask.IsPostBossInArea(curAreaHashForArena);
+            if (_bossArenaIconSteerHash != curAreaHashForArena)
+            {
+                _bossArenaIconSteerHash = curAreaHashForArena;
+                _bossArenaIconSteerSuppressed = false;
+                _bossArenaIconSteerTotalSw.Reset();
+            }
+            if (activeBoss != null || sealedBoss != null)
+            {
+                _bossArenaIconSteerTotalSw.Reset();
+                _bossArenaIconSteerSuppressed = false;
+            }
+            if (sealedByBossArenaBlocker && activeBoss == null && sealedBoss == null &&
+                !hasDeadUniqueInArena && !postBossAlreadyKilled && !_bossArenaIconSteerSuppressed)
+            {
+                if (_bossArenaIconSteerTotalSw.IsRunning && _bossArenaIconSteerTotalSw.ElapsedMilliseconds >= 12000)
+                {
+                    _bossArenaIconSteerSuppressed = true;
+                    Log.WarnFormat("[ZoneExplorerTask] Sealed BossArenaBlocker UniqueMonsterAlive steer timed out (>=12s) with no live boss; suppressing stale icon for AreaHash=0x{0:X8}.",
+                        curAreaHashForArena);
+                }
+                else
+                {
+                    var aliveBossIcon = LokiPoe.InstanceInfo.MinimapIcons
+                        ?.Where(mi => mi != null && mi.MinimapIcon != null &&
+                                      string.Equals(mi.MinimapIcon.Name, "UniqueMonsterAlive", StringComparison.OrdinalIgnoreCase) &&
+                                      mi.LastSeenPosition != Vector2i.Zero &&
+                                      mi.LastSeenPosition.Distance(myPos) > 15f &&
+                                      mi.LastSeenPosition.Distance(myPos) <= 350f)
+                        .OrderBy(mi => mi.LastSeenPosition.Distance(myPos))
+                        .FirstOrDefault();
+                    if (aliveBossIcon != null && PlayerMoverManager.Current != null)
+                    {
+                        if (!_bossArenaIconSteerTotalSw.IsRunning)
+                            _bossArenaIconSteerTotalSw.Restart();
+                        var bossIconPos = aliveBossIcon.LastSeenPosition;
+                        if (!_lastBossArenaIconSteerSw.IsRunning || _lastBossArenaIconSteerSw.ElapsedMilliseconds >= 1500)
+                        {
+                            _lastBossArenaIconSteerSw.Restart();
+                            Log.InfoFormat("[ZoneExplorerTask] Sealed inside BossArenaBlocker with no local boss entity; steering toward UniqueMonsterAlive @ {0} (dist={1:F0}f).",
+                                bossIconPos, bossIconPos.Distance(myPos));
+                        }
+                        if (PlayerMoverManager.Current.MoveTowards(bossIconPos))
+                        {
+                            await Coroutine.Sleep(150);
+                            return true;
+                        }
+                    }
+                    else if (PlayerMoverManager.Current != null)
+                    {
+                        // No UniqueMonsterAlive icon yet inside a sealed/boss arena — patrol around BossArenaMiddle /
+                        // BossLeaguePrecursorBeacon to wake/trigger the boss spawn instead of standing still.
+                        var arenaCenterObj = LokiPoe.ObjectManager.Objects
+                            .FirstOrDefault(o => o != null && o.IsValid && o.Distance <= 140f &&
+                                                 o.Metadata != null &&
+                                                 (o.Metadata.Contains("BossArenaMiddle", StringComparison.OrdinalIgnoreCase) ||
+                                                  o.Metadata.Contains("BossLeaguePrecursorBeacon", StringComparison.OrdinalIgnoreCase)));
+                        if (arenaCenterObj != null)
+                        {
+                            if (!_bossArenaIconSteerTotalSw.IsRunning)
+                                _bossArenaIconSteerTotalSw.Restart();
+                            int patrolIdx = (int)((_exploreEpochSw.ElapsedMilliseconds / 1800L) & 3);
+                            Vector2i rawPatrol = ComputePoiPatrolWaypoint(arenaCenterObj.Position, 38f, patrolIdx);
+                            Vector2i patrolWalk = ExilePather.IsWalkable(rawPatrol)
+                                ? rawPatrol
+                                : ExilePather.FastWalkablePositionFor(rawPatrol, 20, true);
+                            if (patrolWalk != Vector2i.Zero && myPos.Distance(patrolWalk) > 12f)
+                            {
+                                PlayerMoverManager.Current.MoveTowards(patrolWalk);
+                                await Coroutine.Sleep(150);
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
             bool pinnedAgainstClosedBarrier = closedBossSpikeGate && LokiPoe.ObjectManager.GetObjectsByType<TriggerableBlockage>()
                 .Any(b => b != null && b.IsValid && !b.IsOpened && !b.IsTargetable && b.Distance <= 25f &&
                           b.Metadata != null &&
@@ -895,12 +992,13 @@ namespace ForbiddenRitesSuite.Bot
                         ? 140f
                         : (activeAbyssAnchor != Vector2i.Zero
                             ? 110f
-                            : (activeRuneshapeEncounter ? ExpeditionRuneshapeTask.ClassicWaveHostileClearRadius : (activeRitualHold ? 110f : 85f)));
+                            : (activeRuneshapeEncounter ? ExpeditionRuneshapeTask.ClassicWaveHostileClearRadius : (activeStrongboxEncounter ? 130f : (activeRitualHold ? 110f : 85f))));
                     float holdBand = activeBreachAnchor != Vector2i.Zero && !activeRuneshapeEncounter && !activeEssenceEncounter
                         ? 42f
                         : (activeAbyssAnchor != Vector2i.Zero && !activeRuneshapeEncounter && !activeEssenceEncounter ? 32f : 25f);
                     var straggler = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
-                        .Where(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable && !m.IsHidden &&
+                        .Where(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable &&
+                                    (!m.IsHidden || (activeStrongboxEncounter && m.Position.Distance(anchorCenter) <= 95f)) &&
                                     !m.CannotDie && !m.IsImprisoned &&
                                     m.Position.Distance(anchorCenter) <= stragglerRadius &&
                                     !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) && !ForbiddenRitesRoutine.IsDamageImmune(m))
@@ -912,6 +1010,23 @@ namespace ForbiddenRitesSuite.Bot
                         PlayerMoverManager.Current.MoveTowards(anchorTarget);
                         await Coroutine.Sleep(40);
                         return true;
+                    }
+                    // Instead of standing idle (NoTasksRan) inside holdBand while waiting on a POI,
+                    // patrol a 4-point ring around anchorCenter to pull/unburrow/clear any remaining mobs.
+                    if (straggler == null && anchorCenter != Vector2i.Zero && PlayerMoverManager.Current != null)
+                    {
+                        float patrolRadius = Math.Clamp(holdBand + 14f, 32f, 48f);
+                        int patrolIdx = (int)((_exploreEpochSw.ElapsedMilliseconds / 1800L) & 3);
+                        Vector2i rawPatrol = ComputePoiPatrolWaypoint(anchorCenter, patrolRadius, patrolIdx);
+                        Vector2i patrolWalk = ExilePather.IsWalkable(rawPatrol)
+                            ? rawPatrol
+                            : ExilePather.FastWalkablePositionFor(rawPatrol, 20, true);
+                        if (patrolWalk != Vector2i.Zero && myPos.Distance(patrolWalk) > 12f)
+                        {
+                            PlayerMoverManager.Current.MoveTowards(patrolWalk);
+                            await Coroutine.Sleep(60);
+                            return true;
+                        }
                     }
                 }
                 if (!hasNearbyHostiles && !activeBossNearby)
@@ -945,6 +1060,7 @@ namespace ForbiddenRitesSuite.Bot
                     }
 
                     if (ExpeditionRuneshapeTask.IsClassicPostDetonationWaveActive(LokiPoe.LocalData.AreaHash, myPos, out _) ||
+                        activeStrongboxEncounter ||
                         activeBreachAnchor != Vector2i.Zero ||
                         activeRitualHold)
                     {
@@ -2949,7 +3065,7 @@ namespace ForbiddenRitesSuite.Bot
 
             bool isAtlasOrDeliriumBossRush = inEndgameMapZone &&
                 (AtlasProgressionService.IsActiveNodeTravelBossRush || AtlasProgressionService.IsTimedDeliriumMirrorSprintActive());
-            bool deliriumBossRush = inEndgameMapZone && AtlasProgressionService.IsBossRushSprintActive();
+            bool deliriumBossRush = inEndgameMapZone && AtlasProgressionService.IsTimedDeliriumMirrorSprintActive();
             if (isAtlasOrDeliriumBossRush)
                 SetBossBeelineActive(true);
             if (deliriumBossRush && _deliriumBossRushRebuiltHash != currentHash)

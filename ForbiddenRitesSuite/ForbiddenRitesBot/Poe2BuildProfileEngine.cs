@@ -839,6 +839,12 @@ namespace ForbiddenRitesSuite.Bot
             {
                 return normVal * MaxWeight("AlliesInPresenceDamage", "PresenceDamage");
             }
+            if (kName.Contains("Wither", StringComparison.OrdinalIgnoreCase) &&
+                (kName.Contains("Magnitude", StringComparison.OrdinalIgnoreCase) ||
+                 kName.Contains("Effect", StringComparison.OrdinalIgnoreCase)))
+            {
+                return normVal * MaxWeight("WitheredMagnitude", "WitherMagnitude", "DamageOverTime");
+            }
 
             // 6. Guard EnergyShield against Recharge/Delay/Bypass non-pool stats
             bool isEsNonPoolStat = kName.Contains("EnergyShield", StringComparison.OrdinalIgnoreCase) &&

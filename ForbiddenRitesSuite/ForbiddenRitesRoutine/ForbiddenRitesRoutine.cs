@@ -50,6 +50,7 @@ namespace ForbiddenRitesSuite.Routine
         private bool _autoDeployDarkEffigy = true;
         private bool _autoCurseRaresAndBosses = true;
         private bool _skipIsolatedWhiteStragglersOnXpPace = true;
+        private bool _enableDotAndDashMapClear = true;
 
         // Totem & Ritual Sustain Logic
         private bool _sustainTotemsInRituals = true;
@@ -105,6 +106,13 @@ namespace ForbiddenRitesSuite.Routine
         {
             get => _autoSummonUnearth;
             set { if (_autoSummonUnearth != value) { _autoSummonUnearth = value; NotifyPropertyChanged(() => AutoSummonUnearth); } }
+        }
+
+        [DefaultValue(true)]
+        public bool EnableDotAndDashMapClear
+        {
+            get => _enableDotAndDashMapClear;
+            set { if (_enableDotAndDashMapClear != value) { _enableDotAndDashMapClear = value; NotifyPropertyChanged(() => EnableDotAndDashMapClear); } }
         }
 
         [DefaultValue(true)]
@@ -637,15 +645,25 @@ namespace ForbiddenRitesSuite.Routine
                 }
                 if (safeSpot != Vector2i.Zero && !IsSafeFromViperSpearWall(safeSpot))
                     safeSpot = Vector2i.Zero;
-                bool shouldDodgeHazard = urgentExplosion ||
+                bool healthyNonCiPools = !isCiHazard && !hasActiveBeamOrGroundDegen && LokiPoe.Me.HealthPercent >= 75f &&
+                    (LokiPoe.Me.EnergyShieldMax <= 0 || LokiPoe.Me.EnergyShieldPercent >= 55f);
+                bool shouldDodgeHazard = (urgentExplosion && !healthyNonCiPools) ||
                     (hasActiveBeamOrGroundDegen && LokiPoe.Me.EnergyShieldMax > 0 && LokiPoe.Me.EnergyShieldPercent <= decayConfig.EnergyShieldEscapePercent) ||
                     (LokiPoe.Me.EnergyShieldMax > 0 && LokiPoe.Me.EnergyShieldPercent <= decayConfig.BlinkTriggerEsPercent) ||
                     (LokiPoe.Me.HealthPercent <= 55f && !hasHealthyEsBuffer);
-                // Keep non-urgent lingering ground-effect evasion at >=3500ms and urgent explosions >=1200ms so casts aren't starved.
-                long hazardCooldownMs = urgentExplosion ? 1200 : 3500;
-                if (safeSpot != Vector2i.Zero && nowMs - _lastHazardEscapeMs >= hazardCooldownMs)
+                // Keep non-urgent lingering ground-effect evasion at >=5000ms and urgent explosions >=2400ms (shared with FlaskAndDefenseTask) so casts aren't starved.
+                // Never hijack ZoneExplorerTask / cancel Spacebar Sprint for non-urgent ground effects while ES>=70% and HP>=75% with no active beam/degen/CI hazard.
+                bool needsNonUrgentStep = shouldDodgeHazard || urgentExplosion || hasActiveBeamOrGroundDegen || isCiHazard ||
+                    LokiPoe.Me.HealthPercent < 75f ||
+                    (LokiPoe.Me.EnergyShieldMax > 0 && LokiPoe.Me.EnergyShieldPercent < 70f);
+                long hazardCooldownMs = urgentExplosion ? 2400 : 5000;
+                if (safeSpot != Vector2i.Zero &&
+                    needsNonUrgentStep &&
+                    nowMs - _lastHazardEscapeMs >= hazardCooldownMs &&
+                    MsSinceLastSharedHazardEscape() >= hazardCooldownMs)
                 {
                     _lastHazardEscapeMs = nowMs;
+                    NotifySharedHazardEscape();
                     _consecutiveEscapes++;
                     if (shouldDodgeHazard)
                         Log.InfoFormat("[ForbiddenRitesRoutine] Evading ground hazard (urgent={0}, hp={1:F0}%) -> {2}", urgentExplosion, LokiPoe.Me.HealthPercent, safeSpot);
@@ -1643,13 +1661,15 @@ namespace ForbiddenRitesSuite.Routine
                             adaptiveRange,
                             allowNonEmergencyEscape);
                         bool criticalHpImminent = isChaosInoculation ? esPct <= decayConfig.BlinkTriggerEsPercent : (!esShieldsLowLife && hpPct <= 35f);
-                        bool canReKite = _castsSinceLastKite > 0 || ((criticalHpImminent || esBlinkOrDodgeTrigger) && closestHostile.Distance <= 12f && _consecutiveEscapes < 2);
+                        bool canReKite = _castsSinceLastKite >= 2 ||
+                            ((criticalHpImminent || esBlinkOrDodgeTrigger) && closestHostile.Distance <= 12f && _consecutiveEscapes < 2);
+                        long adaptiveCooldownMs = (hpPct >= 70f && (!isHybridOrCi || esPct >= 40f)) ? 2600 : 1500;
                         bool hasActiveSigil = IsSigilOfPowerActiveNear(myPos, nowMs, out Vector2i activeSigilPos);
                         Vector2i? sigilAnchor = hasActiveSigil ? activeSigilPos : (Vector2i?)null;
                         bool didAdaptiveEscapeMove = false;
                         if (canReKite &&
                             shouldEscapePack &&
-                            nowMs - _lastKiteMs >= 1500 &&
+                            nowMs - _lastKiteMs >= adaptiveCooldownMs &&
                             TryGetKitePosition(myPos, closestHostile.Position, 26, out Vector2i kiteSpot, hostiles, sigilAnchor))
                         {
                             _lastKiteMs = nowMs;
@@ -1662,7 +1682,8 @@ namespace ForbiddenRitesSuite.Routine
                                  (isChaosInoculation || hpPct <= 60f ||
                                   (esIsPrimaryPool && closeHostileCount >= 3 && closestHostile.Distance <= 12f) ||
                                   (esIsPrimaryPool && esPct <= 5f && closestHostile.Rarity >= Rarity.Rare && closestHostile.Distance <= 16f)));
-                            bool isTrueEmergency = _consecutiveEscapes < 2 &&
+                            bool healthyForWalkKite = hpPct >= 75f && (!isHybridOrCi || esPct >= 40f);
+                            bool isTrueEmergency = !healthyForWalkKite && _consecutiveEscapes < 2 &&
                                 (((!hybridHealthySingleTarget && effectiveHpPct <= 28f && (isChaosInoculation || hpPct <= 50f || closeHostileCount >= 3)) ||
                                   (lowEsEmergency && closestHostile.Distance <= 14f) ||
                                   (closestHostile.Distance <= 6f && closeHostileCount >= 4)));
@@ -1688,14 +1709,16 @@ namespace ForbiddenRitesSuite.Routine
                         // 3c. Lateral Wiggle Mode: dodge projectile volleys when taking >=3 hits in 2000ms or fighting >=2 enemies.
                         // Mutually exclusive with Adaptive Escape in the same tick so we never stack 130ms + 75ms movement sleeps.
                         // When standing inside an active Sigil of Power, stay inside the Sigil radius unless taking burst hits.
-                        if (ShouldAllowLateralWiggleInTick(
+                        if ((tookBurstHits || primaryTarget.Rarity >= Rarity.Rare) &&
+                            ShouldAllowLateralWiggleInTick(
                                 didAdaptiveEscapeMove,
                                 canReKite,
                                 tookBurstHits,
                                 hostiles.Count,
                                 forceAdaptiveEscape,
                                 nowMs,
-                                _lastWiggleMs) &&
+                                _lastWiggleMs,
+                                wiggleCooldownMs: 4000) &&
                             TryGetWigglePosition(myPos, primaryTarget.Position, 16, out Vector2i wiggleSpot, sigilAnchor) &&
                             (!hasActiveSigil || tookBurstHits || wiggleSpot.Distance(activeSigilPos) <= 24f))
                         {
@@ -2108,7 +2131,7 @@ namespace ForbiddenRitesSuite.Routine
             // 5a. Defensive Convalescence runs primarily in FlaskAndDefenseTask with shared Stopwatch + active-aura guard
             _profGapMs = profSw.ElapsedMilliseconds;
             // (and backup check in 3d) so routine ticks never double-burn Second Wind charges.
-            int slotFallback = FindUsableSkillSlot("Chaos Bolt", "Soulrend", "GenericProjectileSpell", "Bonestorm", "Hexblast", "Fireball", "Spark", "Ember Fusillade", "Power Siphon", "Attack", "Default Attack", "Punch", "Melee");
+            int slotFallback = FindUsableSkillSlot("Chaos Bolt", "GenericProjectileSpell", "Bonestorm", "Hexblast", "Fireball", "Spark", "Ember Fusillade", "Power Siphon", "Attack", "Default Attack", "Punch", "Melee");
             if (slotFallback == -1)
                 slotFallback = FindAnyOffensiveSlot();
 
@@ -2222,7 +2245,7 @@ namespace ForbiddenRitesSuite.Routine
             if (slotDarkEffigy != -1 && (slotSoulExtraction != -1 || slotSoulrend != -1) && primaryTarget.Rarity >= Rarity.Rare)
             {
                 int singleTargetDesiredEffigies = totemCap >= 2 ? Math.Min(totemCap, 2) : 1;
-                long singleTargetEffigyCooldown = activeEffigyCount > 0 ? 900 : 1200;
+                long singleTargetEffigyCooldown = activeEffigyCount > 0 ? 4500 : 6000;
                 if (ShouldOpenSingleTargetWithDarkEffigy(
                         settings.AutoDeployDarkEffigy,
                         slotDarkEffigy,
@@ -2257,7 +2280,7 @@ namespace ForbiddenRitesSuite.Routine
             bool bossHasEdAura = HasMonsterAura(primaryTarget, "essence_drain", "Essence Drain");
             if (preferEdFirst && slotEssenceDrain != -1 && primaryTarget.Rarity >= Rarity.Rare && primaryAimDist <= effectiveCastRange &&
                 !bossHasEdAura &&
-                (!_essDrainAppliedAtMs.TryGetValue(primaryTarget.Id, out long bossEdMs) || nowMs - bossEdMs >= 2200))
+                (!_essDrainAppliedAtMs.TryGetValue(primaryTarget.Id, out long bossEdMs) || nowMs - bossEdMs >= 3400))
             {
                 bool edCastOk = (isOffNavmeshBoss && !hasMultiPartProxy)
                     ? await CastSkillOn(slotEssenceDrain, primaryTarget, true)
@@ -2307,8 +2330,15 @@ namespace ForbiddenRitesSuite.Routine
                 bossHasEdAura,
                 bossHasContagionAura,
                 LokiPoe.Me.ManaPercent);
+            bool skipDotAndDashContagion = ShouldSkipContagionForDotAndDash(
+                settings.EnableDotAndDashMapClear,
+                hasRareOrBoss,
+                hostiles.Count);
             long contagionRecastCooldown = hasRareOrBoss ? 6000 : 4500;
+            // Prevent back-to-back double Contagion casts (wait >=1500ms for Combo ED to follow up).
             bool allowContagionCast = !skipSoloBossContagion &&
+                                      !skipDotAndDashContagion &&
+                                      (nowMs - _lastAnyContagionMs >= 1500) &&
                                       (!packAlreadyContagioned ||
                                        (nowMs - _lastAnyContagionMs >= contagionRecastCooldown &&
                                         (hasRareOrBoss || LokiPoe.Me.ManaPercent >= 60f)));
@@ -2357,12 +2387,23 @@ namespace ForbiddenRitesSuite.Routine
                 }
             }
 
-            // 8e. Ensure primaryTarget gets initial Essence Drain if not yet dotted (unless already in 0-mana Cull range)
+            // 8e. Ensure primaryTarget gets initial Essence Drain if not yet dotted (unless already in 0-mana Cull range or Dot-and-Dash pack already has both DoTs)
+            bool packHasEdDot = hostiles.Any(m =>
+                m.Distance <= 42f &&
+                (HasMonsterAura(m, "essence_drain", "Essence Drain") ||
+                 (_essDrainAppliedAtMs.TryGetValue(m.Id, out long packEdAt) && nowMs - packEdAt < 3500)));
+            bool suppressDotAndDashEd = ShouldSuppressExtraEdForDotAndDash(
+                settings.EnableDotAndDashMapClear,
+                hasRareOrBoss,
+                hostiles.Count,
+                packAlreadyContagioned,
+                packHasEdDot);
             bool inFreeCullRange = slotPowerSiphon != -1 && IsInCullRange(primaryTarget) &&
                                    (primaryTarget.Rarity >= Rarity.Magic || hostiles.Count == 1);
             long normEdCooldownMs = primaryTarget.Rarity >= Rarity.Rare ? 2200 : 3500;
             if (slotEssenceDrain != -1 &&
                 !inFreeCullRange &&
+                !suppressDotAndDashEd &&
                 primaryAimDist <= effectiveCastRange &&
                 !bossHasEdAura &&
                 (!_essDrainAppliedAtMs.TryGetValue(primaryTarget.Id, out long normEdMs) || nowMs - normEdMs >= normEdCooldownMs))
@@ -2380,7 +2421,9 @@ namespace ForbiddenRitesSuite.Routine
             }
 
             // 8e2. Profane Ritual (Corpse Priority): cast on nearby pack corpses BEFORE Unearth consumes them
+            // In Dot-and-Dash mode, skip Profane Ritual on pure Normal/Magic trash (keep for Rare/Unique/corpse setups).
             if (slotProfaneRitual != -1 &&
+                !ShouldSkipProfaneRitualForDotAndDash(settings.EnableDotAndDashMapClear, hasRareOrBoss) &&
                 hostiles.Count >= 1 &&
                 LokiPoe.Me.ManaPercent >= 30f &&
                 !IsDeliriumFogSprintActive &&
@@ -2419,7 +2462,7 @@ namespace ForbiddenRitesSuite.Routine
                 if (boneMinions < 6)
                 {
                     bool hasCluster = TryGetBestUnearthCorpseCluster(myPos, 42f, out Vector2i corpseClusterPos, out int corpseClusterCount);
-                    if (hasCluster && corpseClusterCount >= 1)
+                    if (hasCluster && corpseClusterCount >= 3)
                     {
                         if (await CastSkillAt(slotUnearth, corpseClusterPos, true))
                         {
@@ -2479,6 +2522,7 @@ namespace ForbiddenRitesSuite.Routine
                 ? HasMonsterAura(primaryTarget, "despair", "curse_chaos_weakness", "Despair", "enfeeble", "Enfeeble")
                 : HasMonsterAura(primaryTarget, "despair", "curse_chaos_weakness", "enfeeble", "temporal_chains", "curse_temporal_chains", "Despair", "Enfeeble", "Temporal Chains", "TemporalChains");
             if (curseLimit >= 1 && settings.AutoCurseRaresAndBosses && slotDespair != -1 && shouldCurseTarget && !alreadyPrimaryCursed &&
+                (primaryTarget.Rarity >= Rarity.Rare || packHasMagicOrHigher || packNearTarget >= 5 || isChaosResistant || isRegenOrEs) &&
                 !(isHybridOrCi && esPct <= 10f && closestHostile != null && closestHostile.Distance <= 18f))
             {
                 if (!_cursedAtMs.TryGetValue(primaryTarget.Id, out long cursedMs) || nowMs - cursedMs >= 7500)
@@ -2530,7 +2574,7 @@ namespace ForbiddenRitesSuite.Routine
             int desiredEffigies = (totemCap >= 2 && (hasEngageableRareOrBoss || isRitualActive)) ? Math.Min(totemCap, 2) : 1;
             long effigyCooldown = activeEffigyCount >= desiredEffigies
                 ? 9000
-                : (activeEffigyCount > 0 ? 900 : (isRitualActive ? 2500 : 4500));
+                : (activeEffigyCount > 0 ? 3500 : (isRitualActive ? 2500 : 4500));
             bool allowEffigyForPack = ShouldDeployDarkEffigyForPack(
                 settings.AutoDeployDarkEffigy,
                 hasEngageableRareOrBoss,
@@ -2558,7 +2602,7 @@ namespace ForbiddenRitesSuite.Routine
             if (slotProfaneRitual != -1 &&
                 (hasRareOrBoss || isDensePack) &&
                 LokiPoe.Me.ManaPercent >= 30f &&
-                nowMs - _lastProfaneRitualMs >= 4000)
+                nowMs - _lastProfaneRitualMs >= 6500)
             {
                 Vector2i ritualPos = Vector2i.Zero;
                 if (TryGetBestUnearthCorpseCluster(primaryAimPos, 28f, out Vector2i corpsePos, out _))
@@ -2582,14 +2626,15 @@ namespace ForbiddenRitesSuite.Routine
             }
 
             // 10c. Soul Extraction (Decay-Consume Burst): Rarity >= Rare, Decay active, ED active, Stopwatch >= 3500ms
-            // Never plant stationary for 650ms during The Beast's instant-kill laser, elemental rings, or pounces.
-            if (slotSoulExtraction != -1 && !isTheBeastTarget && primaryAimDist <= effectiveCastRange)
+            // Never plant stationary for 650ms during The Beast's instant-kill laser, elemental rings, or pounces,
+            // or when Soulrend (Rending Staff) is equipped and replaces Soul Extraction with safe ranged pierce.
+            if (slotSoulExtraction != -1 && slotSoulrend == -1 && !isTheBeastTarget && primaryAimDist <= effectiveCastRange)
             {
                 bool targetHasDecay = HasMonsterAura(primaryTarget, decayConfig.DecayAuraSubstrings.ToArray());
                 bool targetHasEd = bossHasEdAura ||
                     (_essDrainAppliedAtMs.TryGetValue(primaryTarget.Id, out long edRecentMs) && nowMs - edRecentMs < 4000);
-                long seElapsedMs = _soulExtractionBurstSw.IsRunning ? _soulExtractionBurstSw.ElapsedMilliseconds : 3500L;
-                if (ShouldCastSingleTargetSoulExtraction(primaryTarget.Rarity, targetHasDecay, targetHasEd, bossHasContagionAura, seElapsedMs, 3500, primaryAimDist))
+                long seElapsedMs = _soulExtractionBurstSw.IsRunning ? _soulExtractionBurstSw.ElapsedMilliseconds : 2200L;
+                if (ShouldCastSingleTargetSoulExtraction(primaryTarget.Rarity, targetHasDecay, targetHasEd, bossHasContagionAura, seElapsedMs, 2200, primaryAimDist))
                 {
                     bool seOk = await ChannelSoulExtractionAsync(slotSoulExtraction, primaryTarget, isOffNavmeshBoss && !hasMultiPartProxy, 650);
                     if (seOk)
@@ -2603,13 +2648,18 @@ namespace ForbiddenRitesSuite.Routine
                 }
             }
 
-            // 10d. Soulrend (Rending Staff Single-Target / DoT Weaver): DeadRabbit 1.0 rotation after Dark Effigy -> ED -> Contagion -> Despair -> Soul Extraction
+            // 10d. Soulrend (Rending Staff Decay-Consume Finisher): strictly Rare/Unique, requires active Decay + ramp window (>= 2200ms after ED landed)
+            // so we cash out accumulated Decay stacks instead of draining them every 450ms.
             if (slotSoulrend != -1 && primaryAimDist <= effectiveCastRange)
             {
-                bool targetHasEdForSoulrend = bossHasEdAura ||
-                    (_essDrainAppliedAtMs.TryGetValue(primaryTarget.Id, out long edSrMs) && nowMs - edSrMs < 4000);
-                long srElapsedMs = _soulrendCastSw.IsRunning ? _soulrendCastSw.ElapsedMilliseconds : 1200L;
-                if (ShouldCastSoulrend(slotSoulrend, primaryTarget.Rarity, targetHasEdForSoulrend, LokiPoe.Me.ManaPercent, srElapsedMs, 1200))
+                bool targetHasDecayForSr = HasMonsterAura(primaryTarget, decayConfig.DecayAuraSubstrings.ToArray());
+                bool edTracked = _essDrainAppliedAtMs.TryGetValue(primaryTarget.Id, out long edSrMs);
+                long edAgeMs = edTracked ? (nowMs - edSrMs) : -1L;
+                bool targetHasEdAndRamped = (bossHasEdAura && (!edTracked || edAgeMs >= 2200)) ||
+                                            (edTracked && edAgeMs >= 2200 && edAgeMs < 5500);
+                bool decayReadyForSoulrend = targetHasDecayForSr && targetHasEdAndRamped;
+                long srElapsedMs = _soulrendCastSw.IsRunning ? _soulrendCastSw.ElapsedMilliseconds : 2200L;
+                if (ShouldCastSoulrend(slotSoulrend, primaryTarget.Rarity, decayReadyForSoulrend, LokiPoe.Me.ManaPercent, srElapsedMs, 2200))
                 {
                     bool srOk = (isOffNavmeshBoss && !hasMultiPartProxy)
                         ? await CastSkillOn(slotSoulrend, primaryTarget, true)
@@ -2618,7 +2668,8 @@ namespace ForbiddenRitesSuite.Routine
                     {
                         RecordOffensiveCast();
                         _soulrendCastSw.Restart();
-                        Log.InfoFormat("[ForbiddenRitesRoutine] Cast Soulrend -> '{0}' ({1}).", primaryTarget.Name, primaryTarget.Rarity);
+                        Log.InfoFormat("[ForbiddenRitesRoutine] Cast Soulrend (Decay cash-out, edAge={0}ms) -> '{1}' ({2}).",
+                            edAgeMs, primaryTarget.Name, primaryTarget.Rarity);
                         return LogicResult.Provided;
                     }
                 }
@@ -2745,7 +2796,7 @@ namespace ForbiddenRitesSuite.Routine
                 if (boneMinions < 6)
                 {
                     bool hasCluster = TryGetBestUnearthCorpseCluster(myPos, 40f, out Vector2i corpseClusterPos, out int corpseClusterCount);
-                    bool shouldCastUnearth = (hasCluster && corpseClusterCount >= 1) ||
+                    bool shouldCastUnearth = (hasCluster && corpseClusterCount >= 3) ||
                         (slotEssenceDrain == -1 && slotContagion == -1 && slotSpark == -1 && slotBoneBlast == -1 && slotFallback == -1);
                     if (shouldCastUnearth)
                     {
@@ -2833,8 +2884,7 @@ namespace ForbiddenRitesSuite.Routine
                 }
             }
 
-            int freeFillerSlot = (slotSoulrend != -1 && LokiPoe.Me.ManaPercent >= 25f) ? slotSoulrend :
-                                 slotChaosBolt != -1 ? slotChaosBolt :
+            int freeFillerSlot = slotChaosBolt != -1 ? slotChaosBolt :
                                  slotPowerSiphon != -1 ? slotPowerSiphon :
                                  slotFallback;
 

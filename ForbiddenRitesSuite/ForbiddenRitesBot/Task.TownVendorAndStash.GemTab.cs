@@ -41,7 +41,7 @@ namespace ForbiddenRitesSuite.Bot
 
         public static void ClearFailedGemTabWithdrawCooldownsForTests() => _failedGemTabWithdrawUntilMs.Clear();
 
-        public static void RecordFailedGemTabWithdraw(string gemName, long? nowMsOverride = null, long cooldownMs = 300_000L)
+        public static void RecordFailedGemTabWithdraw(string gemName, long? nowMsOverride = null, long cooldownMs = 900_000L)
         {
             if (string.IsNullOrWhiteSpace(gemName)) return;
             long nowMs = nowMsOverride ?? _gemTabFailClock.ElapsedMilliseconds;
@@ -196,7 +196,7 @@ namespace ForbiddenRitesSuite.Bot
                 audit.SuboptimalHostSupportCount);
 
             var tabs = LokiPoe.InstanceInfo.StashTabs
-                .Where(t => t != null && !string.IsNullOrEmpty(t.DisplayName) &&
+                .Where(t => t != null && !t.IsGuild && !string.IsNullOrEmpty(t.DisplayName) &&
                             (t.TabType == InventoryTabType.Quad || t.TabType == InventoryTabType.Normal ||
                              t.TabType.ToString().Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
                              t.DisplayName.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
@@ -206,6 +206,15 @@ namespace ForbiddenRitesSuite.Bot
                                         t.DisplayName.Contains("Skill", StringComparison.OrdinalIgnoreCase))
                 .ThenByDescending(t => string.Equals(t.DisplayName, LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayName, StringComparison.OrdinalIgnoreCase))
                 .ToList();
+
+            // When a dedicated Gem affinity tab exists, restrict gem scanning to it instead of flipping across all 10+ Quad/Normal tabs.
+            var dedicatedGemTabs = tabs
+                .Where(t => t.TabType == InventoryTabType.Gem ||
+                            t.TabType.ToString().Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
+                            t.DisplayName.Contains("Gem", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (dedicatedGemTabs.Count > 0)
+                tabs = dedicatedGemTabs;
 
             var ownedOrSocketedGems = new HashSet<string>(EngraveUncutGemTask.GetSocketedGemNames(), StringComparer.OrdinalIgnoreCase);
             foreach (var bpGem in bpItems.Where(i => i != null && i.IsValid &&
@@ -302,13 +311,22 @@ namespace ForbiddenRitesSuite.Bot
                         .Where(i =>
                         {
                             string gn = i.FullName ?? i.Name ?? string.Empty;
+                            if (EngraveUncutGemTask.IsCutGemFailedToSocket(gn) ||
+                                EngraveUncutGemTask.IsCutGemFailedToSocket(i.Name))
+                                return false;
                             if (!EngraveUncutGemTask.PreferredSupportSkills.Any(s => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, s)))
                                 return false;
                             if (EngraveUncutGemTask.HasCompatibleOpenHostSocketForSupport(gn))
-                                return !ownedOrSocketedGems.Any(o => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(o, gn));
-                            return audit.HostSupportGaps.Any(g =>
-                                g.SuboptimalSocketIndex >= 0 &&
-                                EngraveUncutGemTask.GetSupportRankForHost(g.HostName, gn) < g.SuboptimalRank);
+                                return !ownedOrSocketedGems.Any(o =>
+                                    EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(o, gn) ||
+                                    (EngraveUncutGemTask.IsSameSupportFamily(o, gn) &&
+                                     EngraveUncutGemTask.ParseSupportTier(o) >= EngraveUncutGemTask.ParseSupportTier(gn)));
+                            return !ownedOrSocketedGems.Any(o =>
+                                       EngraveUncutGemTask.IsSameSupportFamily(o, gn) &&
+                                       EngraveUncutGemTask.ParseSupportTier(o) >= EngraveUncutGemTask.ParseSupportTier(gn)) &&
+                                   audit.HostSupportGaps.Any(g =>
+                                       g.SuboptimalSocketIndex >= 0 &&
+                                       EngraveUncutGemTask.GetSupportRankForHost(g.HostName, gn) < g.SuboptimalRank);
                         })
                         .OrderBy(i =>
                         {
@@ -412,6 +430,7 @@ namespace ForbiddenRitesSuite.Bot
         {
             public bool IsVisible { get; init; }
             public bool IsItemTransparent { get; init; }
+            public bool IsHighlightedByRegex { get; init; }
             public string Text { get; init; }
             public float Width { get; set; }
             public float Height { get; set; }
@@ -519,7 +538,31 @@ namespace ForbiddenRitesSuite.Bot
             return false;
         }
 
-        private static (GemTabUiNode Slot, Vector2i Pos) FindClickableSlotInItemsContainer(GemTabUiNode itemsCont, int maxWrapDepth = 2)
+        private static bool IsSlotRegexHighlighted(GemTabUiNode slot)
+        {
+            if (slot == null) return false;
+            if (slot.IsHighlightedByRegex) return true;
+            if (slot.Children != null)
+            {
+                for (int i = 0; i < slot.Children.Count; i++)
+                {
+                    if (slot.Children[i] != null && slot.Children[i].IsHighlightedByRegex)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsSlotTransparentAnywhere(GemTabUiNode slot)
+        {
+            if (slot == null) return true;
+            if (slot.IsItemTransparent) return true;
+            if (slot.Children != null && slot.Children.Count == 1 && slot.Children[0] != null)
+                return slot.Children[0].IsItemTransparent;
+            return false;
+        }
+
+        private static (GemTabUiNode Slot, Vector2i Pos) FindClickableSlotInItemsContainer(GemTabUiNode itemsCont, bool requireRegexHighlight = false, int maxWrapDepth = 2)
         {
             if (itemsCont == null || !itemsCont.IsVisible || itemsCont.Children == null || maxWrapDepth < 0)
                 return (null, default);
@@ -530,7 +573,7 @@ namespace ForbiddenRitesSuite.Bot
                 itemsCont.Children[0] != null && itemsCont.Children[0].IsVisible &&
                 itemsCont.Children[0].Children != null && itemsCont.Children[0].Children.Count > 0)
             {
-                var nested = FindClickableSlotInItemsContainer(itemsCont.Children[0], maxWrapDepth - 1);
+                var nested = FindClickableSlotInItemsContainer(itemsCont.Children[0], requireRegexHighlight, maxWrapDepth - 1);
                 if (nested.Slot != null)
                     return nested;
             }
@@ -538,15 +581,24 @@ namespace ForbiddenRitesSuite.Bot
             for (int i = 0; i < itemsCont.Children.Count; i++)
             {
                 var slot = itemsCont.Children[i];
-                if (slot == null || !slot.IsVisible || slot.IsItemTransparent)
+                if (slot == null || !slot.IsVisible)
                     continue;
+                if (requireRegexHighlight)
+                {
+                    if (!IsSlotRegexHighlighted(slot))
+                        continue;
+                }
+                else if (IsSlotTransparentAnywhere(slot))
+                {
+                    continue;
+                }
 
                 // Oversized row/panel wrappers (>140px) are never single gem icon slots (~50px); recurse into children.
                 if (slot.Width > 140f || slot.Height > 140f)
                 {
                     if (maxWrapDepth > 0 && slot.Children != null && slot.Children.Count > 0)
                     {
-                        var nested = FindClickableSlotInItemsContainer(slot, maxWrapDepth - 1);
+                        var nested = FindClickableSlotInItemsContainer(slot, requireRegexHighlight, maxWrapDepth - 1);
                         if (nested.Slot != null)
                             return nested;
                     }
@@ -566,6 +618,19 @@ namespace ForbiddenRitesSuite.Bot
             if (grid == null || !grid.IsVisible || grid.Children == null)
                 return (null, default);
 
+            // Pass 1: prefer PoE2 Element.IsHighlightedByRegex (handles Gem tab when IsItemTransparent stays false).
+            for (int i = 0; i < grid.Children.Count; i++)
+            {
+                if (!TryParseGemTabRow(grid.Children[i], out int rowLevel, out var itemsCont))
+                    continue;
+                if (targetUncutLevel > 0 && rowLevel != targetUncutLevel)
+                    continue;
+                var regexHit = FindClickableSlotInItemsContainer(itemsCont, requireRegexHighlight: true);
+                if (regexHit.Slot != null)
+                    return regexHit;
+            }
+
+            // Pass 2: fallback to !IsItemTransparent.
             for (int i = 0; i < grid.Children.Count; i++)
             {
                 if (!TryParseGemTabRow(grid.Children[i], out int rowLevel, out var itemsCont))
@@ -574,7 +639,7 @@ namespace ForbiddenRitesSuite.Bot
                 if (targetUncutLevel > 0 && rowLevel != targetUncutLevel)
                     continue;
 
-                var hit = FindClickableSlotInItemsContainer(itemsCont);
+                var hit = FindClickableSlotInItemsContainer(itemsCont, requireRegexHighlight: false);
                 if (hit.Slot != null)
                     return hit;
             }
@@ -582,7 +647,7 @@ namespace ForbiddenRitesSuite.Bot
             return (null, default);
         }
 
-        private static void CountSlotsInItemsContainer(GemTabUiNode itemsCont, ref int totalSlots, ref int unDimmedSlots, int maxWrapDepth = 2)
+        private static void CountSlotsInItemsContainer(GemTabUiNode itemsCont, ref int totalSlots, ref int unDimmedSlots, ref int regexSlots, int maxWrapDepth = 2)
         {
             if (itemsCont == null || !itemsCont.IsVisible || itemsCont.Children == null || maxWrapDepth < 0)
                 return;
@@ -591,7 +656,7 @@ namespace ForbiddenRitesSuite.Bot
                 itemsCont.Children[0] != null && itemsCont.Children[0].IsVisible &&
                 itemsCont.Children[0].Children != null && itemsCont.Children[0].Children.Count > 0)
             {
-                CountSlotsInItemsContainer(itemsCont.Children[0], ref totalSlots, ref unDimmedSlots, maxWrapDepth - 1);
+                CountSlotsInItemsContainer(itemsCont.Children[0], ref totalSlots, ref unDimmedSlots, ref regexSlots, maxWrapDepth - 1);
                 return;
             }
 
@@ -604,7 +669,7 @@ namespace ForbiddenRitesSuite.Bot
                 if (slot.Width > 140f || slot.Height > 140f)
                 {
                     if (maxWrapDepth > 0 && slot.Children != null && slot.Children.Count > 0)
-                        CountSlotsInItemsContainer(slot, ref totalSlots, ref unDimmedSlots, maxWrapDepth - 1);
+                        CountSlotsInItemsContainer(slot, ref totalSlots, ref unDimmedSlots, ref regexSlots, maxWrapDepth - 1);
                     continue;
                 }
 
@@ -612,7 +677,9 @@ namespace ForbiddenRitesSuite.Bot
                 if (pos.X > 0 && pos.Y > 0)
                 {
                     totalSlots++;
-                    if (!slot.IsItemTransparent)
+                    if (IsSlotRegexHighlighted(slot))
+                        regexSlots++;
+                    if (!IsSlotTransparentAnywhere(slot))
                         unDimmedSlots++;
                 }
             }
@@ -622,6 +689,7 @@ namespace ForbiddenRitesSuite.Bot
         {
             int totalSlots = 0;
             int unDimmedSlots = 0;
+            int regexSlots = 0;
             if (candidateRoots == null)
                 return (0, 0);
 
@@ -652,10 +720,10 @@ namespace ForbiddenRitesSuite.Bot
                                 continue;
                             if (targetUncutLevel > 0 && rowLevel != targetUncutLevel)
                                 continue;
-                            CountSlotsInItemsContainer(itemsCont, ref totalSlots, ref unDimmedSlots);
+                            CountSlotsInItemsContainer(itemsCont, ref totalSlots, ref unDimmedSlots, ref regexSlots);
                         }
                         if (totalSlots > 0)
-                            return (totalSlots, unDimmedSlots);
+                            return (totalSlots, regexSlots > 0 ? regexSlots : unDimmedSlots);
                     }
 
                     if (node.Children == null)
@@ -794,10 +862,12 @@ namespace ForbiddenRitesSuite.Bot
 
                 string text = null;
                 bool transparent = false;
+                bool regexHighlighted = false;
                 float width = 0f;
                 float height = 0f;
                 try { text = el.Text; } catch { }
                 try { transparent = el.IsItemTransparent; } catch { }
+                try { regexHighlighted = el.IsHighlightedByRegex; } catch { }
                 try { width = el.Width; height = el.Height; } catch { }
 
                 List<GemTabUiNode> convertedChildren = null;
@@ -821,6 +891,7 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     IsVisible = true,
                     IsItemTransparent = transparent,
+                    IsHighlightedByRegex = regexHighlighted,
                     Text = text,
                     Width = width,
                     Height = height,
@@ -910,6 +981,146 @@ namespace ForbiddenRitesSuite.Bot
             return innerRoots;
         }
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+
+        private const uint MOUSEEVENTF_WHEEL = 0x0800;
+
+        public static string ResolveGemCategoryFilter(string gemName, string itemClass)
+        {
+            string name = gemName ?? string.Empty;
+            string cls = itemClass ?? string.Empty;
+            if (name.Contains("Uncut", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Uncut", StringComparison.OrdinalIgnoreCase))
+                return "uncut";
+            if (cls.Contains("Support", StringComparison.OrdinalIgnoreCase))
+                return "support";
+            if (cls.Contains("Spirit", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Persistent", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Buff", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Meta", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Blasphemy", StringComparison.OrdinalIgnoreCase))
+                return "persistent buff";
+            return "skill";
+        }
+
+        public static bool IsPointInsideClipViewport(Vector2i pos, float clipTop, float clipBottom)
+        {
+            if (pos.X <= 0 || pos.Y <= 0)
+                return false;
+            if (clipBottom <= clipTop + 20f)
+                return true;
+            return pos.Y >= clipTop + 4f && pos.Y <= clipBottom - 4f;
+        }
+
+        private static Element FindVisibleGemTabContainer()
+        {
+            try
+            {
+                var stashPanel = DreamPoeBot.Loki.Controllers.GameController.Instance?.Game?.IngameState?.IngameUi?.StashPannel;
+                var invPanel = stashPanel?.StashInventoryPanel ?? stashPanel?.GetStashInventoryPanel;
+                if (invPanel?.Children == null)
+                    return null;
+
+                for (int i = 0; i < invPanel.Children.Count; i++)
+                {
+                    var tabRoot = invPanel.Children[i];
+                    if (tabRoot == null || !tabRoot.IsVisible || tabRoot.Children == null || tabRoot.Children.Count == 0)
+                        continue;
+                    var gemRoot = tabRoot.Children[0];
+                    if (gemRoot?.Children == null || gemRoot.Children.Count < 2)
+                        continue;
+                    var tabsRow = gemRoot.Children[0];
+                    if (tabsRow?.Children == null || tabsRow.Children.Count < 4)
+                        continue;
+
+                    bool hasSkill = false;
+                    bool hasUncut = false;
+                    for (int j = 0; j < tabsRow.Children.Count; j++)
+                    {
+                        var btn = tabsRow.Children[j];
+                        string txt = btn?.Children?.FirstOrDefault()?.Text?.Trim() ?? string.Empty;
+                        if (txt.Equals("skill", StringComparison.OrdinalIgnoreCase)) hasSkill = true;
+                        if (txt.Equals("uncut", StringComparison.OrdinalIgnoreCase)) hasUncut = true;
+                    }
+                    if (hasSkill && hasUncut)
+                        return gemRoot;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static async Task<bool> TrySelectGemCategoryFilterAsync(string categoryLabel)
+        {
+            if (string.IsNullOrWhiteSpace(categoryLabel))
+                return false;
+            try
+            {
+                var gemRoot = FindVisibleGemTabContainer();
+                var tabsRow = gemRoot?.Children?.Count > 0 ? gemRoot.Children[0] : null;
+                if (tabsRow?.Children == null)
+                    return false;
+
+                for (int i = 0; i < tabsRow.Children.Count; i++)
+                {
+                    var btn = tabsRow.Children[i];
+                    if (btn == null || !btn.IsVisible)
+                        continue;
+                    string txt = btn.Children?.FirstOrDefault()?.Text?.Trim() ?? string.Empty;
+                    if (!txt.Equals(categoryLabel, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var pos = SafeElementCenterClick(btn);
+                    if (pos.X > 0 && pos.Y > 0)
+                    {
+                        Log.InfoFormat("[TownVendorAndStashTask] Selecting Gem tab filter '{0}' @ ({1},{2}).", categoryLabel, pos.X, pos.Y);
+                        await Humanizer.HumanClickLmbAsync(pos.X, pos.Y, 2);
+                        await Coroutine.Sleep(240);
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.DebugFormat("[TownVendorAndStashTask] TrySelectGemCategoryFilterAsync({0}) failed: {1}", categoryLabel, ex.Message);
+            }
+            return false;
+        }
+
+        private static bool TryGetGemGridClipRect(out float clipLeft, out float clipTop, out float clipRight, out float clipBottom)
+        {
+            clipLeft = clipTop = clipRight = clipBottom = 0f;
+            try
+            {
+                var gemRoot = FindVisibleGemTabContainer();
+                var gridRoot = gemRoot?.Children?.Count > 1 ? gemRoot.Children[1] : null;
+                var clipEl = gridRoot?.Children?.Count > 0 ? gridRoot.Children[0] : gridRoot;
+                if (clipEl == null || !clipEl.IsVisible)
+                    return false;
+                var getRect = typeof(Element).GetMethod("GetClientRect", Type.EmptyTypes);
+                object rectObj = getRect?.Invoke(clipEl, null);
+                if (rectObj == null)
+                    return false;
+                var rt = rectObj.GetType();
+                float rx = Convert.ToSingle(rt.GetProperty("X")?.GetValue(rectObj));
+                float ry = Convert.ToSingle(rt.GetProperty("Y")?.GetValue(rectObj));
+                float rw = Convert.ToSingle(rt.GetProperty("Width")?.GetValue(rectObj));
+                float rh = Convert.ToSingle(rt.GetProperty("Height")?.GetValue(rectObj));
+                if (rw <= 20f || rh <= 20f)
+                    return false;
+                clipLeft = rx;
+                clipTop = ry;
+                clipRight = rx + rw;
+                clipBottom = ry + rh;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private static async Task<bool> TryFastMoveFromStashOrGemTabAsync(
             InventoryControlWrapper stashCtrl,
             InventoryTabType tabType,
@@ -948,10 +1159,37 @@ namespace ForbiddenRitesSuite.Bot
             if (string.IsNullOrWhiteSpace(keyword))
                 keyword = rawName;
 
+            string categoryFilter = ResolveGemCategoryFilter(rawName, item.Class);
+
             try
             {
+                await TrySelectGemCategoryFilterAsync(categoryFilter);
                 LokiPoe.InGameState.StashUi.SetHighlightKeyword(keyword);
-                await Coroutine.Sleep(240);
+                await Coroutine.Sleep(320);
+
+                // Verify the bottom Highlight Items textbox actually accepted the keyword (0.4.6.15 focus/paste race guard).
+                string searchTxt = string.Empty;
+                try
+                {
+                    var sp = DreamPoeBot.Loki.Controllers.GameController.Instance?.Game?.IngameState?.IngameUi?.StashPannel;
+                    searchTxt = sp?.SearchElementText ?? string.Empty;
+                    if (sp?.SearchElement != null &&
+                        !searchTxt.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var spPos = SafeElementCenterClick(sp.SearchElement);
+                        if (spPos.X > 0 && spPos.Y > 0)
+                        {
+                            await Humanizer.HumanClickLmbAsync(spPos.X, spPos.Y, 2);
+                            await Coroutine.Sleep(60);
+                            LokiPoe.Input.SimulateKeyEvent(Keys.A, true, false, false, Keys.ControlKey);
+                            await Coroutine.Sleep(40);
+                            LokiPoe.Input.PasteText(keyword);
+                            await Coroutine.Sleep(320);
+                            searchTxt = sp.SearchElementText ?? string.Empty;
+                        }
+                    }
+                }
+                catch { }
 
                 GemTabUiNode targetSlot = null;
                 Vector2i targetPos = default;
@@ -959,7 +1197,10 @@ namespace ForbiddenRitesSuite.Bot
                 int totalSlots = 0;
                 int unDimmedSlots = 0;
 
-                for (int attempt = 0; attempt < 2; attempt++)
+                bool hasClip = TryGetGemGridClipRect(out float clipLeft, out float clipTop, out float clipRight, out float clipBottom);
+                int scrollAttempts = 0;
+
+                for (int attempt = 0; attempt < 12; attempt++)
                 {
                     var rootElements = CollectGemTabCandidateRootElements();
                     var rootNodes = new List<GemTabUiNode>(rootElements.Count);
@@ -972,59 +1213,149 @@ namespace ForbiddenRitesSuite.Bot
 
                     (totalSlots, unDimmedSlots) = CountGemGridSlots(rootNodes, targetUncutLevel);
                     targetSlot = ResolveGemTabTargetSlot(rootNodes, targetUncutLevel, out targetPos, out foundAnyGrid);
-                    if (targetSlot != null || attempt == 1)
+                    if (targetSlot == null && targetUncutLevel > 0)
+                    {
+                        // Some PoE2 Uncut gems group under a different header level; retry with exact highlight match only.
+                        (totalSlots, unDimmedSlots) = CountGemGridSlots(rootNodes, 0);
+                        targetSlot = ResolveGemTabTargetSlot(rootNodes, 0, out targetPos, out foundAnyGrid);
+                    }
+
+                    if (targetSlot != null && hasClip && !IsPointInsideClipViewport(targetPos, clipTop, clipBottom) && scrollAttempts < 10)
+                    {
+                        scrollAttempts++;
+                        bool scrollDown = targetPos.Y > clipBottom - 4f;
+                        int scrollDir = scrollDown ? -480 : 480;
+                        int scX = (int)Math.Round((clipLeft + clipRight) * 0.5f);
+                        int scY = (int)Math.Round((clipTop + clipBottom) * 0.5f);
+                        MouseManager.SetMousePosition(new Vector2i(scX, scY), false);
+                        await Coroutine.Sleep(40);
+                        mouse_event(MOUSEEVENTF_WHEEL, 0, 0, scrollDir, UIntPtr.Zero);
+                        await Coroutine.Sleep(120);
+                        // Also click native Gem tab scrollbar track (gridRoot[0][2]) when wheel events are ignored by PoE2
+                        if (scrollAttempts >= 2)
+                        {
+                            try
+                            {
+                                var gr = FindVisibleGemTabContainer();
+                                var sbEl = gr?.Children?.Count > 1 && gr.Children[1]?.Children?.Count > 0 && gr.Children[1].Children[0]?.Children?.Count > 2
+                                    ? gr.Children[1].Children[0].Children[2]
+                                    : null;
+                                if (sbEl != null && sbEl.IsVisible)
+                                {
+                                    var getRect = typeof(Element).GetMethod("GetClientRect", Type.EmptyTypes);
+                                    object ro = getRect?.Invoke(sbEl, null);
+                                    if (ro != null)
+                                    {
+                                        var rt = ro.GetType();
+                                        float sx = Convert.ToSingle(rt.GetProperty("X")?.GetValue(ro));
+                                        float sy = Convert.ToSingle(rt.GetProperty("Y")?.GetValue(ro));
+                                        float sw = Convert.ToSingle(rt.GetProperty("Width")?.GetValue(ro));
+                                        float sh = Convert.ToSingle(rt.GetProperty("Height")?.GetValue(ro));
+                                        if (sw > 4f && sh > 40f)
+                                        {
+                                            int clickX = (int)Math.Round(sx + sw * 0.5f);
+                                            int clickY = scrollDown
+                                                ? (int)Math.Round(sy + sh - 18f)
+                                                : (int)Math.Round(sy + 18f);
+                                            MouseManager.SetMousePosition(new Vector2i(clickX, clickY), false);
+                                            await Coroutine.Sleep(40);
+                                            MouseManager.ClickLMB(clickX, clickY);
+                                        }
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                        await Coroutine.Sleep(160);
+                        continue;
+                    }
+
+                    if (targetSlot != null || attempt >= 1)
                         break;
 
-                    await Coroutine.Sleep(90);
+                    await Coroutine.Sleep(120);
                 }
 
                 if (!foundAnyGrid)
                 {
-                    Log.WarnFormat("[TownVendorAndStashTask] Gem tab UI grid unavailable while withdrawing '{0}' from '{1}'.", rawName, tabDisplayName);
+                    Log.WarnFormat("[TownVendorAndStashTask] Gem tab UI grid unavailable while withdrawing '{0}' from '{1}' (filter='{2}', searchText='{3}').",
+                        rawName, tabDisplayName, categoryFilter, searchTxt);
                     RecordFailedGemTabWithdraw(rawName);
                     return false;
                 }
 
                 if (!IsGemHighlightFilterEffective(totalSlots, unDimmedSlots, targetUncutLevel))
                 {
-                    Log.WarnFormat("[TownVendorAndStashTask] Gem tab highlight filter did not dim slots for '{0}' (keyword='{1}', unDimmed={2}/{3}); cooling down 5m instead of clicking slot 0.",
-                        rawName, keyword, unDimmedSlots, totalSlots);
+                    Log.WarnFormat("[TownVendorAndStashTask] Gem tab highlight filter did not dim slots for '{0}' (filter='{1}', keyword='{2}', searchText='{3}', unDimmed={4}/{5}); cooling down 15m.",
+                        rawName, categoryFilter, keyword, searchTxt, unDimmedSlots, totalSlots);
                     RecordFailedGemTabWithdraw(rawName);
                     return false;
                 }
 
                 if (targetSlot == null)
                 {
-                    Log.WarnFormat("[TownVendorAndStashTask] Could not locate un-dimmed Gem tab slot for '{0}' (keyword='{1}', level={2}).",
-                        rawName, keyword, targetUncutLevel);
+                    Log.WarnFormat("[TownVendorAndStashTask] Could not locate un-dimmed Gem tab slot for '{0}' (filter='{1}', keyword='{2}', level={3}).",
+                        rawName, categoryFilter, keyword, targetUncutLevel);
+                    RecordFailedGemTabWithdraw(rawName);
+                    return false;
+                }
+
+                if (hasClip && !IsPointInsideClipViewport(targetPos, clipTop, clipBottom))
+                {
+                    Log.WarnFormat("[TownVendorAndStashTask] Gem tab slot ({0},{1}) for '{2}' (filter='{3}') is still outside visible viewport [{4:F0}..{5:F0}]; skipping unsafe click.",
+                        targetPos.X, targetPos.Y, rawName, categoryFilter, clipTop, clipBottom);
                     RecordFailedGemTabWithdraw(rawName);
                     return false;
                 }
 
                 int targetLocalId = item.LocalId;
+                int bpCountBefore = 0;
                 try
                 {
-                    LokiPoe.ProcessHookManager.SetKeyState(Keys.ControlKey, -32768);
-                    await Coroutine.Sleep(40);
-                    await Humanizer.HumanClickLmbAsync(targetPos.X, targetPos.Y, 2);
+                    bpCountBefore = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items?.Count ?? 0;
+                }
+                catch { }
+                try
+                {
+                    MouseManager.SetMousePosition(new Vector2i(targetPos.X, targetPos.Y), false);
                     await Coroutine.Sleep(60);
+                    LokiPoe.ProcessHookManager.SetKeyState(Keys.LControlKey, -32768);
+                    LokiPoe.ProcessHookManager.SetKeyState(Keys.ControlKey, -32768);
+                    await Coroutine.Sleep(80);
+                    MouseManager.ClickLMB(targetPos.X, targetPos.Y);
+                    await Coroutine.Sleep(120);
                 }
                 finally
                 {
+                    LokiPoe.ProcessHookManager.SetKeyState(Keys.LControlKey, 0);
                     LokiPoe.ProcessHookManager.SetKeyState(Keys.ControlKey, 0);
                     LokiPoe.ProcessHookManager.ClearAllKeyStates();
                 }
 
-                await Coroutine.Sleep(220);
-                bool stillInStash = LokiPoe.InGameState.StashUi.AllItems?.Any(i => i != null && i.IsValid && i.LocalId == targetLocalId) == true;
-                if (stillInStash)
+                await Coroutine.Sleep(240);
+                int bpCountAfter = 0;
+                try
                 {
-                    Log.WarnFormat("[TownVendorAndStashTask] Ctrl+Click on Gem tab slot ({0},{1}) did not move '{2}' out of stash.",
-                        targetPos.X, targetPos.Y, rawName);
+                    bpCountAfter = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items?.Count ?? 0;
+                }
+                catch { }
+                var cursorItem = LokiPoe.InGameState.CursorItemOverlay.Item;
+                bool stillInStash = LokiPoe.InGameState.StashUi.AllItems?.Any(i => i != null && i.IsValid && i.LocalId == targetLocalId) == true;
+                if (stillInStash && bpCountAfter <= bpCountBefore)
+                {
+                    Log.WarnFormat("[TownVendorAndStashTask] Ctrl+Click on Gem tab slot ({0},{1}) did not move '{2}' out of stash (filter='{3}', searchText='{4}', bp={5}->{6}, cursor='{7}').",
+                        targetPos.X, targetPos.Y, rawName, categoryFilter, searchTxt, bpCountBefore, bpCountAfter, cursorItem?.Name ?? "None");
+                    if (cursorItem != null)
+                    {
+                        MouseManager.ClickLMB(targetPos.X, targetPos.Y);
+                        await Coroutine.Sleep(120);
+                    }
                     RecordFailedGemTabWithdraw(rawName);
                     return false;
                 }
 
+                Log.InfoFormat("[TownVendorAndStashTask] Withdrew '{0}' from Gem tab (filter='{1}', slot=({2},{3}), bp={4}->{5}).",
+                    rawName, categoryFilter, targetPos.X, targetPos.Y, bpCountBefore, bpCountAfter);
                 return true;
             }
             catch (Exception ex)

@@ -28,7 +28,9 @@ Before constructing any character upgrade search:
 2. **Compute Net Post-Swap Constraints**:
    - **Attribute Headroom**: Subtract any `+Str`/`+Dex`/`+Int` granted by the currently equipped item in that slot from `PlayerComponent` before setting `req_filters`. **Never** pass `str`/`dex`/`int` filters on `accessory.*` (`Ring`, `Amulet`, `Belt`).
    - **Spirit Guard**: If the current slot provides Spirit (e.g., Sceptre, Chest, Amulet), verify `Spirit.Total - LostSpirit + NewSpirit >= Spirit.Reserved` before recommending a swap (e.g., never drop a Sceptre for a Focus unless Chest/Amulet/Act Spirit covers active reservations).
-   - **Resist Compensation**: If the current item provides e.g. `+22% Cold Res`, check `UncappedColdRes - 22` against `75 + AreaPenalty` and require/weight replacement Cold Res so swapping never silently uncaps a resist.
+   - **Resist Compensation:** If the current item provides e.g. `+22% Cold Res`, check `UncappedColdRes - 22` against `75 + AreaPenalty` and require/weight replacement Cold Res so swapping never silently uncaps a resist.
+   - **Support Gem Capacity Guard:** PoE2 grants `+1` Support Gem Capacity per `5` `Str`/`Dex`/`Int`. Check `SkillGemPanelUi` capacity before dropping `+Str`/`+Dex` on Rings/Amulets so swapping never pushes Support Gem Capacity into red (`5/3`, `10/8`).
+   - **Low-Life HP-Lock Drift Guard:** On `Eternal Life` Low-Life builds (`<35%` HP), any gear swap adding `+Life` can raise `MaxHealth` enough to push locked HP above `35%` (e.g., `820 / 1,754 = 46.8%`), silently disabling `Final Barrage` / `Tecrod's Gaze` / `Wondertrap`. Always flag the new `35%` HP threshold after `+Life` upgrades.
 
 ---
 
@@ -81,8 +83,8 @@ Always present results in this clean structure:
 1. **Constraint Summary (1–2 lines):** `League`, `Level`, `Gold Fee Cap`, `Budget`, and any **Swap-Loss Guard** (e.g., *"Must replace `22%` Cold Res lost from `Wake of Destruction`"*).
 2. **Top 3–5 Picks Table** (when live listings were fetched or inspected):
 
-| # | Item & Base | Price | Gold Fee | Key Mods / Defenses | Net Impact / Delta |
-| :---: | :--- | :---: | :---: | :--- | :--- |
+| # | Item & Base | Seller | Price | Gold Fee | Key Mods / Defenses | Net Impact / Delta |
+| :---: | :--- | :--- | :---: | :---: | :--- | :--- |
 
 3. **1-Click Weighted Trade2 Link:** Always include the unwrapped `https://www.pathofexile.com/trade2/search/poe2/...` URL on its own line.
 4. **Confirm-Before-Buy:** Never queue a purchase (`POST http://127.0.0.1:17889/api/queue-buy`) without explicit user confirmation on the exact item, price, and Gold fee.

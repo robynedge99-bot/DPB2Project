@@ -250,7 +250,7 @@ namespace ForbiddenRitesSuite.Bot
         {
             // During Delirium Mirror Sprint or when a Unique Map Boss is visible, fast-travel ONLY toward the Boss/BossArena,
             // never backward to a stale grid waypoint (which can teleport out of the fog or away from the boss!).
-            bool deliriumSprint = LokiPoe.CurrentWorldArea?.IsMap == true && AtlasProgressionService.IsBossRushSprintActive();
+            bool deliriumSprint = LokiPoe.CurrentWorldArea?.IsMap == true && AtlasProgressionService.IsTimedDeliriumMirrorSprintActive();
             var liveBoss = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
                 .Where(m => m != null && m.IsValid && !m.IsDead && m.IsHostile && m.Rarity == Rarity.Unique &&
                             !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) &&

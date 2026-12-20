@@ -827,9 +827,115 @@ namespace ForbiddenRitesSuite.Bot
                     return true;
             }
 
-            // 0b. ANGE MERCHANT UI ("Instant Buyout" Selling & Earnings Collection):
-            // When in our own Hideout or Act 4 Kingsmarch (Ange is present), list sellable Uniques/Rares in MerchantUI
-            // and collect any completed sales currency from MerchantUI.Earnings before stashing!
+            bool inEndgameHubActive = LokiPoe.CurrentWorldArea?.IsHideoutArea == true ||
+                string.Equals(LokiPoe.CurrentWorldArea?.Id, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase);
+
+            // 0b. FREE TOWN IDENTIFICATION FIRST (before Ange, Pre-Ange Crafting, and Vendoring!):
+            // Use The Hooded One (or Doryani in Endgame Refuge/Hideout) for Witch gear, Gold-gated cross-build Rares, Waystones, and Tablets.
+            if (!_identifiedAtHoodedOneThisVisit)
+            {
+                var mainItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                    ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                int idPlayerLvl = LokiPoe.Me?.Level ?? 1;
+                uint idPlayerGold = LokiPoe.InstanceInfo.PlayerGolds;
+                bool hasUnidCandidate = mainItems != null && mainItems.Any(i =>
+                    i != null && i.IsValid && !i.IsIdentified && !i.IsCorrupted && !i.IsMirrored &&
+                    (AutoIdentifyAndEquipTask.IsWitchIdentifyCandidate(i) ||
+                     Poe2LootTriageEngine.IsCrossBuildIdentifyCandidate(i, idPlayerLvl, idPlayerGold) ||
+                     WaystoneManager.IsWaystone(i) ||
+                     TabletManager.IsTablet(i)));
+                if (!hasUnidCandidate)
+                {
+                    _identifiedAtHoodedOneThisVisit = true;
+                }
+                else
+                {
+                    var hooded = LokiPoe.ObjectManager.Objects
+                        .FirstOrDefault(o => o != null && o.IsValid && o.IsTargetable &&
+                                             ((o.Name ?? string.Empty).Contains("Hooded One", StringComparison.OrdinalIgnoreCase) ||
+                                              (o.Metadata ?? string.Empty).Contains("Hooded", StringComparison.OrdinalIgnoreCase) ||
+                                              (inEndgameHubActive && o is Npc && (o.Name ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase))));
+                    if (hooded == null)
+                    {
+                        _identifiedAtHoodedOneThisVisit = true;
+                    }
+                    else if (LokiPoe.InGameState.NpcDialogUi.IsOpened &&
+                             ((LokiPoe.InGameState.NpcDialogUi.Title ?? string.Empty).Contains("Hooded", StringComparison.OrdinalIgnoreCase) ||
+                              (inEndgameHubActive && (LokiPoe.InGameState.NpcDialogUi.Title ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase))))
+                    {
+                        var idTopic = LokiPoe.InGameState.NpcDialogUi.DialogEntries?
+                            .FirstOrDefault(t => t != null && !string.IsNullOrEmpty(t.Text) &&
+                                                 t.Text.Contains("Identify", StringComparison.OrdinalIgnoreCase));
+                        if (idTopic != null)
+                        {
+                            Log.InfoFormat("[TownVendorAndStashTask] Using free town identification at '{0}' ('{1}')...", hooded.Name, idTopic.Text);
+                            LokiPoe.InGameState.NpcDialogUi.Converse(idTopic.Text, true);
+                            await Coroutine.Sleep(350);
+                        }
+                        _identifiedAtHoodedOneThisVisit = true;
+
+                        // After free ID, close dialog so Ange & Self-Upgrade Equip evaluate ALL freshly identified items before vendoring!
+                        var postIdItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                            ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
+                        bool hasSelfUpgradeOrAngeAfterId = postIdItems != null && postIdItems.Any(i =>
+                            i != null && i.IsValid && i.IsIdentified &&
+                            (IsPendingWitchGearUpgrade(i) ||
+                             (ForbiddenRitesSettings.Instance.EnableMarketAndMerchantAutomation &&
+                              Poe2MarketAndMerchantEngine.IsMerchantSellableItem(i, ForbiddenRitesSettings.Instance))));
+                        bool isDoryaniVendor = inEndgameHubActive &&
+                            (LokiPoe.InGameState.NpcDialogUi.Title ?? hooded.Name ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase);
+                        bool hasSellableAfterId = postIdItems != null &&
+                            postIdItems.Any(i => i != null && !_failedVendorItemIds.Contains(i.LocalId) && ShouldVendorItem(i));
+
+                        if (!hasSelfUpgradeOrAngeAfterId && isDoryaniVendor && !_vendoredThisVisit && hasSellableAfterId && LokiPoe.InGameState.NpcDialogUi.IsOpened)
+                        {
+                            _lastInteractedVendorNpcId = hooded.Id;
+                            SetPendingVendorDialog(hooded.Id, hooded.Name);
+                            _vendorDialogOpenAttempts = 0;
+                            Log.Info("[TownVendorAndStashTask] Chaining Doryani 'Identify Items' -> Buy/Sell shop in a single stop...");
+                        }
+                        else
+                        {
+                            ClearPendingVendorDialog();
+                            await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.NpcDialogUi.IsOpened, 200, 1, "TownVendorAndStashTask.HoodedOneId");
+                            return true;
+                        }
+                    }
+                    else
+                    {
+                        if (await CloseBlockingTownUisAsync(TownInteractionContext.HoodedIdentify, "TownVendorAndStashTask.HoodedPreInteract", allowVendorOrHoodedNpcDialog: false))
+                        {
+                            return true;
+                        }
+                        if (LokiPoe.MyPosition.Distance(hooded.Position) > 16f)
+                        {
+                            PlayerMoverManager.Current?.MoveTowards(hooded.Position);
+                            await Coroutine.Sleep(50);
+                            return true;
+                        }
+                        if (++_hoodedIdAttemptsThisVisit > 3)
+                        {
+                            Log.WarnFormat("[TownVendorAndStashTask] Skipping free item identification after {0} attempts to prevent loop.", _hoodedIdAttemptsThisVisit - 1);
+                            ClearPendingVendorDialog();
+                            _identifiedAtHoodedOneThisVisit = true;
+                            return false;
+                        }
+                        SetPendingVendorDialog(hooded.Id, hooded.Name);
+                        Log.InfoFormat("[TownVendorAndStashTask] Interacting with '{0}' for free item identification...", hooded.Name);
+                        await Coroutines.InteractWith(hooded, false);
+                        await Coroutine.Sleep(500);
+                        if (!LokiPoe.InGameState.NpcDialogUi.IsOpened)
+                        {
+                            ClearPendingVendorDialog();
+                            await CloseBlockingTownUisAsync(TownInteractionContext.HoodedIdentify, "TownVendorAndStashTask.HoodedPostInteractFail", allowVendorOrHoodedNpcDialog: false);
+                        }
+                        return true;
+                    }
+                }
+            }
+
+            // 0c. ANGE MERCHANT UI ("Instant Buyout" Selling, Pre-Ange Value Boost & Periodic Earnings/Repricing):
+            // Runs AFTER Doryani free ID so freshly identified cross-build & Witch items are evaluated and boosted before stashing/vendoring!
             if (ForbiddenRitesSettings.Instance.EnableMarketAndMerchantAutomation && !_stashedThisVisit)
             {
                 if (await Poe2AutoCraftingEngine.TryBoostSellableBackpackItemsBeforeAngeAsync(ForbiddenRitesSettings.Instance))
@@ -838,7 +944,7 @@ namespace ForbiddenRitesSuite.Bot
                     return true;
             }
 
-            // 0c. FAUSTUS CURRENCY EXCHANGE ARBITRAGE (Maker-side limit orders):
+            // 0d. FAUSTUS CURRENCY EXCHANGE ARBITRAGE (Maker-side limit orders):
             // Execute any queued CurrencyArbitrageOrders when safely in personal Hideout/Town.
             if (ForbiddenRitesSettings.Instance.EnableMarketAndMerchantAutomation &&
                 !LokiPoe.InGameState.IsLeaveHideoutButtonShowing)
@@ -847,7 +953,7 @@ namespace ForbiddenRitesSuite.Bot
                     return true;
             }
 
-            // 0d. READ-ONLY LIVE MARKET RATIOS SCAN:
+            // 0e. READ-ONLY LIVE MARKET RATIOS SCAN:
             // Allow explicit /api/scan-market-ratios requests in personal Hideout/Town even if trade automation is off.
             if (!LokiPoe.InGameState.IsLeaveHideoutButtonShowing)
             {
@@ -972,106 +1078,7 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
             }
 
-            bool inEndgameHubActive = LokiPoe.CurrentWorldArea?.IsHideoutArea == true ||
-                string.Equals(LokiPoe.CurrentWorldArea?.Id, "G_Endgame_Town", StringComparison.OrdinalIgnoreCase);
-
-            // 0c. FREE TOWN IDENTIFICATION: Use The Hooded One (or Doryani in Endgame Refuge) if we have unidentified Witch gear, Waystones, or Tablets
-            if (!_identifiedAtHoodedOneThisVisit)
-            {
-                var mainItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
-                    ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
-                bool hasUnidWitchCandidate = mainItems != null && mainItems.Any(i =>
-                    i != null && i.IsValid && !i.IsIdentified && !i.IsCorrupted && !i.IsMirrored &&
-                    (AutoIdentifyAndEquipTask.IsWitchIdentifyCandidate(i) ||
-                     WaystoneManager.IsWaystone(i) ||
-                     TabletManager.IsTablet(i)));
-                if (!hasUnidWitchCandidate)
-                {
-                    _identifiedAtHoodedOneThisVisit = true;
-                }
-                else
-                {
-                    var hooded = LokiPoe.ObjectManager.Objects
-                        .FirstOrDefault(o => o != null && o.IsValid && o.IsTargetable &&
-                                             ((o.Name ?? string.Empty).Contains("Hooded One", StringComparison.OrdinalIgnoreCase) ||
-                                              (o.Metadata ?? string.Empty).Contains("Hooded", StringComparison.OrdinalIgnoreCase) ||
-                                              (inEndgameHubActive && o is Npc && (o.Name ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase))));
-                    if (hooded == null)
-                    {
-                        _identifiedAtHoodedOneThisVisit = true;
-                    }
-                    else if (LokiPoe.InGameState.NpcDialogUi.IsOpened &&
-                             ((LokiPoe.InGameState.NpcDialogUi.Title ?? string.Empty).Contains("Hooded", StringComparison.OrdinalIgnoreCase) ||
-                              (inEndgameHubActive && (LokiPoe.InGameState.NpcDialogUi.Title ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase))))
-                    {
-                        var idTopic = LokiPoe.InGameState.NpcDialogUi.DialogEntries?
-                            .FirstOrDefault(t => t != null && !string.IsNullOrEmpty(t.Text) &&
-                                                 t.Text.Contains("Identify", StringComparison.OrdinalIgnoreCase));
-                        if (idTopic != null)
-                        {
-                            Log.InfoFormat("[TownVendorAndStashTask] Using free town identification at '{0}' ('{1}')...", hooded.Name, idTopic.Text);
-                            LokiPoe.InGameState.NpcDialogUi.Converse(idTopic.Text, true);
-                            await Coroutine.Sleep(350);
-                        }
-                        _identifiedAtHoodedOneThisVisit = true;
-
-                        // SINGLE-STOP DORYANI FLOW: If we are standing at Doryani with sellable unwanted items,
-                        // transition directly into his Buy/Sell shop from the already-open dialog without closing!
-                        bool isDoryaniVendor = inEndgameHubActive &&
-                            (LokiPoe.InGameState.NpcDialogUi.Title ?? hooded.Name ?? string.Empty).Contains("Doryani", StringComparison.OrdinalIgnoreCase);
-                        var postIdItems = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
-                            ?? LokiPoe.InstanceInfo.GetPlayerInventoryBySlot(InventorySlot.Main)?.Items;
-                        bool hasSellableAfterId = postIdItems != null &&
-                            postIdItems.Any(i => i != null && !_failedVendorItemIds.Contains(i.LocalId) && ShouldVendorItem(i));
-
-                        if (isDoryaniVendor && !_vendoredThisVisit && hasSellableAfterId && LokiPoe.InGameState.NpcDialogUi.IsOpened)
-                        {
-                            _lastInteractedVendorNpcId = hooded.Id;
-                            SetPendingVendorDialog(hooded.Id, hooded.Name);
-                            _vendorDialogOpenAttempts = 0;
-                            Log.Info("[TownVendorAndStashTask] Chaining Doryani 'Identify Items' -> Buy/Sell shop in a single stop...");
-                        }
-                        else
-                        {
-                            ClearPendingVendorDialog();
-                            await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.NpcDialogUi.IsOpened, 200, 1, "TownVendorAndStashTask.HoodedOneId");
-                            return true;
-                        }
-                    }
-                    else
-                    {
-                        if (await CloseBlockingTownUisAsync(TownInteractionContext.HoodedIdentify, "TownVendorAndStashTask.HoodedPreInteract", allowVendorOrHoodedNpcDialog: false))
-                        {
-                            return true;
-                        }
-                        if (LokiPoe.MyPosition.Distance(hooded.Position) > 16f)
-                        {
-                            PlayerMoverManager.Current?.MoveTowards(hooded.Position);
-                            await Coroutine.Sleep(50);
-                            return true;
-                        }
-                        if (++_hoodedIdAttemptsThisVisit > 3)
-                        {
-                            Log.WarnFormat("[TownVendorAndStashTask] Skipping free item identification after {0} attempts to prevent loop.", _hoodedIdAttemptsThisVisit - 1);
-                            ClearPendingVendorDialog();
-                            _identifiedAtHoodedOneThisVisit = true;
-                            return false;
-                        }
-                        SetPendingVendorDialog(hooded.Id, hooded.Name);
-                        Log.InfoFormat("[TownVendorAndStashTask] Interacting with '{0}' for free item identification...", hooded.Name);
-                        await Coroutines.InteractWith(hooded, false);
-                        await Coroutine.Sleep(500);
-                        if (!LokiPoe.InGameState.NpcDialogUi.IsOpened)
-                        {
-                            ClearPendingVendorDialog();
-                            await CloseBlockingTownUisAsync(TownInteractionContext.HoodedIdentify, "TownVendorAndStashTask.HoodedPostInteractFail", allowVendorOrHoodedNpcDialog: false);
-                        }
-                        return true;
-                    }
-                }
-            }
-
-            // 1. VENDORING PHASE (Identify -> Sell -> Stash): Sell unwanted gear immediately (single Doryani stop before walking to Stash!)
+            // 1. VENDORING PHASE (Identify -> Ange -> Sell -> Stash): Sell unwanted gear immediately (single Doryani stop before walking to Stash!)
             if (LokiPoe.InGameState.CursorItemOverlay.IsOpened)
             {
                 Log.Warn("[TownVendorAndStashTask] Clearing stray cursor item before vendor/stash actions...");
@@ -1625,13 +1632,39 @@ namespace ForbiddenRitesSuite.Bot
                      Poe2LootTriageEngine.ClassifyBackpackItem(item, ForbiddenRitesSettings.Instance) == ItemTriageDisposition.CraftableCandidate);
 
                 var craftItems = stashableItems?.Where(IsCraftStashCandidate).ToList() ?? new List<Item>();
+                var overflowPriceItems = stashableItems?
+                    .Where(i => !IsCraftStashCandidate(i) && Poe2MarketAndMerchantEngine.IsOverflowPublicTabItem(i))
+                    .ToList() ?? new List<Item>();
                 var preferredCraftTab = craftItems.Count > 0
                     ? Poe2AutoCraftingEngine.ResolveCraftOrDumpStashTab(LokiPoe.InstanceInfo.StashTabs)
                     : null;
 
                 List<Item> batchSourceItems;
                 bool stashingCraftBatch = false;
-                if (craftItems.Count > 0 && preferredCraftTab != null && !string.IsNullOrEmpty(preferredCraftTab.DisplayName))
+                if (overflowPriceItems.Count > 0)
+                {
+                    var targetOverflow = overflowPriceItems[0];
+                    var overflowQuote = Poe2MarketAndMerchantEngine.ComputeMerchantPrice(targetOverflow, ForbiddenRitesSettings.Instance);
+                    var overflowTab = Poe2MarketAndMerchantEngine.ResolveBestPublicPriceTab(
+                        LokiPoe.InstanceInfo.StashTabs, overflowQuote.ListedPriceEx);
+                    if (overflowTab != null && !string.IsNullOrEmpty(overflowTab.DisplayName))
+                    {
+                        if (LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayIndex != overflowTab.DisplayIndex)
+                        {
+                            Log.InfoFormat("[TownVendorAndStashTask] Ange overflow: switching to public tab '{0}' (Index={1}) for '{2}' (~{3:F1} Ex).",
+                                overflowTab.DisplayName, overflowTab.DisplayIndex, targetOverflow.FullName ?? targetOverflow.Name, overflowQuote.ListedPriceEx);
+                            LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(overflowTab.DisplayIndex);
+                            await Coroutine.Sleep(250);
+                            return true;
+                        }
+                        batchSourceItems = new List<Item> { targetOverflow };
+                    }
+                    else
+                    {
+                        batchSourceItems = stashableItems;
+                    }
+                }
+                else if (craftItems.Count > 0 && preferredCraftTab != null && !string.IsNullOrEmpty(preferredCraftTab.DisplayName))
                 {
                     if (LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayIndex != preferredCraftTab.DisplayIndex)
                     {

@@ -278,5 +278,92 @@ namespace ForbiddenRitesSuite.Tests
             Assert.DoesNotContain("\"Unearth\"", profileJson);
             Assert.Contains("\"Efficiency I\"", profileJson);
         }
+
+        [Fact]
+        public void Poe2AutoCraftingEngine_EvaluateAllClassMetaArchetypeEx_PricesMartialQuiverArmourAndJewellery()
+        {
+            // High-DPS Bow
+            double bowEx = Poe2AutoCraftingEngine.EvaluateAllClassMetaArchetypeEx(
+                itemClass: "Bow", baseName: "Dualstring Bow", gemLevels: 4, staffMoreSpellDmgPct: 0,
+                spirit: 0, moveSpeed: 0, totalRes: 0, life: 0, baseEnergyShield: 0,
+                castOrAtkSpeed: 16, crit: 0, rarity: 0, affixCount: 5, witchScore: 0,
+                localPhysPct: 120, localFlatEle: 0, localAtkSpd: 16, localCritChance: 15,
+                attackDmg: 0, flatSpellDmg: 0, baseArmour: 0, baseEvasion: 0, out string bowReason);
+            Assert.True(bowEx >= 40.0, $"Expected >= 40 Ex for +4 Bow, got {bowEx}");
+            Assert.Contains("+4 Martial", bowReason);
+
+            // Meta Quiver (+2 Proj + AS + Crit)
+            double quiverEx = Poe2AutoCraftingEngine.EvaluateAllClassMetaArchetypeEx(
+                itemClass: "Quiver", baseName: "Feathered Quiver", gemLevels: 2, staffMoreSpellDmgPct: 0,
+                spirit: 0, moveSpeed: 0, totalRes: 0, life: 60, baseEnergyShield: 0,
+                castOrAtkSpeed: 12, crit: 24, rarity: 0, affixCount: 5, witchScore: 0,
+                localPhysPct: 0, localFlatEle: 0, localAtkSpd: 0, localCritChance: 0,
+                attackDmg: 30, flatSpellDmg: 0, baseArmour: 0, baseEvasion: 0, out string qReason);
+            Assert.Equal(55.0, quiverEx);
+            Assert.Contains("Quiver", qReason);
+
+            // Early-map Evasion Chest
+            double evChestEx = Poe2AutoCraftingEngine.EvaluateAllClassMetaArchetypeEx(
+                itemClass: "Body Armour", baseName: "Falconer's Jacket", gemLevels: 0, staffMoreSpellDmgPct: 0,
+                spirit: 0, moveSpeed: 0, totalRes: 55, life: 80, baseEnergyShield: 0,
+                castOrAtkSpeed: 0, crit: 0, rarity: 0, affixCount: 4, witchScore: 0,
+                localPhysPct: 0, localFlatEle: 0, localAtkSpd: 0, localCritChance: 0,
+                attackDmg: 0, flatSpellDmg: 0, baseArmour: 0, baseEvasion: 850, out _);
+            Assert.Equal(6.0, evChestEx);
+
+            // Dynamic sale floors: 3 Ex (< Lv80), 10 Ex (>= Lv80)
+            Assert.Equal(3.0, Poe2AutoCraftingEngine.GetDynamicMinSaleFloorEx(67));
+            Assert.Equal(10.0, Poe2AutoCraftingEngine.GetDynamicMinSaleFloorEx(85));
+            Assert.Equal(3.0, Poe2MarketAndMerchantEngine.GetDynamicMerchantMinExFloor(67));
+            Assert.Equal(10.0, Poe2MarketAndMerchantEngine.GetDynamicMerchantMinExFloor(85));
+        }
+
+        [Fact]
+        public void SelfSufficientEconomyPipeline_OrderNullSafetyAndTier3Gate_AreEnforced()
+        {
+            string root = SuiteTestHelpers.ResolveRepoRoot();
+            string botDir = Path.Combine(root, "ForbiddenRitesSuite", "ForbiddenRitesBot");
+
+            // 1. TownVendorAndStash: Free Doryani Identification runs BEFORE Ange MerchantUI
+            string tvSrc = File.ReadAllText(Path.Combine(botDir, "Task.TownVendorAndStash.cs"));
+            int idIdx = tvSrc.IndexOf("0b. FREE TOWN IDENTIFICATION FIRST", StringComparison.Ordinal);
+            int angeIdx = tvSrc.IndexOf("0c. ANGE MERCHANT UI", StringComparison.Ordinal);
+            Assert.True(idIdx > 0 && angeIdx > idIdx, $"Expected Free ID ({idIdx}) before Ange ({angeIdx}).");
+            Assert.Contains("IsCrossBuildIdentifyCandidate", tvSrc);
+            Assert.Contains("ResolveBestPublicPriceTab", tvSrc);
+
+            // 2. Poe2AutoCraftingEngine: null-safe backpack fallback & Artificer sockName guard
+            string craftSrc = File.ReadAllText(Path.Combine(botDir, "Poe2AutoCraftingEngine.cs"));
+            Assert.Contains("Pre-Ange socket on '{sockName}'", craftSrc);
+            Assert.Contains("GetDynamicMinSaleFloorEx", craftSrc);
+            Assert.Contains("IsWeakSlotSelfUpgradeCraftCandidate", craftSrc);
+
+            // 3. Poe2MarketAndMerchantEngine: Tier-3 proxy gated to >= 5 Ex & overflow queue wired
+            string mktSrc = File.ReadAllText(Path.Combine(botDir, "Poe2MarketAndMerchantEngine.cs"));
+            Assert.Contains("preQuote.ListedPriceEx >= 5.0", mktSrc);
+            Assert.Contains("_overflowPublicTabKeys.Add(moveKey)", mktSrc);
+            Assert.Contains("dueForMaintenance", mktSrc);
+        }
+
+        [Fact]
+        public void Poe2MarketAndMerchantEngine_FlipMatchAndAngePlacement_GuardsMagicFalseMatchesAndUsesFastMove()
+        {
+            string root = SuiteTestHelpers.ResolveRepoRoot();
+            string mktSrc = File.ReadAllText(Path.Combine(root, "ForbiddenRitesSuite", "ForbiddenRitesBot", "Poe2MarketAndMerchantEngine.cs"));
+
+            // 1. TryGetFlipRelistEntry must reject Normal/Magic, require Status==PendingRelist, and NOT match bare BaseType
+            int flipIdx = mktSrc.IndexOf("private static bool TryGetFlipRelistEntry", StringComparison.Ordinal);
+            Assert.True(flipIdx > 0);
+            string flipBlock = mktSrc.Substring(flipIdx, Math.Min(1400, mktSrc.Length - flipIdx));
+            Assert.Contains("item.Rarity == Rarity.Normal || item.Rarity == Rarity.Magic", flipBlock);
+            Assert.Contains("\"PendingRelist\"", flipBlock);
+            Assert.DoesNotContain("string.Equals(e.BaseType, baseName", flipBlock);
+
+            // 2. ProcessAngeMerchantUiAsync must guard TabNames bounds, try FastMove first, and guard cursor returns
+            Assert.Contains("upperTabs?.TabNames != null && upperTabs.TabNames.Count > 1", mktSrc);
+            Assert.Contains("settings.MerchantTabIndex < lowerTabs.TabNames.Count", mktSrc);
+            Assert.Contains("var fmRes = mainCtrl.FastMove(moveLocalId);", mktSrc);
+            Assert.Contains("Returning stray cursor item", mktSrc);
+        }
     }
 }

@@ -320,6 +320,13 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
             }
 
+            // Always stash Ritual Omens (Class='Omen') so high-value crafting omens are never vendored
+            if (cls.Contains("Omen", StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("Omen of ", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
             // Stash Uncut Gems that cannot create a missing preferred skill or upgrade an existing one right now
             if (cls.Contains("Uncut", StringComparison.OrdinalIgnoreCase) || name.Contains("Uncut", StringComparison.OrdinalIgnoreCase))
                 return EngraveUncutGemTask.IsUncutGemUnusable(item.LocalId);
@@ -330,6 +337,14 @@ namespace ForbiddenRitesSuite.Bot
                             !cls.Contains("Uncut", StringComparison.OrdinalIgnoreCase);
             if (isCutGem)
             {
+                // Never auto-stash core Blasphemy / Temporal Chains aura gems while they are not yet socketed.
+                if ((name.Equals("Blasphemy", StringComparison.OrdinalIgnoreCase) ||
+                     name.Equals("Temporal Chains", StringComparison.OrdinalIgnoreCase)) &&
+                    !EngraveUncutGemTask.IsGemAlreadySocketed(name))
+                {
+                    return false;
+                }
+
                 bool isPreferredBuildGem =
                     EngraveUncutGemTask.CoreLichActiveSkills.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase)) ||
                     EngraveUncutGemTask.PreferredSpiritSkills.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase)) ||
@@ -754,10 +769,12 @@ namespace ForbiddenRitesSuite.Bot
                 (cls.Contains("Charm", StringComparison.OrdinalIgnoreCase) &&
                  (item.Rarity == Rarity.Unique || name.Contains("Golden Charm", StringComparison.OrdinalIgnoreCase) || name.Contains("Rite of Passage", StringComparison.OrdinalIgnoreCase))) ||
                 cls.Contains("SoulCore", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Omen", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Map", StringComparison.OrdinalIgnoreCase) ||
                 TabletManager.IsTablet(item) ||
                 (cls.Contains("Relic", StringComparison.OrdinalIgnoreCase) && (item.ItemLevel >= 60 || (LokiPoe.Me?.Level ?? 1) < 65)) ||
                 (cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase) && (item.Rarity >= Rarity.Rare || item.ItemLevel >= 60 || (LokiPoe.Me?.Level ?? 1) < 65)) ||
+                name.StartsWith("Omen of ", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Rune", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Logbook", StringComparison.OrdinalIgnoreCase) ||

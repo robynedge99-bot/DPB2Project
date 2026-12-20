@@ -711,6 +711,7 @@ namespace ForbiddenRitesSuite.Routine
         private static readonly string[] IgnoredDaemonSubstrings =
         {
             "TheBeastPhase1Tentacle",
+            "VaalConstructs/Ball/VaalBowlingBall",
             "LeagueAffliction/DoodadDaemons/",
             "Monsters/InvisibleFire/",
             "Monsters/InvisibleCurse/",
@@ -1076,6 +1077,10 @@ namespace ForbiddenRitesSuite.Routine
             }
         }
 
+        private static readonly Stopwatch _sharedHazardEscapeSw = new Stopwatch();
+        public static void NotifySharedHazardEscape() => _sharedHazardEscapeSw.Restart();
+        public static long MsSinceLastSharedHazardEscape() => _sharedHazardEscapeSw.IsRunning ? _sharedHazardEscapeSw.ElapsedMilliseconds : long.MaxValue;
+
         public static bool ShouldSuppressGroundHazardEscape(
             bool urgentExplosion,
             bool isCiHazard,
@@ -1293,7 +1298,8 @@ namespace ForbiddenRitesSuite.Routine
             return slotSoulrend != -1 &&
                    manaPercent >= 25f &&
                    elapsedSinceLastCastMs >= minCooldownMs &&
-                   (targetRarity >= Rarity.Rare || hasPrimaryDotActive);
+                   targetRarity >= Rarity.Rare &&
+                   hasPrimaryDotActive;
         }
 
         public static bool ShouldSkipSoloBossContagion(
@@ -1308,6 +1314,28 @@ namespace ForbiddenRitesSuite.Routine
             // Keep Contagion up on solo Unique bosses so Dark Effigy fires extra projectiles and Chaotic Freeze builds up;
             // only skip if Contagion is already active on the boss or Mana is critically low while ED is already ticking.
             return bossHasContagionAura || (bossHasEdAura && manaPercent < 25f);
+        }
+
+        public static bool ShouldSkipContagionForDotAndDash(bool enabled, bool hasRareOrBoss, int hostileCount)
+        {
+            // Keep Contagion-first even on small packs so ED always spreads to newly pulled mobs;
+            // Dot-and-Dash saves casts by suppressing extra ED (8e) and Profane Ritual (8e2) on pure trash.
+            return false;
+        }
+
+        public static bool ShouldSuppressExtraEdForDotAndDash(
+            bool enabled,
+            bool hasRareOrBoss,
+            int hostileCount,
+            bool packHasContagion,
+            bool packHasEssenceDrain)
+        {
+            return enabled && !hasRareOrBoss && hostileCount >= 3 && packHasContagion && packHasEssenceDrain;
+        }
+
+        public static bool ShouldSkipProfaneRitualForDotAndDash(bool enabled, bool hasRareOrBoss)
+        {
+            return enabled && !hasRareOrBoss;
         }
 
         public static bool HasProximalIntangibility(Monster m)

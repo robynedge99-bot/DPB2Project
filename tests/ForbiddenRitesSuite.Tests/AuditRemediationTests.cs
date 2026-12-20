@@ -102,6 +102,40 @@ namespace ForbiddenRitesSuite.Tests
             Assert.Equal(3, AutoIdentifyAndEquipTask.ComputeUnlockedCharmSlotCapacity(beltCols: 3, explicitBeltBonusCharmSlots: 2, playerBonusCharmSlots: 0, hasCharmControl4to6: false));
             Assert.Equal(5, AutoIdentifyAndEquipTask.ComputeUnlockedCharmSlotCapacity(beltCols: 5, explicitBeltBonusCharmSlots: 0, playerBonusCharmSlots: 0, hasCharmControl4to6: true, highestOccupiedCharmSlotIndex: 4));
             Assert.Equal(6, AutoIdentifyAndEquipTask.ComputeUnlockedCharmSlotCapacity(beltCols: 6, explicitBeltBonusCharmSlots: 4, playerBonusCharmSlots: 2, hasCharmControl4to6: true, highestOccupiedCharmSlotIndex: 5));
+            // Authoritative NumCharmSlots/VirtualNumCharmSlots prevents double-counting belt LocalCharmSlots=2 + player NumCharmSlots=3 as 5
+            Assert.Equal(3, AutoIdentifyAndEquipTask.ComputeUnlockedCharmSlotCapacity(beltCols: 8, explicitBeltBonusCharmSlots: 2, playerBonusCharmSlots: 2, hasCharmControl4to6: false, highestOccupiedCharmSlotIndex: 2, maxCharmSlots: 6, authoritativeTotalCharmSlots: 3));
+        }
+
+        [Fact]
+        public void AutoAllocatePassives_MapAtlasTreeTooltipToPool_MapsAllSevenTrees()
+        {
+            Assert.Equal(AutoAllocatePassivesTask.AtlasSubtreePool.Generic, AutoAllocatePassivesTask.MapAtlasTreeTooltipToPool("0/75 <size:+5>{Atlas Skill Points Acquired}"));
+            Assert.Equal(AutoAllocatePassivesTask.AtlasSubtreePool.Breach, AutoAllocatePassivesTask.MapAtlasTreeTooltipToPool("0/32 Breach Skill Points Acquired"));
+            Assert.Equal(AutoAllocatePassivesTask.AtlasSubtreePool.Expedition, AutoAllocatePassivesTask.MapAtlasTreeTooltipToPool("0/24 Expedition Skill Points Acquired"));
+            Assert.Equal(AutoAllocatePassivesTask.AtlasSubtreePool.Delirium, AutoAllocatePassivesTask.MapAtlasTreeTooltipToPool("3/31 Delirium Skill Points Acquired"));
+            Assert.Equal(AutoAllocatePassivesTask.AtlasSubtreePool.Ritual, AutoAllocatePassivesTask.MapAtlasTreeTooltipToPool("0/36 Ritual Skill Points Acquired"));
+            Assert.Equal(AutoAllocatePassivesTask.AtlasSubtreePool.Abyss, AutoAllocatePassivesTask.MapAtlasTreeTooltipToPool("0/35 Abyss Skill Points Acquired"));
+            Assert.Equal(AutoAllocatePassivesTask.AtlasSubtreePool.Temple, AutoAllocatePassivesTask.MapAtlasTreeTooltipToPool("0/36 Temple Skill Points Acquired"));
+            Assert.Null(AutoAllocatePassivesTask.MapAtlasTreeTooltipToPool(""));
+        }
+
+        [Fact]
+        public void AutoAllocatePassives_ResolveAtlasTabButtonIndex_HandlesReorderedAndMissingTooltips()
+        {
+            var reordered = new[]
+            {
+                "0/36 Temple Skill Points Acquired",
+                "3/35 Abyss Skill Points Acquired",
+                "0/75 Atlas Skill Points Acquired"
+            };
+            Assert.Equal(0, AutoAllocatePassivesTask.ResolveAtlasTabButtonIndex(reordered, AutoAllocatePassivesTask.AtlasSubtreePool.Temple));
+            Assert.Equal(1, AutoAllocatePassivesTask.ResolveAtlasTabButtonIndex(reordered, AutoAllocatePassivesTask.AtlasSubtreePool.Abyss));
+            Assert.Equal(2, AutoAllocatePassivesTask.ResolveAtlasTabButtonIndex(reordered, AutoAllocatePassivesTask.AtlasSubtreePool.Generic));
+            Assert.Equal(-1, AutoAllocatePassivesTask.ResolveAtlasTabButtonIndex(reordered, AutoAllocatePassivesTask.AtlasSubtreePool.Breach));
+
+            var blankSeven = new[] { "", "", "", "", "", "", "" };
+            Assert.Equal(5, AutoAllocatePassivesTask.ResolveAtlasTabButtonIndex(blankSeven, AutoAllocatePassivesTask.AtlasSubtreePool.Abyss));
+            Assert.Equal(6, AutoAllocatePassivesTask.ResolveAtlasTabButtonIndex(blankSeven, AutoAllocatePassivesTask.AtlasSubtreePool.Temple));
         }
     }
 }

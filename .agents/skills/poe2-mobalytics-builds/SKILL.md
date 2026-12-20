@@ -25,4 +25,13 @@ Standard `firecrawl_scrape` (`formats: ["markdown"]`) only renders the default f
      - **Skills & Supports:** `skillGems.gems[]` -> `activeSkill.name`, `weaponSet`, `subSkills[].gemSlug`.
      - **Equipment & Uniques:** `equipment.<slot>.commonItem` -> `name`, `isUnique`, `stats`.
      - **Passives & Ascendancy:** `passiveTree.ascendancyTree.priorityList[].name`, `passiveTree.mainTree.priorityList[].name`, and `selectedSlugs` counts (`mainTree`, `set1Tree`, `set2Tree`).
+   - **Prose & Inline Skill Chips (Lexical JSON):** Mobalytics stores guide text in Lexical JSON under
+     `simplifiedContent.value.root`, `descriptionPoeEquipment.value.root`, `descriptionPoeSkillGems.value.root`,
+     `descriptionPoe2PassiveTree.value.root`, and `childrenVariants[].description.value.root`.
+     When converting Lexical nodes to Markdown, **render `type == "static-data-widget"` as `node["label"]`**
+     (otherwise inline skill/item/passive names vanish and rotations print as `" ->  ->  ->  /"`).
+   - **Mapping Content Blocks to Variants:** Map each widget block ID back to its tab using
+     `NgfDocumentCmWidgetContentVariantsV1.data.childrenVariants[].childrenIds`.
+   - **Script Hygiene:** For complex `rawHtml` JSON parsing on Windows PowerShell 5.1, write a standalone
+     `.py` script in `scratch/` instead of inline `python -c` f-strings.
 5. Compare extracted variants against `DPB2_Live/Plugins/ForbiddenRitesBot/BuildProfiles/*.json` (e.g. `RequiresChaosInoculation`, `TargetUniques`, `PassiveTargetNotables`, support gem priorities).

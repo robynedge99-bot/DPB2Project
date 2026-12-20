@@ -2340,11 +2340,21 @@ namespace ForbiddenRitesSuite.Bot
                 IsWitchEquipCandidate(item))
                 return ItemTriageDisposition.SalvageForSocketsOrQuality;
 
-            // 4. Off-class martial weapons with 0 sockets and <10% quality are always trash
-            if (IsOffClassMartialWeapon(item))
-                return ItemTriageDisposition.DisenchantOrVendorTrash;
+            // 4. Off-class martial weapons with 0 sockets and <10% quality are trash UNLESS Gold-gated cross-build ID allows checking them
+            int playerLevel = 1;
+            uint playerGold = 0;
+            try { if (LokiPoe.IsInGame && LokiPoe.Me != null) playerLevel = LokiPoe.Me.Level; } catch { }
+            try { if (LokiPoe.IsInGame) playerGold = LokiPoe.InstanceInfo.PlayerGolds; } catch { }
 
-            // 5. Unidentified Witch gear waiting for a Scroll of Wisdom vs Off-Archetype Rares
+            if (IsOffClassMartialWeapon(item))
+            {
+                if (!item.IsIdentified && IsCrossBuildIdentifyCandidate(item, playerLevel, playerGold))
+                    return ItemTriageDisposition.UnidentifiedCandidate;
+                if (!item.IsIdentified)
+                    return ItemTriageDisposition.DisenchantOrVendorTrash;
+            }
+
+            // 5. Unidentified Witch gear waiting for a Scroll of Wisdom vs Gold-Gated Cross-Build Rares vs 6x Gold Trash
             if (!item.IsIdentified)
             {
                 // Class-relevant Witch gear: keep for identification
@@ -2355,32 +2365,37 @@ namespace ForbiddenRitesSuite.Bot
                     int pDex = pComp?.Dexterity ?? 0;
                     int pInt = pComp?.Intelligence ?? 0;
 
-                    // If it requires off-attributes the active profile lacks, it is trash to sell for 6x gold!
+                    // If it requires off-attributes the active profile lacks, check Gold-gated cross-build ID before 6x unID Gold!
                     if (!IsUnidentifiedArmourAttributeCompatible(item) ||
                         item.RequiredStr > pStr || item.RequiredDex > pDex || item.RequiredInt > pInt)
                     {
+                        if (IsCrossBuildIdentifyCandidate(item, playerLevel, playerGold))
+                            return ItemTriageDisposition.UnidentifiedCandidate;
                         return ItemTriageDisposition.DisenchantOrVendorTrash;
                     }
 
                     return ItemTriageDisposition.UnidentifiedCandidate;
                 }
 
-                // Off-archetype unidentified rare: preserve 6x gold multiplier by vendoring/disenchanting unidentified!
+                // Off-archetype unidentified rare: Gold-gated cross-build free ID at Doryani when rich, else preserve 6x gold multiplier!
+                if (IsCrossBuildIdentifyCandidate(item, playerLevel, playerGold))
+                    return ItemTriageDisposition.UnidentifiedCandidate;
+
                 return ItemTriageDisposition.DisenchantOrVendorTrash;
             }
 
-            // 6. Identified gear: Keep if its Weighted Sum score is high enough for Stash/Trade, or if Virtual-Finish Crafting marks it as a CraftableCandidate
-            int playerLevel = 1;
-            try { if (LokiPoe.Me != null) playerLevel = LokiPoe.Me.Level; } catch { }
+            // 6. Identified gear: Keep if cross-build meta value >= dynamic floor (3 Ex < Lv80, 10 Ex >= Lv80), high Witch score, or CraftableCandidate
             double metaEx = Poe2AutoCraftingEngine.EvaluateProfitStopMetaValueEx(item, settings, out _);
-            if (metaEx >= Math.Max(minExaltFloor, settings?.ProfitStopMinExaltValue ?? 20))
+            double dynamicSaleFloor = Poe2AutoCraftingEngine.GetDynamicMinSaleFloorEx(playerLevel, settings);
+            if (metaEx >= dynamicSaleFloor)
                 return ItemTriageDisposition.KeepValuableGearOrUnique;
 
             double score = ComputeWitchWeightedScore(item);
             if (playerLevel >= 65)
             {
+                int minKeeperIlvl = playerLevel >= 80 ? 78 : Math.Max(62, playerLevel - 5);
                 if (IsWitchEquipCandidate(item) &&
-                    item.ItemLevel >= 78 &&
+                    item.ItemLevel >= minKeeperIlvl &&
                     score >= minWeightedScore)
                 {
                     return ItemTriageDisposition.KeepValuableGearOrUnique;
@@ -2395,6 +2410,53 @@ namespace ForbiddenRitesSuite.Bot
                 return ItemTriageDisposition.CraftableCandidate;
 
             return ItemTriageDisposition.DisenchantOrVendorTrash;
+        }
+
+        /// <summary>
+        /// Gold-gated cross-build Rare identification check:
+        /// Returns true ONLY when PlayerGolds >= reserve (75k early maps Lv < 80, 150k high maps Lv >= 80),
+        /// allowing high-potential off-class Rares to be identified for FREE at Doryani and evaluated for all classes.
+        /// Below the Gold reserve, returns false to preserve PoE2's 6x unidentified Gold vendor multiplier.
+        /// </summary>
+        public static bool IsCrossBuildIdentifyCandidate(Item item, int playerLevel, uint playerGold)
+        {
+            if (item == null || !item.IsValid || item.IsIdentified || item.IsCorrupted || item.IsMirrored)
+                return false;
+            if (item.Rarity != Rarity.Rare)
+                return false;
+
+            uint goldReserve = playerLevel < 80 ? 75_000u : 150_000u;
+            if (playerGold < goldReserve)
+                return false;
+
+            string cls = string.Empty;
+            try { cls = item.Class ?? string.Empty; } catch { }
+            if (string.IsNullOrEmpty(cls))
+                return false;
+
+            bool isJewel = cls.Contains("Jewel", StringComparison.OrdinalIgnoreCase);
+            if (!isJewel && item.ItemLevel > 0 && item.ItemLevel < Math.Max(62, playerLevel - 5))
+                return false;
+
+            return isJewel ||
+                   cls.Contains("Ring", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Amulet", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Belt", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Quiver", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Bow", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Crossbow", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Spear", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Mace", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Body Armour", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Shield", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>

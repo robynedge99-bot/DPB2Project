@@ -450,9 +450,12 @@ namespace ForbiddenRitesSuite.Tests
         [Fact]
         public void ShouldCastSoulrend_FiresOnRaresBossesAndDotActiveTargetsWithGuards()
         {
-            Assert.True(ForbiddenRitesRoutine.ShouldCastSoulrend(5, Rarity.Rare, false, 25f, 1200));
-            Assert.True(ForbiddenRitesRoutine.ShouldCastSoulrend(5, Rarity.Unique, false, 50f, 1500));
-            Assert.True(ForbiddenRitesRoutine.ShouldCastSoulrend(5, Rarity.Normal, true, 50f, 1500));
+            Assert.True(ForbiddenRitesRoutine.ShouldCastSoulrend(5, Rarity.Rare, true, 25f, 1200));
+            Assert.True(ForbiddenRitesRoutine.ShouldCastSoulrend(5, Rarity.Unique, true, 50f, 1500));
+            Assert.False(ForbiddenRitesRoutine.ShouldCastSoulrend(5, Rarity.Rare, false, 25f, 1200));
+            Assert.False(ForbiddenRitesRoutine.ShouldCastSoulrend(5, Rarity.Unique, false, 50f, 1500));
+            Assert.False(ForbiddenRitesRoutine.ShouldCastSoulrend(5, Rarity.Normal, true, 50f, 1500));
+            Assert.False(ForbiddenRitesRoutine.ShouldCastSoulrend(5, Rarity.Magic, true, 50f, 1500));
 
             Assert.False(ForbiddenRitesRoutine.ShouldCastSoulrend(5, Rarity.Normal, false, 50f, 1500));
             Assert.False(ForbiddenRitesRoutine.ShouldCastSoulrend(-1, Rarity.Unique, true, 50f, 1500));
@@ -472,6 +475,41 @@ namespace ForbiddenRitesSuite.Tests
             // Multi-target pack or non-Unique -> never skip here
             Assert.False(ForbiddenRitesRoutine.ShouldSkipSoloBossContagion(2, Rarity.Unique, true, true, 10f));
             Assert.False(ForbiddenRitesRoutine.ShouldSkipSoloBossContagion(1, Rarity.Rare, true, true, 10f));
+        }
+
+        [Fact]
+        public void DotAndDashMapClear_RulesMatchSpecAndLeaveRareUniqueUnchanged()
+        {
+            // Default ON (verify DefaultValueAttribute without touching JsonSettings disk state)
+            var prop = typeof(ForbiddenRitesRoutineSettings).GetProperty(nameof(ForbiddenRitesRoutineSettings.EnableDotAndDashMapClear));
+            Assert.NotNull(prop);
+            var defAttr = (System.ComponentModel.DefaultValueAttribute)System.Attribute.GetCustomAttribute(prop, typeof(System.ComponentModel.DefaultValueAttribute));
+            Assert.NotNull(defAttr);
+            Assert.Equal(true, defAttr.Value);
+
+            // Contagion-first even on 1-2 mobs so ED always spreads to incoming stragglers
+            Assert.False(ForbiddenRitesRoutine.ShouldSkipContagionForDotAndDash(true, false, 1));
+            Assert.False(ForbiddenRitesRoutine.ShouldSkipContagionForDotAndDash(true, false, 2));
+            Assert.False(ForbiddenRitesRoutine.ShouldSkipContagionForDotAndDash(true, false, 3));
+            // Disabled or Rare/Unique -> never skip Contagion
+            Assert.False(ForbiddenRitesRoutine.ShouldSkipContagionForDotAndDash(false, false, 1));
+            Assert.False(ForbiddenRitesRoutine.ShouldSkipContagionForDotAndDash(true, true, 1));
+            Assert.False(ForbiddenRitesRoutine.ShouldSkipContagionForDotAndDash(true, true, 2));
+
+            // 3+ Normal/Magic packs: suppress extra ED (8e) only when both DoTs are already active in the pack
+            Assert.True(ForbiddenRitesRoutine.ShouldSuppressExtraEdForDotAndDash(true, false, 3, true, true));
+            Assert.True(ForbiddenRitesRoutine.ShouldSuppressExtraEdForDotAndDash(true, false, 6, true, true));
+            Assert.False(ForbiddenRitesRoutine.ShouldSuppressExtraEdForDotAndDash(true, false, 3, true, false));
+            Assert.False(ForbiddenRitesRoutine.ShouldSuppressExtraEdForDotAndDash(true, false, 3, false, true));
+            Assert.False(ForbiddenRitesRoutine.ShouldSuppressExtraEdForDotAndDash(true, false, 2, true, true));
+            // Disabled or Rare/Unique -> never suppress extra ED
+            Assert.False(ForbiddenRitesRoutine.ShouldSuppressExtraEdForDotAndDash(false, false, 4, true, true));
+            Assert.False(ForbiddenRitesRoutine.ShouldSuppressExtraEdForDotAndDash(true, true, 4, true, true));
+
+            // Profane Ritual (8e2): skip on pure Normal/Magic trash, keep on Rare/Unique or when disabled
+            Assert.True(ForbiddenRitesRoutine.ShouldSkipProfaneRitualForDotAndDash(true, false));
+            Assert.False(ForbiddenRitesRoutine.ShouldSkipProfaneRitualForDotAndDash(true, true));
+            Assert.False(ForbiddenRitesRoutine.ShouldSkipProfaneRitualForDotAndDash(false, false));
         }
 
         [Fact]

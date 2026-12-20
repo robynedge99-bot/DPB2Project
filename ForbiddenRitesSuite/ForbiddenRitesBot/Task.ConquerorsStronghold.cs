@@ -50,8 +50,12 @@ namespace ForbiddenRitesSuite.Bot
         public static bool HasActiveConquerorsUi()
         {
             return ConquerorsSdkBridge.IsBattlefieldUiOpened() ||
-                   ConquerorsSdkBridge.IsMissionsUiOpened() ||
-                   ConquerorsSdkBridge.IsItemContainerUiOpened();
+                   ConquerorsSdkBridge.IsItemContainerUiOpened() ||
+                   (ConquerorsSdkBridge.IsMissionsUiOpened() &&
+                    (!LokiPoe.InGameState.AtlasUi.IsOpened ||
+                     ConquerorsSdkBridge.IsMissionsDialogueOpen() ||
+                     ConquerorsSdkBridge.IsRecruitmentPanelOpened() ||
+                     ConquerorsSdkBridge.IsAttackPanelOpened()));
         }
 
         internal static class ConquerorsSdkBridge
@@ -579,6 +583,15 @@ namespace ForbiddenRitesSuite.Bot
 
         private async Task<bool> HandleMissionsUiAsync()
         {
+            if (LokiPoe.InGameState.AtlasUi.IsOpened &&
+                !ConquerorsSdkBridge.IsMissionsDialogueOpen() &&
+                !ConquerorsSdkBridge.IsRecruitmentPanelOpened() &&
+                !ConquerorsSdkBridge.IsAttackPanelOpened())
+            {
+                _missionsDispatchSw.Reset();
+                return false;
+            }
+
             if (ConquerorsSdkBridge.IsMissionsDialogueOpen())
             {
                 await Coroutine.Sleep(150);

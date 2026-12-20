@@ -1,6 +1,6 @@
 # Path of Exile 2 (1.0.0) Day-1 Witch (`Lich`) Autonomous Bot Runbook & Verification Checklist
 
-**Target Build (Locked):** Witch (`Lich`) — `Essence Drain` + `Contagion` + `Soul Extraction` (`Decay`) + `Dark Effigy` [`Chaos Inoculation` + `Eternal Life` + `Atziri's Disdain` + `10,000+` ES]  
+**Target Build (Locked):** Witch (`Lich`) — `Essence Drain` + `Contagion` + `Soul Extraction` / **`Soulrend` (`Rending Staff`)** + `Dark Effigy` (1 totem) [`Full Life` + `Eternal Life` + `Atziri's Disdain` + `Darkness Enthroned` + `9–10k+` ES]  
 **Target Challenge League:** `Conquerors of Wraeclast` (`HC Conquerors of Wraeclast`, `Standard`, `Hardcore`)  
 **Active Build Profile:** `BuildProfiles/Witch_ED_Contagion_Lich_1_0.json` (`ActiveBuildProfileName: "Witch_ED_Contagion_Lich_1_0"`)  
 **Workspace Root:** `c:\Users\robyn\Documents\POE Antigravity\POE2`  
@@ -12,6 +12,10 @@
 
 | Guardrail | Rule & Impact | Enforcement Location |
 | :--- | :--- | :--- |
+| **`Eldritch Empowerment` Bug Ban** | **Do NOT** allocate `Eldritch Empowerment` on Lich while running `Decaying Hex` / `Doedre's Undoing` (drains Energy Shield per tick / per toad on ground). Use **`Rupture the Soul`** as the 3rd Lich ascendancy until fixed. | `Witch_ED_Contagion_Lich_1_0.json`, `Task.AutoAllocatePassives.cs` |
+| **`Execute III` DoT Tooltip Bug** | `Execute III` only scales **hit** damage (`Dark Effigy`), **not** Damage over Time (`Essence Drain` / `Contagion` / `Decay`), despite a misleading tooltip increase. | `Witch_ED_Contagion_Lich_1_0.json`, `Task.EngraveUncutGem.cs` |
+| **`Rending Staff` Quality Guard** | Do **NOT** quality a `Rending Staff` if targeting `Acute Affliction` on `Soulrend` (`< 1s` debuff duration). If already qual'd over `1s`, use `Swift Affliction II`. | `poe2-1-0-release-guardrails.md`, `Witch_ED_Contagion_Lich_1_0.json` |
+| **`Dark Effigy` 1-Totem Rule** | In 1.0 totems consume player mana per skill cast. Run **1 totem** (`Urgent Totems` + `Efficiency II` + `Execute III` + `Withering Touch` + `Vorana's Siege`) instead of `Overabundance`. | `Witch_ED_Contagion_Lich_1_0.json`, `Task.EngraveUncutGem.cs` |
 | **`Withering Disintegration` Hard Ban** | New Keystone north-east of Witch/Sorceress start grants *"You deal no Damage over Time"*. Allocating it zeroes `Essence Drain`, `Contagion`, and `Decay`, starving `Soul Extraction`. **NEVER** allocate it. | `Task.AutoAllocatePassives.cs` (`IsExcludedPassiveNode` by name + `"deal no Damage over Time"`) |
 | **`Atziri's Disdain` + `Eternal Life` Gate** | `Atziri's Disdain` (`Gold Circlet`) causes `10–25%` of damage to bypass Energy Shield. On `Chaos Inoculation` (`1 HP`), equipping it without `Eternal Life` causes instant `1 HP` deaths. **NEVER** equip or buy for use unless `Eternal Life` is allocated. | `Task.AutoIdentifyAndEquip.cs`, `Poe2LootTriageEngine.cs`, `Task.NpcDialog.cs`, `Poe2MarketAndMerchantEngine.cs`, `UpgradeEvaluator.cs` |
 | **`Convalescence` Tab Routing** | Removed from the Witch Spirit gemcutting page in 1.0.0. Must be cut via the **Sorceress / All Gems** tab on any Uncut Spirit Gem (`Char Lv 41+`). | `Task.EngraveUncutGem.cs` (`SpiritGemcuttingUi`) |

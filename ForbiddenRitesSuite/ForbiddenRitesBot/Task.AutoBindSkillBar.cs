@@ -95,7 +95,7 @@ namespace ForbiddenRitesSuite.Bot
             new PrioritySkillSpec { Label = "Contagion", Aliases = new[] { "Contagion" }, PreferredSlot = 2 },
             new PrioritySkillSpec { Label = "Despair", Aliases = new[] { "Despair" }, PreferredSlot = 3 },
             new PrioritySkillSpec { Label = "Soulrend", Aliases = new[] { "Soulrend", "SoulRend" }, PreferredSlot = 5 },
-            new PrioritySkillSpec { Label = "Temporal Chains", Aliases = new[] { "Temporal Chains", "TemporalChains" }, PreferredSlot = 5 },
+            new PrioritySkillSpec { Label = "Temporal Chains", Aliases = new[] { "Temporal Chains", "TemporalChains" }, PreferredSlot = 10 },
             new PrioritySkillSpec { Label = "Unearth", Aliases = new[] { "Unearth", "BoneCone" }, PreferredSlot = 6 },
             new PrioritySkillSpec { Label = "Dark Effigy", Aliases = new[] { "Dark Effigy", "GenericDeployTotem", "DarkEffigy" }, PreferredSlot = 7 },
             new PrioritySkillSpec { Label = "Sigil of Power", Aliases = new[] { "Sigil of Power", "SigilOfPower", "CircleOfPower" }, PreferredSlot = 4 },

@@ -221,9 +221,33 @@ namespace ForbiddenRitesSuite.Bot
                     .FirstOrDefault(o => o != null && o.IsValid && o.IsTargetable &&
                                          ((o.Name ?? string.Empty).Contains("Temple Console", StringComparison.OrdinalIgnoreCase) ||
                                           (o.Metadata ?? string.Empty).Contains("TempleConsole", StringComparison.OrdinalIgnoreCase) ||
-                                          (o.Metadata ?? string.Empty).Contains("IncursionConsole", StringComparison.OrdinalIgnoreCase)));
+                                          (o.Metadata ?? string.Empty).Contains("IncursionConsole", StringComparison.OrdinalIgnoreCase) ||
+                                          (o.Metadata ?? string.Empty).Contains("HubInteractible", StringComparison.OrdinalIgnoreCase)));
                 if (console == null)
                 {
+                    var summonObj = LokiPoe.ObjectManager.Objects
+                        .FirstOrDefault(o => o != null && o.IsValid && o.IsTargetable &&
+                                             ((o.Metadata ?? string.Empty).Contains("SummonAllyHub", StringComparison.OrdinalIgnoreCase) ||
+                                              (o.Name ?? string.Empty).Contains("Summon Doryani", StringComparison.OrdinalIgnoreCase)));
+                    if (summonObj != null)
+                    {
+                        if (summonObj.Distance > 25f && PlayerMoverManager.Current != null)
+                        {
+                            PlayerMoverManager.Current.MoveTowards(summonObj.Position);
+                            await Coroutine.Sleep(120);
+                            return true;
+                        }
+
+                        Log.InfoFormat("[VaalTempleTask] Clicking '{0}' (Id={1}) to unlock Vaal Ruins Temple Console...", summonObj.Name, summonObj.Id);
+                        bool ok = await Coroutines.InteractWith(summonObj);
+                        if (ok)
+                        {
+                            _cooldownSw.Restart();
+                            await Coroutine.Sleep(800);
+                            return true;
+                        }
+                    }
+
                     Vector2i myPos = LokiPoe.MyPosition;
                     Vector2i hubCenter = new Vector2i(561, 264);
                     if (myPos.Distance(hubCenter) > 45f && PlayerMoverManager.Current != null)
@@ -239,7 +263,7 @@ namespace ForbiddenRitesSuite.Bot
 
                     if (!_cooldownSw.IsRunning)
                         _cooldownSw.Restart();
-                    if (_cooldownSw.ElapsedMilliseconds >= 3000)
+                    if (_cooldownSw.ElapsedMilliseconds >= 12000)
                     {
                         Log.Warn("[VaalTempleTask] Neither Atziri's Temple portal nor Temple Console found in Vaal Ruins; exiting via return portal.");
                         _hubAttempts = 3;

@@ -559,7 +559,7 @@ namespace ForbiddenRitesSuite.Mover
                         LokiPoe.ObjectManager.GetObjectsByType<Monster>()
                             .Any(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable && !m.CannotDie &&
                                       !IsMoverIgnoredDaemonOrImmune(m) &&
-                                      m.Distance <= (IsDeliriumFogSprintActive ? (m.Rarity == DreamPoeBot.Loki.Game.GameData.Rarity.Unique ? 26f : 12f) : 60f)))
+                                      m.Distance <= (IsDeliriumFogSprintActive ? (m.Rarity == DreamPoeBot.Loki.Game.GameData.Rarity.Unique ? 26f : 12f) : 85f)))
                     {
                         sprint = false;
                     }
@@ -569,7 +569,7 @@ namespace ForbiddenRitesSuite.Mover
 
             if (sprint == _isSprinting)
                 return;
-            long reengageCooldownMs = _lastSprintStopWasSharpTurn ? 320 : 450;
+            long reengageCooldownMs = _lastSprintStopWasSharpTurn ? 600 : 1800;
             if (sprint && _sprintToggleSw.IsRunning && _sprintToggleSw.ElapsedMilliseconds < reengageCooldownMs)
                 return;
 
@@ -2179,8 +2179,8 @@ namespace ForbiddenRitesSuite.Mover
 
             bool hardStop = inTownOrHideout || stopForFinalSingleClick || hasBlockingHostile || (nearFinalNode && steerDist <= 20f);
             bool pivotStop = inSharpTurnPivotWindow || triggerSharpTurn;
-            float sprintMinDist = isSprinting ? 22f : 75f;
-            float steerMinDist = isSprinting ? 22f : 36f;
+            float sprintMinDist = isSprinting ? 22f : 125f;
+            float steerMinDist = isSprinting ? 22f : 48f;
 
             bool softEligible = destDist > sprintMinDist && (!nearFinalNode || steerDist > steerMinDist);
             bool minHoldProtecting = isSprinting && sprintHeldMs < minSprintHoldMs && !hardStop && !pivotStop;

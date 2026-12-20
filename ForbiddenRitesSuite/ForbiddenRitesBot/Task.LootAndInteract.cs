@@ -341,6 +341,10 @@ namespace ForbiddenRitesSuite.Bot
 
         public static Vector2i GetActiveEssenceCenter() => _lastCrackedEssencePos;
 
+        public const long StrongboxEncounterTimeoutMs = 75000;
+        public const float StrongboxEncounterLeashDist = 220f;
+        public const float StrongboxHostileClearRadius = 125f;
+
         public static Vector2i GetActiveStrongboxCenter() => _lastActivatedStrongboxPos;
 
         public static bool HasActiveStrongboxEncounter(uint areaHash, Vector2i myPos)
@@ -348,7 +352,7 @@ namespace ForbiddenRitesSuite.Bot
             if (!_activeStrongboxEncounterSw.IsRunning || _lastActivatedStrongboxHash != areaHash || _lastActivatedStrongboxPos == Vector2i.Zero)
                 return false;
             long elapsed = _activeStrongboxEncounterSw.ElapsedMilliseconds;
-            if (elapsed >= 35000 || myPos.Distance(_lastActivatedStrongboxPos) > 90f)
+            if (elapsed >= StrongboxEncounterTimeoutMs || myPos.Distance(_lastActivatedStrongboxPos) > StrongboxEncounterLeashDist)
             {
                 _activeStrongboxEncounterSw.Stop();
                 return false;
@@ -362,8 +366,10 @@ namespace ForbiddenRitesSuite.Bot
                            ch.Position.Distance(_lastActivatedStrongboxPos) <= 20f);
 
             bool hostilesNearBox = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
-                .Any(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable && !m.IsHidden && !m.CannotDie && !m.IsImprisoned &&
-                          m.Position.Distance(_lastActivatedStrongboxPos) <= 75f &&
+                .Any(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable &&
+                          (!m.IsHidden || m.Position.Distance(_lastActivatedStrongboxPos) <= 95f) &&
+                          !m.CannotDie && !m.IsImprisoned &&
+                          m.Position.Distance(_lastActivatedStrongboxPos) <= StrongboxHostileClearRadius &&
                           !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) && !ForbiddenRitesRoutine.IsDamageImmune(m));
             if (hostilesNearBox)
             {
@@ -376,9 +382,9 @@ namespace ForbiddenRitesSuite.Bot
             if (_strongboxUnlockedAtMs == 0)
                 _strongboxUnlockedAtMs = elapsed;
 
-            // Hold 2.5s after Strongbox unlocks and last wave mob dies so loot pops and labels materialize
+            // Hold 3.5s after Strongbox unlocks and last wave mob dies so loot pops and labels materialize
             long lastEventMs = Math.Max(_strongboxUnlockedAtMs, _lastStrongboxHostileSeenMs);
-            if (elapsed - lastEventMs < 2500)
+            if (elapsed - lastEventMs < 3500)
                 return true;
 
             _activeStrongboxEncounterSw.Stop();
@@ -647,10 +653,12 @@ namespace ForbiddenRitesSuite.Bot
                         _activeAbyssIconPos = activeAbyssIcon.LastSeenPosition;
                         _activeAbyssIconSw.Restart();
                     }
-                    else if (_activeAbyssIconSw.IsRunning && _activeAbyssIconSw.ElapsedMilliseconds >= 25000)
+                    bool iconHasActiveContent = HasActiveAbyssContentNear(activeAbyssIcon.LastSeenPosition);
+                    long iconTimeoutMs = iconHasActiveContent ? 45000 : 8000;
+                    if (_activeAbyssIconSw.IsRunning && _activeAbyssIconSw.ElapsedMilliseconds >= iconTimeoutMs)
                     {
-                        Log.WarnFormat("[LootAndInteractTask] Abyss MinimapIcon '{0}' @ {1} remained active for >=25s; releasing anchor to prevent loop.",
-                            activeAbyssIcon.MinimapIcon.Name, activeAbyssIcon.LastSeenPosition);
+                        Log.WarnFormat("[LootAndInteractTask] Abyss MinimapIcon '{0}' @ {1} remained active for >={2}s (activeContent={3}); releasing anchor to prevent loop.",
+                            activeAbyssIcon.MinimapIcon.Name, activeAbyssIcon.LastSeenPosition, iconTimeoutMs / 1000, iconHasActiveContent);
                         _timedOutAbyssIconPositions.Add(activeAbyssIcon.LastSeenPosition);
                         _activeAbyssIconPos = Vector2i.Zero;
                         _activeAbyssIconSw.Reset();
@@ -676,28 +684,7 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 else
                 {
-                    bool abyssMobNear = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
-                        .Any(m =>
-                        {
-                            if (m == null || !m.IsValid || !m.IsAliveHostile || m.IsHidden ||
-                                !m.IsTargetable || m.CannotDie || m.IsImprisoned)
-                                return false;
-                            if (m.Position.Distance(_lastActivatedAbyssPos) > 130f)
-                                return false;
-                            if (ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) || ForbiddenRitesRoutine.IsDamageImmune(m))
-                                return false;
-                            string meta = m.Metadata ?? string.Empty;
-                            return meta.Contains("Abyss", StringComparison.OrdinalIgnoreCase) ||
-                                   meta.Contains("Lightless", StringComparison.OrdinalIgnoreCase);
-                        });
-
-                    bool unopenedAbyssChest = LokiPoe.ObjectManager.GetObjectsByType<Chest>()
-                        .Any(c => c != null && c.IsValid && c.IsTargetable && !c.IsOpened && !c.IsLocked &&
-                                  c.Position.Distance(_lastActivatedAbyssPos) <= 120f &&
-                                  (((c.Metadata ?? string.Empty).Contains("Abyss", StringComparison.OrdinalIgnoreCase)) ||
-                                   ((c.Name ?? string.Empty).Contains("Abyssal", StringComparison.OrdinalIgnoreCase))));
-
-                    if (elapsed < 6000 || abyssMobNear || unopenedAbyssChest)
+                    if (elapsed < 6000 || HasActiveAbyssContentNear(_lastActivatedAbyssPos))
                     {
                         abyssCenter = _lastActivatedAbyssPos;
                         return true;
@@ -708,6 +695,46 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             return false;
+        }
+
+        private static bool HasActiveAbyssContentNear(Vector2i center)
+        {
+            bool abyssMobNear = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                .Any(m =>
+                {
+                    if (m == null || !m.IsValid || !m.IsAliveHostile || m.IsHidden ||
+                        !m.IsTargetable || m.CannotDie || m.IsImprisoned)
+                        return false;
+                    float distFromAbyss = m.Position.Distance(center);
+                    if (distFromAbyss > 130f)
+                        return false;
+                    if (ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) || ForbiddenRitesRoutine.IsDamageImmune(m))
+                        return false;
+                    // Clear ALL hostiles within 85f of the Abyss infected area (plus Abyss/Lightless out to 130f)
+                    if (distFromAbyss <= 85f)
+                        return true;
+                    string meta = m.Metadata ?? string.Empty;
+                    return meta.Contains("Abyss", StringComparison.OrdinalIgnoreCase) ||
+                           meta.Contains("Lightless", StringComparison.OrdinalIgnoreCase);
+                });
+
+            if (abyssMobNear)
+                return true;
+
+            bool unopenedAbyssChest = LokiPoe.ObjectManager.GetObjectsByType<Chest>()
+                .Any(c => c != null && c.IsValid && c.IsTargetable && !c.IsOpened && !c.IsLocked &&
+                          c.Position.Distance(center) <= 120f &&
+                          (((c.Metadata ?? string.Empty).Contains("Abyss", StringComparison.OrdinalIgnoreCase)) ||
+                           ((c.Name ?? string.Empty).Contains("Abyssal", StringComparison.OrdinalIgnoreCase))));
+
+            if (unopenedAbyssChest)
+                return true;
+
+            return LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
+                .Any(at => at != null && at.IsValid && at.IsTargetable &&
+                           at.Position.Distance(center) <= 120f &&
+                           (((at.Metadata ?? string.Empty).Contains("AbyssSubAreaTransition", StringComparison.OrdinalIgnoreCase)) ||
+                            ((at.Name ?? string.Empty).Contains("Abyssal Depths", StringComparison.OrdinalIgnoreCase))));
         }
 
         public string Name => "LootAndInteractTask";
@@ -942,7 +969,7 @@ namespace ForbiddenRitesSuite.Bot
                 kind = "GroundLoot";
                 return true;
             }
-            if (o is Chest ch && !ch.IsOpened && !ch.IsLocked && !ch.OpensOnDamage)
+            if (o is Chest ch && !ch.IsOpened && (!ch.IsLocked || IsConquerorsSuppliesChest(ch)) && !ch.OpensOnDamage)
             {
                 bool inEndgameArea = LokiPoe.CurrentWorldArea != null &&
                     (LokiPoe.CurrentWorldArea.IsMap || AtlasProgressionService.IsEndgameLeagueSubArea(LokiPoe.CurrentWorldArea));
@@ -1115,7 +1142,7 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
             if (o is WorldItem wi) return !wi.IsValid;
-            if (o is Chest ch) return ch.IsOpened || !ch.IsTargetable;
+            if (o is Chest ch) return ch.IsStrongBox ? (ch.IsOpened || (!ch.IsLocked && !ch.IsTargetable)) : (IsConquerorsSuppliesChest(ch) ? ch.IsOpened : (ch.IsOpened || !ch.IsTargetable));
             if (IsDeliriumMirrorInitiator(o)) return IsDeliriumMirrorInteracted(o) || _blacklistedIds.Contains(id);
             if (IsBrequelInitiator(o)) return IsBrequelInteracted(o) || _blacklistedIds.Contains(id);
             if ((o.Metadata ?? string.Empty).Contains("ElderMadox", StringComparison.OrdinalIgnoreCase))
@@ -1221,7 +1248,9 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 if (o is Chest pch)
                 {
-                    if (!pch.IsOpened && !pch.IsLocked && !pch.OpensOnDamage && pch.IsTargetable && IsHighValueOrQuestChest(pch))
+                    if (!pch.IsOpened && !pch.OpensOnDamage &&
+                        ((!pch.IsLocked && pch.IsTargetable) || IsConquerorsSuppliesChest(pch)) &&
+                        IsHighValueOrQuestChest(pch))
                     {
                         _pendingBacktrackPois[pch.Id] = (pch.Position, $"{pch.Rarity} Chest '{pch.Name}'");
                     }
@@ -1580,6 +1609,40 @@ namespace ForbiddenRitesSuite.Bot
                                 {
                                     opened = true;
                                     break;
+                                }
+                            }
+                        }
+
+                        if (!opened)
+                        {
+                            var nearbyAltar = LokiPoe.ObjectManager.Objects
+                                .Where(o => o != null && o.IsValid && o.IsTargetable && o.Distance <= 45f)
+                                .Where(o =>
+                                {
+                                    string meta = o.Metadata ?? string.Empty;
+                                    string nm = o.Name ?? string.Empty;
+                                    return (meta.Contains("Ritual", StringComparison.OrdinalIgnoreCase) &&
+                                            (meta.Contains("Altar", StringComparison.OrdinalIgnoreCase) ||
+                                             meta.Contains("Rune", StringComparison.OrdinalIgnoreCase) ||
+                                             meta.Contains("Reward", StringComparison.OrdinalIgnoreCase))) ||
+                                           nm.Contains("Ritual Rewards", StringComparison.OrdinalIgnoreCase) ||
+                                           nm.Contains("Ritual Altar", StringComparison.OrdinalIgnoreCase);
+                                })
+                                .OrderBy(o => o.Distance)
+                                .FirstOrDefault();
+                            if (nearbyAltar != null)
+                            {
+                                Log.InfoFormat("[LootAndInteractTask] Interacting directly with Ritual altar '{0}' (dist={1:F1}) to open RitualFavorsUi...",
+                                    nearbyAltar.Name ?? nearbyAltar.Metadata, nearbyAltar.Distance);
+                                await Coroutines.InteractWith(nearbyAltar, false);
+                                for (int w = 0; w < 6; w++)
+                                {
+                                    await Coroutine.Sleep(120);
+                                    if (LokiPoe.InGameState.RitualFavorsUi.IsOpened)
+                                    {
+                                        opened = true;
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -2040,7 +2103,8 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // 1. Loot high-value ground items within LootRange (skip during active Breach wave, or when <=60% HP / hybrid<=30% ES with active hostiles nearby)
-            bool deliriumFogSprint = AtlasProgressionService.IsBossRushSprintActive();
+            bool deliriumFogSprint = AtlasProgressionService.IsTimedDeliriumMirrorSprintActive() &&
+                                     !EndgameMapTask.IsPostBossInArea(currentHash);
             if (s.EnableLooting && !lowHpInDanger && !activeBreachEncounter && !activeRitualEncounter)
             {
                 bool speedrunLoot = CombatTask.IsCampaignSpeedrunRush();
@@ -2319,6 +2383,47 @@ namespace ForbiddenRitesSuite.Bot
                     .ThenBy(ch => ch.Distance)
                     .FirstOrDefault();
 
+                // If a Conqueror Supplies crate is locked/untargetable, approach it so local guards are cleared and it unlocks.
+                if (chest == null && !deliriumFogSprint && !activeRitualEncounter)
+                {
+                    var lockedSupplies = LokiPoe.ObjectManager.GetObjectsByType<Chest>()
+                        .Where(ch => ch != null && ch.IsValid && !_blacklistedIds.Contains(ch.Id) &&
+                                     !ch.IsOpened && IsConquerorsSuppliesChest(ch) &&
+                                     (ch.IsLocked || !ch.IsTargetable) &&
+                                     ch.Distance <= 130f)
+                        .OrderBy(ch => ch.Distance)
+                        .FirstOrDefault();
+                    if (lockedSupplies != null)
+                    {
+                        bool guardAliveNear = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                            .Any(m => m != null && m.IsValid && m.IsAliveHostile && !m.IsHidden &&
+                                      m.IsTargetable && !m.CannotDie &&
+                                      m.Position.Distance(lockedSupplies.Position) <= 95f &&
+                                      !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) &&
+                                      !ForbiddenRitesRoutine.IsDamageImmune(m));
+                        if (guardAliveNear || lockedSupplies.Distance > 22f)
+                        {
+                            if (lockedSupplies.Distance > 22f)
+                            {
+                                if (_backtrackLogSw.ElapsedMilliseconds >= 2500)
+                                {
+                                    _backtrackLogSw.Restart();
+                                    Log.InfoFormat("[LootAndInteractTask] Approaching locked/guarded Conqueror Supplies '{0}' @ {1} (dist={2:F1}) to clear local guards.",
+                                        lockedSupplies.Name, lockedSupplies.Position, lockedSupplies.Distance);
+                                }
+                                var approach = await TryMoveTowardInteractableAsync(
+                                    lockedSupplies.Id,
+                                    lockedSupplies.Name,
+                                    lockedSupplies.Position,
+                                    lockedSupplies.Distance,
+                                    "ConquerorSupplies",
+                                    permanentZoneBlacklist: false);
+                                return approach != ApproachStatus.UnreachableOrStalled;
+                            }
+                        }
+                    }
+                }
+
                 if (chest != null)
                 {
                     if (chest.Distance > 16f)
@@ -2357,11 +2462,11 @@ namespace ForbiddenRitesSuite.Bot
                     return true;
                 }
 
-                // Wait for any active locked Strongbox nearby to finish spawning & pop its rewards (up to 20s)
+                // Wait for any active locked Strongbox nearby to finish spawning, clear ambush waves & pop its rewards (up to 70s)
                 var activeStrongbox = (!deliriumFogSprint && !activeRitualEncounter)
                     ? LokiPoe.ObjectManager.GetObjectsByType<Chest>()
                         .Where(ch => ch != null && ch.IsValid && ch.IsStrongBox &&
-                                     ch.IsLocked && !ch.IsOpened && ch.Distance <= 55f)
+                                     ch.IsLocked && !ch.IsOpened && ch.Distance <= 180f)
                         .OrderBy(ch => ch.Distance)
                         .FirstOrDefault()
                     : null;
@@ -2372,9 +2477,33 @@ namespace ForbiddenRitesSuite.Bot
                         sbSw = Stopwatch.StartNew();
                         _activeStrongboxSw[activeStrongbox.Id] = sbSw;
                     }
-                    if (sbSw.ElapsedMilliseconds < 20000)
+                    if (sbSw.ElapsedMilliseconds < 70000)
                     {
-                        if (activeStrongbox.Distance > 26f)
+                        var sbStraggler = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                            .Where(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable &&
+                                        (!m.IsHidden || m.Position.Distance(activeStrongbox.Position) <= 95f) &&
+                                        !m.CannotDie && !m.IsImprisoned &&
+                                        m.Position.Distance(activeStrongbox.Position) <= StrongboxHostileClearRadius &&
+                                        !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) && !ForbiddenRitesRoutine.IsDamageImmune(m))
+                            .OrderBy(m => m.Distance)
+                            .FirstOrDefault();
+                        if (sbStraggler != null)
+                        {
+                            if (sbStraggler.Distance > 35f)
+                            {
+                                var approachMob = await TryMoveTowardInteractableAsync(
+                                    sbStraggler.Id,
+                                    sbStraggler.Name,
+                                    sbStraggler.Position,
+                                    sbStraggler.Distance,
+                                    "ActiveStrongboxStraggler",
+                                    permanentZoneBlacklist: false);
+                                return approachMob != ApproachStatus.UnreachableOrStalled;
+                            }
+                            await Coroutine.Sleep(100);
+                            return true;
+                        }
+                        if (activeStrongbox.Distance > 30f)
                         {
                             var approachSb = await TryMoveTowardInteractableAsync(
                                 activeStrongbox.Id,
@@ -2422,6 +2551,22 @@ namespace ForbiddenRitesSuite.Bot
                                     !Layer0ExplorationGrid.IsInForwardCorridor(fwdSegStart, fwdSegEnd, kvp.Value.Pos, 45f))
                                     return false;
                             }
+                        }
+                        if (inMapBacktrack &&
+                            kvp.Key != _activeBacktrackPoiId &&
+                            kvp.Value.Pos.Distance(myPosForInteract) > 140f &&
+                            kvp.Value.Label != null &&
+                            (kvp.Value.Label.Contains("Regal Shard", StringComparison.OrdinalIgnoreCase) ||
+                             kvp.Value.Label.Contains("Chance Shard", StringComparison.OrdinalIgnoreCase) ||
+                             kvp.Value.Label.Contains("Transmutation Shard", StringComparison.OrdinalIgnoreCase) ||
+                             kvp.Value.Label.Contains("Artificer's Shard", StringComparison.OrdinalIgnoreCase) ||
+                             kvp.Value.Label.Contains("Orb of Augmentation", StringComparison.OrdinalIgnoreCase) ||
+                             kvp.Value.Label.Contains("Orb of Transmutation", StringComparison.OrdinalIgnoreCase) ||
+                             kvp.Value.Label.Contains("Scroll of Wisdom", StringComparison.OrdinalIgnoreCase) ||
+                             kvp.Value.Label.Contains("Armourer's Scrap", StringComparison.OrdinalIgnoreCase) ||
+                             kvp.Value.Label.Contains("Blacksmith's Whetstone", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            return false;
                         }
                         if (inMapBacktrack &&
                             kvp.Key != _activeBacktrackPoiId &&
@@ -4105,6 +4250,17 @@ namespace ForbiddenRitesSuite.Bot
                    m.Contains("Quest", StringComparison.OrdinalIgnoreCase);
         }
 
+        private static bool IsConquerorsSuppliesChest(Chest ch)
+        {
+            if (ch == null)
+                return false;
+            string meta = ch.Metadata ?? string.Empty;
+            string name = ch.Name ?? string.Empty;
+            return meta.Contains("Chests/Conquerors", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("SuppliesChest", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("Supplies", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsLeagueOrQuestChestMeta(Chest ch)
         {
             if (ch == null)
@@ -4126,12 +4282,16 @@ namespace ForbiddenRitesSuite.Bot
                    meta.Contains("Vaal", StringComparison.OrdinalIgnoreCase) ||
                    meta.Contains("Conquerors", StringComparison.OrdinalIgnoreCase) ||
                    meta.Contains("Supply", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("Supplies", StringComparison.OrdinalIgnoreCase) ||
+                   meta.Contains("Cache", StringComparison.OrdinalIgnoreCase) ||
                    meta.Contains("Treasury", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Strongbox", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Relic", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Vault", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Supply", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Supplies", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Cache", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Treasury", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Vaal", StringComparison.OrdinalIgnoreCase) ||
                    name.Contains("Vessel", StringComparison.OrdinalIgnoreCase);
@@ -4836,6 +4996,7 @@ namespace ForbiddenRitesSuite.Bot
                 m.Contains("BossPlatformLever", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("PrecursorBeacon", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("SummonDoryani", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("DoryaniMapCorruptedBoss", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("MirrorKalandraPrimer", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("SimulacrumEscalationShard", StringComparison.OrdinalIgnoreCase) ||
                 m.Contains("SimulacrumEndMirror", StringComparison.OrdinalIgnoreCase) ||
@@ -5285,9 +5446,15 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
 
-            // Reject 0-socket, 0-quality off-class martial weapons (Crude Bow, Mace, Crossbow, Sword, Axe, Spear, Quiver) so they don't clog backpack
+            // Reject 0-socket, 0-quality off-class martial weapons UNLESS Gold-gated cross-build Rare identification is active
             if (Poe2LootTriageEngine.IsOffClassMartialWeapon(item))
-                return false;
+            {
+                if (!(item.Rarity == Rarity.Rare &&
+                      Poe2LootTriageEngine.IsCrossBuildIdentifyCandidate(item, LokiPoe.Me?.Level ?? 1, LokiPoe.InstanceInfo.PlayerGolds)))
+                {
+                    return false;
+                }
+            }
 
             if (item.Rarity == Rarity.Rare)
             {
@@ -5300,12 +5467,18 @@ namespace ForbiddenRitesSuite.Bot
                         return true;
                     }
 
+                    int lootPlayerLvl = LokiPoe.Me?.Level ?? 1;
+                    uint lootPlayerGold = LokiPoe.InstanceInfo.PlayerGolds;
+                    if (Poe2LootTriageEngine.IsCrossBuildIdentifyCandidate(item, lootPlayerLvl, lootPlayerGold))
+                        return true;
+
                     if (!Poe2LootTriageEngine.IsWitchEquipCandidate(item))
                         return false;
 
                     int rareArea = Math.Max(1, item.Size.X * item.Size.Y);
+                    int minLootIlvl = lootPlayerLvl >= 80 ? 78 : Math.Max(62, lootPlayerLvl - 5);
                     return item.ItemLevel == 0 ||
-                           item.ItemLevel >= 78 ||
+                           item.ItemLevel >= minLootIlvl ||
                            (item.ItemLevel >= 75 && rareArea <= 4);
                 }
                 return true;
