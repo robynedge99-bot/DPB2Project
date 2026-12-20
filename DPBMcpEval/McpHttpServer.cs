@@ -482,6 +482,69 @@ namespace McpEval
                         isError = true;
                     }
                     break;
+                case "get_stash_info":
+                    try
+                    {
+                        var stashInfo = await RunReadOnlyOnTickAsync(() => McpDirectControl.GetStashInfo(), 5).ConfigureAwait(false);
+                        text = JsonConvert.SerializeObject(stashInfo, Formatting.None);
+                        isError = false;
+                    }
+                    catch (Exception ex)
+                    {
+                        text = $"get_stash_info failed: {ex.Message}";
+                        isError = true;
+                    }
+                    break;
+                case "switch_stash_tab":
+                    try
+                    {
+                        string tabName = arguments?["tabName"]?.ToString();
+                        var res = await McpDirectControl.SwitchStashTabAsync(tabName).ConfigureAwait(false);
+                        text = JsonConvert.SerializeObject(res, Formatting.None);
+                        isError = false;
+                    }
+                    catch (Exception ex)
+                    {
+                        text = $"switch_stash_tab failed: {ex.Message}";
+                        isError = true;
+                    }
+                    break;
+                case "stash_withdraw":
+                    try
+                    {
+                        string itemName = arguments?["itemName"]?.ToString();
+                        int amount = 1;
+                        if (arguments?["amount"] != null && int.TryParse(arguments["amount"].ToString(), out int parsedAmt))
+                            amount = parsedAmt;
+                        string tabName = arguments?["tabName"]?.ToString();
+                        var res = await McpDirectControl.StashWithdrawAsync(itemName, amount, tabName).ConfigureAwait(false);
+                        text = JsonConvert.SerializeObject(res, Formatting.None);
+                        isError = false;
+                    }
+                    catch (Exception ex)
+                    {
+                        text = $"stash_withdraw failed: {ex.Message}";
+                        isError = true;
+                    }
+                    break;
+                case "stash_deposit":
+                    try
+                    {
+                        string itemName = arguments?["itemName"]?.ToString();
+                        int amount = 0;
+                        if (arguments?["amount"] != null && int.TryParse(arguments["amount"].ToString(), out int parsedDepAmt))
+                            amount = parsedDepAmt;
+                        string tabName = arguments?["tabName"]?.ToString();
+                        var res = await McpDirectControl.StashDepositAsync(itemName, amount, tabName).ConfigureAwait(false);
+                        text = JsonConvert.SerializeObject(res, Formatting.None);
+                        isError = false;
+                    }
+                    catch (Exception ex)
+                    {
+                        text = $"stash_deposit failed: {ex.Message}";
+                        isError = true;
+                    }
+                    break;
                 case "execute":
                     var code = arguments?["code"]?.ToString();
                     int timeoutSec = DefaultTimeoutSeconds;
@@ -733,6 +796,10 @@ namespace McpEval
                 ["MonstersRemaining"] = -1,
                 ["DeliriumActive"] = false,
                 ["DeliriumBossRushActive"] = false,
+                ["DeliriumRewardLevel"] = 0,
+                ["DeliriumRewardProgressPercent"] = null,
+                ["DeliriumPlayerProgressPercent"] = null,
+                ["DeliriumFogFrontProgressPercent"] = null,
                 ["MapPoiSummary"] = "None",
                 ["CoreAtlasPointsAllocated"] = 0,
                 ["IsReturnToTownButtonShowing"] = false,
@@ -800,6 +867,10 @@ namespace McpEval
             int monstersRemaining = -1;
             bool deliriumActive = false;
             bool deliriumBossRushActive = false;
+            int deliriumRewardLevel = 0;
+            double? deliriumRewardProgressPercent = null;
+            double? deliriumPlayerProgressPercent = null;
+            double? deliriumFogFrontProgressPercent = null;
             string mapPoiSummary = "None";
             int coreAtlasPointsAllocated = 0;
             bool isReturnToTownButtonShowing = false;
@@ -1005,6 +1076,15 @@ namespace McpEval
                         if (_atlasIsBossRushMi?.Invoke(null, null) is bool dr)
                             deliriumBossRushActive = dr;
 
+                        try
+                        {
+                            deliriumRewardLevel = LokiPoe.InstanceInfo.Delirium.ActualRewardLevel;
+                            deliriumRewardProgressPercent = LokiPoe.InstanceInfo.Delirium.RewardProgressPercent;
+                            deliriumPlayerProgressPercent = LokiPoe.InstanceInfo.Delirium.PlayerProgressPercent;
+                            deliriumFogFrontProgressPercent = LokiPoe.InstanceInfo.Delirium.FogFrontProgressPercent;
+                        }
+                        catch { }
+
                         if (_atlasGetMapPoiMi != null)
                         {
                             var ps = _atlasGetMapPoiMi.GetParameters();
@@ -1049,7 +1129,7 @@ namespace McpEval
                 AddUiIfOpened(openUis, "AtlasUi", () => LokiPoe.InGameState.AtlasUi.IsOpened);
                 AddUiIfOpened(openUis, "AtlasMapDeviceUi", () => LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.IsOpened);
                 AddUiIfOpened(openUis, "AtlasSkillsUi", () => LokiPoe.InGameState.AtlasSkillsUi.IsOpened);
-                AddUiIfOpened(openUis, "AtlasWarningDialog", () => LokiPoe.InGameState.AtlasWarningDialog.IsOpened);
+                AddUiIfOpened(openUis, "AtlasResetWarning", () => LokiPoe.InGameState.GlobalWarningDialog.IsAtlasResetWarningOpen);
                 AddUiIfOpened(openUis, "DisenchantUi", () => LokiPoe.InGameState.DisenchantUi.IsOpened);
                 AddUiIfOpened(openUis, "BattlefieldUi", () => TryGetInGameStateNestedUiOpened("BattlefieldUi"));
                 AddUiIfOpened(openUis, "MissionsUi", () => TryGetInGameStateNestedUiOpened("MissionsUi"));
@@ -1134,6 +1214,10 @@ namespace McpEval
                 ["MonstersRemaining"] = monstersRemaining,
                 ["DeliriumActive"] = deliriumActive,
                 ["DeliriumBossRushActive"] = deliriumBossRushActive,
+                ["DeliriumRewardLevel"] = deliriumRewardLevel,
+                ["DeliriumRewardProgressPercent"] = deliriumRewardProgressPercent,
+                ["DeliriumPlayerProgressPercent"] = deliriumPlayerProgressPercent,
+                ["DeliriumFogFrontProgressPercent"] = deliriumFogFrontProgressPercent,
                 ["MapPoiSummary"] = mapPoiSummary,
                 ["CoreAtlasPointsAllocated"] = coreAtlasPointsAllocated,
                 ["IsReturnToTownButtonShowing"] = isReturnToTownButtonShowing,
@@ -1248,6 +1332,58 @@ namespace McpEval
                         {
                             ["radius"] = new Dictionary<string, object> { ["type"] = "number", ["default"] = 80 }
                         }
+                    }
+                },
+                new Dictionary<string, object>
+                {
+                    ["name"] = "get_stash_info",
+                    ["description"] = "Returns stash tab list, current open tab name, and items inside the currently open stash tab (CurrencyTab or InventoryControl). Read-only and works when DPB2 is stopped.",
+                    ["inputSchema"] = new Dictionary<string, object> { ["type"] = "object", ["properties"] = new Dictionary<string, object>() }
+                },
+                new Dictionary<string, object>
+                {
+                    ["name"] = "switch_stash_tab",
+                    ["description"] = "Switches the open stash tab by name. Requires DPB2 bot to be STOPPED (BotRunning == false) and StashUi open.",
+                    ["inputSchema"] = new Dictionary<string, object>
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new Dictionary<string, object>
+                        {
+                            ["tabName"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Display name of the stash tab (e.g. 'Cur')." }
+                        },
+                        ["required"] = new[] { "tabName" }
+                    }
+                },
+                new Dictionary<string, object>
+                {
+                    ["name"] = "stash_withdraw",
+                    ["description"] = "Withdraws an item (or exact split-stack quantity) from the open stash tab into main inventory. Requires DPB2 bot to be STOPPED (BotRunning == false), StashUi open, and InventoryUi open.",
+                    ["inputSchema"] = new Dictionary<string, object>
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new Dictionary<string, object>
+                        {
+                            ["itemName"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Exact or partial item name (e.g. 'Divine Orb')." },
+                            ["amount"] = new Dictionary<string, object> { ["type"] = "integer", ["default"] = 1, ["description"] = "Quantity to withdraw." },
+                            ["tabName"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Optional stash tab name to switch to first." }
+                        },
+                        ["required"] = new[] { "itemName" }
+                    }
+                },
+                new Dictionary<string, object>
+                {
+                    ["name"] = "stash_deposit",
+                    ["description"] = "Deposits an item (or exact split-stack quantity, 0 = all matching) from main inventory into the open stash tab. Requires DPB2 bot to be STOPPED (BotRunning == false), StashUi open, and InventoryUi open.",
+                    ["inputSchema"] = new Dictionary<string, object>
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new Dictionary<string, object>
+                        {
+                            ["itemName"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Exact or partial item name (e.g. 'Divine Orb')." },
+                            ["amount"] = new Dictionary<string, object> { ["type"] = "integer", ["default"] = 0, ["description"] = "Quantity to deposit (0 = entire matching stack/items)." },
+                            ["tabName"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Optional stash tab name to switch to first." }
+                        },
+                        ["required"] = new[] { "itemName" }
                     }
                 },
                 new Dictionary<string, object>

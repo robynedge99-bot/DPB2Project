@@ -253,7 +253,7 @@ For read-only queries (checking game state, reading entity data), no hook manage
 
 ---
 
-## 7. Known Issues
-*   DreamPoeBot is **.NET Framework 4.8** — do not use C# features beyond C# 7.3 (no records, no `is not`, no file-scoped namespaces, etc.).
-*   Compiled script assemblies stay in the AppDomain permanently (no `AssemblyLoadContext` unloading). Avoid running thousands of scripts without restarting DreamPoeBot.
+## 7. Known Issues / Runtime Notes
+*   This fork targets **DPB2 on .NET 10** (`net10.0-windows`): `ScriptCompiler.cs` uses `LanguageVersion.Latest` and compiles each script into a collectible `AssemblyLoadContext` (`isCollectible: true`) with an isolated `DefaultContractResolver`, so scripts unload cleanly and do not permanently leak into the AppDomain.
+*   Direct in-game control tools (`get_stash_info`, `switch_stash_tab`, `stash_withdraw`, `stash_deposit`) are implemented in `McpDirectControl.cs` and require `BotManager.IsRunning == false` (DPB2 stopped).
 ```

@@ -45,6 +45,8 @@ Please walk me through setup step by step:
   > *"Read `.agents/skills/dpb2-patch-differ/SKILL.md` and `knowledgebase/dpb2-0.4.5.103-whats-new-and-ecosystem.md`. Help me diff my new `DreamPoeBot.dll` and check if any APIs changed in `ForbiddenRitesSuite`."*
 - **Create a Minimal Custom Plugin**:
   > *"Read `dpb2-academy-starter/README.md` and `AGENTS.md`. Scaffold a new DPB2 `IPlugin` using `ITickEvents` and `JsonSettings`."*
+- **Direct In-Game Operator (`@poe`)**:
+  > *"Read `.agents/rules/poe-operator.md` and `.agents/skills/poe-in-game-operator/SKILL.md`. Stop-first safety check via `DPBMcpEval`, then inspect stash/inventory or withdraw/deposit exact item counts via `scripts/Invoke-McpTool.ps1`."*
 - **Diagnose a Live Bot Stall or Crash (`Incidents & Antigravity Reports`)**:
   > Paste the `.md` report from `ReportsDir` (or `GET http://localhost:5150/api/incidents/{id}/prompt`) directly into your AI assistant — it already includes the area, coordinates, open UIs, cursor item, and recent log lines so your AI can pinpoint and fix the bug.
 

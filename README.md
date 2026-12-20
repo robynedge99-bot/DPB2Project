@@ -112,6 +112,17 @@ Before building or running, review these items:
 
 ---
 
+## `@poe` Live In-Game Operator (`DPBMcpEval`)
+
+When DPB2's autonomous bot loop is stopped (`BotRunning == false`), you can control or inspect your running Path of Exile 2 client directly from AI chat using **`@poe`** (backed by [`DPBMcpEval`](DPBMcpEval/README.md) on `http://localhost:5100/mcp` and [`scripts/Invoke-McpTool.ps1`](scripts/Invoke-McpTool.ps1)):
+
+- **Read-Only Queries**: `get_health`, `list_open_uis`, `get_inventory`, `get_nearby_entities`, and `get_stash_info`.
+- **Safe Direct Actions**: `switch_stash_tab`, `stash_withdraw` (exact split-stack count), and `stash_deposit`.
+- **Safety Guarantees**: Enforces `InGame == true`, `IsDead == false`, and `BotRunning == false` before any mutating action, serializes inputs with `SemaphoreSlim`, rolls back stranded cursor items on failure, and always clears `ProcessHookManager` key states in `finally`.
+- **Routing & Skill**: [`.agents/rules/poe-operator.md`](.agents/rules/poe-operator.md) + [`.agents/skills/poe-in-game-operator/SKILL.md`](.agents/skills/poe-in-game-operator/SKILL.md).
+
+---
+
 ## Prerequisites
 
 - **Windows 10 / 11** (64-bit)
