@@ -136,6 +136,15 @@ namespace ForbiddenRitesSuite.Bot
         public static bool IsInZoneTransitionOnCooldown(long elapsedMs, long cooldownMs = 30000L)
             => elapsedMs >= 0 && elapsedMs < cooldownMs;
 
+        public static bool CanTakeForwardLandmarkTransition(
+            bool isVisited,
+            bool isOnCooldown,
+            int localTraversalCount,
+            int attempts,
+            int maxAttempts = 4,
+            int maxLocalTraversals = 2)
+            => !isVisited && !isOnCooldown && localTraversalCount < maxLocalTraversals && attempts < maxAttempts;
+
         private bool IsTransitionOnInZoneCooldown(int transitionId, long cooldownMs = 30000L)
         {
             return _inZoneTransitionCooldowns.TryGetValue(transitionId, out var sw) &&
@@ -515,6 +524,21 @@ namespace ForbiddenRitesSuite.Bot
                 !(transition.Name ?? string.Empty).Contains("Temple of Chaos", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
+            }
+
+            if (description != null &&
+                description.StartsWith("ForwardExit", StringComparison.OrdinalIgnoreCase))
+            {
+                _localTransitionTraversals.TryGetValue(transition.Id, out int fwdTravCount);
+                _transitionAttempts.TryGetValue(transition.Id, out int fwdAttempts);
+                if (!CanTakeForwardLandmarkTransition(
+                        _visitedTransitions.Contains(transition.Id),
+                        IsTransitionOnInZoneCooldown(transition.Id),
+                        fwdTravCount,
+                        fwdAttempts))
+                {
+                    return false;
+                }
             }
 
             float interactRange = transition.Name != null && transition.Name.Contains("Stairs", StringComparison.OrdinalIgnoreCase) ? 12f : 26f;

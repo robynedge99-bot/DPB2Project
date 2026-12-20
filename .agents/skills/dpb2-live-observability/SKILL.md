@@ -21,6 +21,7 @@ description: >-
   - `list_open_uis` — returns open PoE2 UI panels from the cached tick snapshot.
   - `get_inventory` — marshals onto the bot tick thread (`PendingReadOnlyActions`) and returns main inventory items (`localId`, `name`, `itemClass`, `rarity`, `stack`, `x`, `y`).
   - `get_nearby_entities` — marshals onto the bot tick thread using `ObjectManager.TryGetObjects` (optional `radius` arg, default `80`).
+  - Direct `@poe` stash tools (`get_stash_info`, `switch_stash_tab`, `stash_withdraw`, `stash_deposit`) — see `.agents/skills/poe-in-game-operator/SKILL.md` for `BotRunning == false` safety gates and usage.
 - **Security, Tick Marshaling & Companion Launch:**
   - Both `:5100` (`DPBMcpEval`) and mutating `:5150` (`Dpb2Supervisor`) endpoints enforce loopback `Origin` checks (`403 Forbidden` on non-loopback origins).
   - `execute` marshals onto the bot tick thread via `PendingEvals` when `BotManager.IsRunning`.
@@ -42,4 +43,4 @@ description: >-
   - `TriggerableBlockage`: has `IsDoor`, `IsOpened`, `IsTargetable`, `Name`, `Metadata` (NO `IsLocked`).
   - `InventoryControl_FlasksLife` / `InventoryControl_FlasksMana`: inspect their `InventorySlotUiElement` bounds (`LocationTopLeft`, `Size`) separately even though `Inventory.Cols == 8`.
   - **Reflecting Bot Static Types**: `McpEval` does not import `ForbiddenRitesSuite`; resolve types via `AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "ForbiddenRitesBot")?.GetType("ForbiddenRitesSuite.Bot.Poe2CampaignSpeedrunRouter")`.
-- **Safety**: Never call `BotManager.Stop()`, `Coroutines.InteractWith`, or game inputs from `McpEval`. Always stop background observers (`manage_task` `kill`) when finishing an investigation.
+- **Safety**: Keep read-only monitoring strictly non-mutating. For intentional direct in-game actions while `BotRunning == false`, follow `.agents/skills/poe-in-game-operator/SKILL.md` (guaranteed `ProcessHookManager.ClearAllKeyStates()` + `Disable()` in `finally`). Always stop background observers (`manage_task` `kill`) when finishing an investigation.

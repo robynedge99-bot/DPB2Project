@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Dpb2Supervisor.Core.Models;
 
@@ -16,6 +19,7 @@ public sealed class HealthSnapshot
     public bool IsAreaLoadingStateActive { get; set; }
     public bool IsLoadingStateActive { get; set; }
     public bool IsReturnToTownButtonShowing { get; set; }
+    [JsonConverter(typeof(FlexibleDeathSummaryJsonConverter))]
     public string? LastDeathSummary { get; set; }
     public bool ProcessHookEnabled { get; set; }
     public bool BotRunning { get; set; }
@@ -57,4 +61,45 @@ public sealed class HealthSnapshot
     public float CurFrameTime { get; set; }
     public int CurLatency { get; set; }
     public float EnergyShieldRegen { get; set; }
+}
+
+/// <summary>
+/// Accepts LastDeathSummary as null, a plain string, or a structured DPBMcpEval JSON object
+/// so a post-death snapshot never throws JsonException and blanks out the Supervisor dashboard.
+/// </summary>
+public sealed class FlexibleDeathSummaryJsonConverter : JsonConverter<string?>
+{
+    public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null)
+            return null;
+        if (reader.TokenType == JsonTokenType.String)
+            return reader.GetString();
+
+        using var doc = JsonDocument.ParseValue(ref reader);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+            return root.GetRawText();
+
+        string area = root.TryGetProperty("AreaName", out var a) && a.ValueKind == JsonValueKind.String
+            ? a.GetString() ?? "Unknown"
+            : "Unknown";
+        int dmg = root.TryGetProperty("DamageTaken", out var d) && d.TryGetInt32(out int di) ? di : 0;
+        double dur = root.TryGetProperty("DurationSeconds", out var s) && s.TryGetDouble(out double sd) ? sd : 0;
+        string attackers = root.TryGetProperty("Attackers", out var atk) && atk.ValueKind == JsonValueKind.Array
+            ? string.Join(", ", atk.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()))
+            : string.Empty;
+
+        return string.IsNullOrEmpty(attackers)
+            ? $"{area}: {dmg} dmg in {dur:F2}s"
+            : $"{area}: {dmg} dmg in {dur:F2}s ({attackers})";
+    }
+
+    public override void Write(Utf8JsonWriter writer, string? value, JsonSerializerOptions options)
+    {
+        if (value == null)
+            writer.WriteNullValue();
+        else
+            writer.WriteStringValue(value);
+    }
 }

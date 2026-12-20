@@ -556,9 +556,19 @@ namespace ForbiddenRitesSuite.Routine
             return (candDx * safeDx + candDy * safeDy) >= 0;
         }
 
+        public static bool IsViperNapuatziArenaArea(string areaId, string areaName)
+        {
+            string id = areaId ?? string.Empty;
+            string name = areaName ?? string.Empty;
+            return string.Equals(id, "G3_14", StringComparison.OrdinalIgnoreCase) ||
+                   id.Contains("Bazaar", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Bazaar", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("Utzaal", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static bool IsSafeFromViperSpearWall(Vector2i candidate)
         {
-            if (!string.Equals(LokiPoe.CurrentWorldArea?.Id, "G3_14", StringComparison.OrdinalIgnoreCase))
+            if (!IsViperNapuatziArenaArea(LokiPoe.CurrentWorldArea?.Id, LokiPoe.CurrentWorldArea?.Name))
                 return true;
 
             try
@@ -577,7 +587,9 @@ namespace ForbiddenRitesSuite.Routine
                         continue;
                     string meta = m.Metadata;
                     if (meta != null &&
-                        meta.Contains("ViperLegionnaireShieldNapuatzi", StringComparison.OrdinalIgnoreCase) &&
+                        (meta.Contains("ViperLegionnaireShieldNapuatzi", StringComparison.OrdinalIgnoreCase) ||
+                         (meta.Contains("ViperLegionnaire", StringComparison.OrdinalIgnoreCase) &&
+                          (m.Rarity == Rarity.Normal && !m.IsTargetable))) &&
                         candidate.Distance(m.Position) < 28f)
                     {
                         return false;
@@ -1244,7 +1256,8 @@ namespace ForbiddenRitesSuite.Routine
             bool isBossBeelineActive,
             bool bossBeelineSuppressNormalEffigy,
             int hostileCount,
-            float manaPercent)
+            float manaPercent,
+            bool hasMagicTarget = false)
         {
             if (!autoDeployEnabled)
                 return false;
@@ -1254,7 +1267,7 @@ namespace ForbiddenRitesSuite.Routine
                 return false;
             if (isBossBeelineActive && bossBeelineSuppressNormalEffigy)
                 return false;
-            return hostileCount >= 4 && manaPercent >= 55f;
+            return (hostileCount >= 2 || hasMagicTarget) && manaPercent >= 35f;
         }
 
         public static bool ShouldCastSoulExtraction(
@@ -1302,6 +1315,22 @@ namespace ForbiddenRitesSuite.Routine
                    hasPrimaryDotActive;
         }
 
+        public static bool ShouldCastSoulrendOnPack(
+            int slotSoulrend,
+            Rarity targetRarity,
+            bool targetHasDecay,
+            int hostileCount,
+            float manaPercent,
+            long elapsedSinceLastCastMs,
+            long minCooldownMs = 1800)
+        {
+            if (slotSoulrend == -1 || !targetHasDecay || manaPercent < 30f || elapsedSinceLastCastMs < minCooldownMs)
+                return false;
+            if (targetRarity == Rarity.Magic)
+                return true;
+            return targetRarity == Rarity.Normal && hostileCount >= 3;
+        }
+
         public static bool ShouldSkipSoloBossContagion(
             int hostileCount,
             Rarity targetRarity,
@@ -1336,6 +1365,20 @@ namespace ForbiddenRitesSuite.Routine
         public static bool ShouldSkipProfaneRitualForDotAndDash(bool enabled, bool hasRareOrBoss)
         {
             return enabled && !hasRareOrBoss;
+        }
+
+        public static bool ShouldRushSmallTrashPack(
+            bool enabled,
+            bool isEndgameMap,
+            bool isActiveRitualOrSealedGate,
+            bool hasRareOrBoss,
+            int hostileCount,
+            float closestDist,
+            bool lowHpOrEs)
+        {
+            if (!enabled || !isEndgameMap || isActiveRitualOrSealedGate || hasRareOrBoss || lowHpOrEs)
+                return false;
+            return hostileCount > 0 && hostileCount <= 5 && closestDist > 14f;
         }
 
         public static bool HasProximalIntangibility(Monster m)

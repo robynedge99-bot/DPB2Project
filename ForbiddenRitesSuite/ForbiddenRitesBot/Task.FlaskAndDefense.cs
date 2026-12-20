@@ -578,8 +578,8 @@ namespace ForbiddenRitesSuite.Bot
                     ForbiddenRitesRoutine.MsSinceLastSharedHazardEscape() >= sharedHazardCooldownMs)
                 {
                     bool healthyPoolsSkipNonUrgent = !urgentExplosion &&
-                        LokiPoe.Me.HealthPercent >= 75f &&
-                        (LokiPoe.Me.EnergyShieldMax <= 0 || LokiPoe.Me.EnergyShieldPercent >= 70f) &&
+                        LokiPoe.Me.HealthPercent >= 65f &&
+                        (LokiPoe.Me.EnergyShieldMax <= 0 || LokiPoe.Me.EnergyShieldPercent >= 50f) &&
                         !hasDegen;
                     if (healthyPoolsSkipNonUrgent)
                     {
@@ -587,8 +587,8 @@ namespace ForbiddenRitesSuite.Bot
                         return false;
                     }
                     bool healthyPoolsInCombat = hasCombatHostiles &&
-                        LokiPoe.Me.HealthPercent >= 75f &&
-                        (LokiPoe.Me.EnergyShieldMax <= 0 || LokiPoe.Me.EnergyShieldPercent >= 55f) &&
+                        LokiPoe.Me.HealthPercent >= 65f &&
+                        (LokiPoe.Me.EnergyShieldMax <= 0 || LokiPoe.Me.EnergyShieldPercent >= 45f) &&
                         !hasDegen;
                     if (healthyPoolsInCombat)
                     {

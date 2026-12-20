@@ -1728,6 +1728,41 @@ namespace ForbiddenRitesSuite.Bot
                             _stashedDeliriumItemThisVisit = true;
                         }
 
+                        if (ForbiddenRitesSettings.Instance.LockEquippedGear &&
+                            itemToStash.IsIdentified &&
+                            IsPendingWitchGearUpgrade(itemToStash))
+                        {
+                            string reviewTabName = string.IsNullOrWhiteSpace(ForbiddenRitesSettings.Instance.UpgradeReviewStashTab)
+                                ? "MyCHar"
+                                : ForbiddenRitesSettings.Instance.UpgradeReviewStashTab.Trim();
+                            var reviewTab = LokiPoe.InstanceInfo.StashTabs?.FirstOrDefault(t =>
+                                t != null && !t.IsGuild &&
+                                string.Equals(t.DisplayName?.Trim(), reviewTabName, StringComparison.OrdinalIgnoreCase));
+                            if (reviewTab != null)
+                            {
+                                if (!string.Equals(LokiPoe.InGameState.StashUi.StashTabInfo?.DisplayName?.Trim(), reviewTab.DisplayName?.Trim(), StringComparison.OrdinalIgnoreCase))
+                                {
+                                    LokiPoe.InGameState.StashUi.TabControl?.SwitchToTabMouse(reviewTab.DisplayIndex);
+                                    await Coroutine.Sleep(300);
+                                }
+                                var reviewCtrl = LokiPoe.InGameState.StashUi.InventoryControl;
+                                var liveRevItem = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items
+                                    ?.FirstOrDefault(i => i != null && i.IsValid && i.LocalId == targetLocalId);
+                                if (liveRevItem != null && reviewCtrl?.Inventory != null &&
+                                    reviewCtrl.Inventory.CanFitItem(liveRevItem.Size, out int revCol, out int revRow) &&
+                                    LokiPoe.InGameState.CursorItemOverlay.Item == null)
+                                {
+                                    mainCtrl.Pickup(targetLocalId);
+                                    await Coroutine.Sleep(180);
+                                    reviewCtrl.PlaceCursorInto(revCol, revRow, false, true);
+                                    await HumanFastMoveDelayAsync();
+                                    Log.InfoFormat("[TownVendorAndStashTask] Routed candidate upgrade '{0}' to review tab '{1}' (LockEquippedGear=true).",
+                                        itemLabel, reviewTab.DisplayName);
+                                    continue;
+                                }
+                            }
+                        }
+
                         Log.InfoFormat("[TownVendorAndStashTask] Stashing '{0}' ({1})...", itemLabel, itemCls);
                         mainCtrl.FastMove(targetLocalId);
                         await HumanFastMoveDelayAsync();
@@ -1873,8 +1908,10 @@ namespace ForbiddenRitesSuite.Bot
                         await Poe2AutoCraftingEngine.TryExecuteBatchedStashCraftingPassAsync(ForbiddenRitesSettings.Instance);
                     }
 
-                    // Run Dump Cleanup on first Hideout visit of session (!_dumpCleanupCooldownSw.IsRunning), when Gold < 150k, every 45+ minutes, OR when DUMP/Quad tab is >= 73% full
-                    bool dumpTabNearFull = !_dumpCleanupCooldownSw.IsRunning;
+                    // Run Dump Cleanup only when Gold < 150k, every 120+ minutes, OR when DUMP/Quad tab is >= 73% full (never force a multi-tab scan on every restart).
+                    if (!_dumpCleanupCooldownSw.IsRunning)
+                        _dumpCleanupCooldownSw.Start();
+                    bool dumpTabNearFull = false;
                     if (!dumpTabNearFull)
                     {
                         try
@@ -1897,7 +1934,7 @@ namespace ForbiddenRitesSuite.Bot
 
                     bool needGoldOrPeriodicCleanup = dumpTabNearFull ||
                         (LokiPoe.InstanceInfo.PlayerGolds < 150_000) ||
-                        (_dumpCleanupCooldownSw.IsRunning && _dumpCleanupCooldownSw.Elapsed.TotalMinutes >= 45.0);
+                        (_dumpCleanupCooldownSw.IsRunning && _dumpCleanupCooldownSw.Elapsed.TotalMinutes >= 120.0);
                     if (inEndgameHubActive && !_cleanedDumpThisVisit && needGoldOrPeriodicCleanup)
                     {
                         _cleanupPassesThisVisit++;

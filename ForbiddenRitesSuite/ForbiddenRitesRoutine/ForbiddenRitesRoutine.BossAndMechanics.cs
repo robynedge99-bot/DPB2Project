@@ -727,6 +727,35 @@ namespace ForbiddenRitesSuite.Routine
             return bonus;
         }
 
+        private static int CountMonsterAuraStacks(Monster m, params string[] tokens)
+        {
+            if (m == null || tokens == null || tokens.Length == 0) return 0;
+            int total = 0;
+            try
+            {
+                var auras = m.Auras;
+                if (auras == null) return 0;
+                foreach (var au in auras)
+                {
+                    if (au == null) continue;
+                    string internalName = au.InternalName ?? string.Empty;
+                    string name = au.Name ?? string.Empty;
+                    foreach (var t in tokens)
+                    {
+                        if (string.IsNullOrEmpty(t)) continue;
+                        if (internalName.Contains(t, StringComparison.OrdinalIgnoreCase) ||
+                            name.Contains(t, StringComparison.OrdinalIgnoreCase))
+                        {
+                            total += Math.Max(1, au.Charges);
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return total;
+        }
+
         private static bool HasMonsterAura(Monster m, params string[] tokens)
         {
             if (m == null || tokens == null || tokens.Length == 0) return false;

@@ -605,7 +605,23 @@ namespace ForbiddenRitesSuite.Bot
                 (code.Equals("P3_2", StringComparison.OrdinalIgnoreCase) && label.Contains("Glacial Tarn", StringComparison.OrdinalIgnoreCase)) ||
                 (code.Equals("P3_3", StringComparison.OrdinalIgnoreCase) && (label.Contains("Howling Caves", StringComparison.OrdinalIgnoreCase) || (label.Contains("Kriar Peaks", StringComparison.OrdinalIgnoreCase) && !string.Equals(Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget()?.AreaId, "P3_4", StringComparison.OrdinalIgnoreCase)))) ||
                 (code.Equals("P3_5", StringComparison.OrdinalIgnoreCase) && label.Contains("Ravine", StringComparison.OrdinalIgnoreCase)) ||
-                (code.Equals("P3_6", StringComparison.OrdinalIgnoreCase) && label.Contains("Cuachic Vault", StringComparison.OrdinalIgnoreCase));
+                (code.Equals("P3_6", StringComparison.OrdinalIgnoreCase) && label.Contains("Cuachic Vault", StringComparison.OrdinalIgnoreCase)) ||
+                // Act 5-6 forward transitions (from PoE2 1.0 campaign.csv)
+                (code.Equals("G5_7", StringComparison.OrdinalIgnoreCase) && label.Contains("Hallowed Sanctum", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G5_8_1", StringComparison.OrdinalIgnoreCase) && label.Contains("Imperial Gardens", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G5_9", StringComparison.OrdinalIgnoreCase) && label.Contains("Estates", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G5_10", StringComparison.OrdinalIgnoreCase) && label.Contains("High Templar", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G5_11", StringComparison.OrdinalIgnoreCase) && label.Contains("Dining Hall", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G5_12", StringComparison.OrdinalIgnoreCase) && label.Contains("Cradle of the Nine", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G5_13", StringComparison.OrdinalIgnoreCase) && label.Contains("Grand Procession", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G5_14", StringComparison.OrdinalIgnoreCase) && label.Contains("Terraces", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G5_15", StringComparison.OrdinalIgnoreCase) && label.Contains("Oriath Square", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G6_1", StringComparison.OrdinalIgnoreCase) && (label.Contains("Trail of Worship", StringComparison.OrdinalIgnoreCase) || label.Contains("Red Realm", StringComparison.OrdinalIgnoreCase) || label.Contains("Jade Palace", StringComparison.OrdinalIgnoreCase) || label.Contains("Cathedral Heart", StringComparison.OrdinalIgnoreCase))) ||
+                (code.Equals("G6_2", StringComparison.OrdinalIgnoreCase) && label.Contains("Dream Cocoon", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G6_3", StringComparison.OrdinalIgnoreCase) && label.Contains("Dream Cocoon", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G6_4", StringComparison.OrdinalIgnoreCase) && label.Contains("Dream Cocoon", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G6_5", StringComparison.OrdinalIgnoreCase) && label.Contains("Domain of Chaos", StringComparison.OrdinalIgnoreCase)) ||
+                (code.Equals("G6_6_1", StringComparison.OrdinalIgnoreCase) && label.Contains("Nexus of Corruption", StringComparison.OrdinalIgnoreCase));
 
             if (isAllowedForwardExit)
                 return LandmarkCategory.ForwardExit;

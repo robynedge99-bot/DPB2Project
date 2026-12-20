@@ -92,6 +92,9 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:5150/api/control/restart-d
   - **`poe2scout/poe2scout` (`MIT`, C#):** Official backend & API schemas for `poe2scout.com`.
   - **`meloman766/poe2-campaign-helper-regex` (C#):** Verified `BonusTable.cs` checklist of Acts 1–4 permanent campaign rewards.
   - **`juddisjudd/ggpk-explorer` (Rust):** Patch-day GGPK & PoE2 Bundle extractor for refreshing `.datc64` tables locally.
+  - **`firerister-ops/PoE2Quest` (`beta` branch, C#):** 6-act PoE2 1.0 campaign quest-routing overlay built on `POE2Radar.Core`, featuring declarative `campaign.csv` / `objectives.csv` selectors (including Acts 5–6 `G5_*`/`G6_*` `.tdt` tiles & entities) and an offline `tests/Replay/` terrain-snapshot harness.
+  - **`firerister-ops/POE2Radar` (`v0.19.2`, C#):** PoE2 1.0 fork of `Sikaka/POE2Radar` with updated `Poe2Offsets.cs`, `Poe2Atlas.cs`, `Poe2Runeforge.cs`, and 91-area `CustomLandmarks.json` (including `P1_*`–`P3_*` Interludes).
+  - **`firerister-ops/MultiABF-Releases` (`DPB.md`):** Multi-client separate-Windows-user isolator with DPB1/DPB2 launch support; supplies the owned game PID & private per-profile DPB settings without copying login/auto-login files and never presses Start in DPB.
 
 
 ## UK Play/Sleep Scheduler (`Dpb2Supervisor`)

@@ -72,11 +72,13 @@ namespace ForbiddenRitesSuite.Bot
             return true;
         }
 
+        public const double StashGemScanCooldownMinutes = 20.0;
+
         private static bool ShouldScanStashForUncutGems()
         {
             int playerLevel = LokiPoe.Me?.Level ?? 1;
             if (_stashGemScanCooldownSw.IsRunning &&
-                _stashGemScanCooldownSw.Elapsed.TotalMinutes < 5.0 &&
+                _stashGemScanCooldownSw.Elapsed.TotalMinutes < StashGemScanCooldownMinutes &&
                 _lastStashGemScanLevel == playerLevel)
             {
                 return false;
@@ -96,7 +98,7 @@ namespace ForbiddenRitesSuite.Bot
 
             int playerLevel = LokiPoe.Me?.Level ?? 1;
             if (_stashGemScanCooldownSw.IsRunning &&
-                _stashGemScanCooldownSw.Elapsed.TotalMinutes < 5.0 &&
+                _stashGemScanCooldownSw.Elapsed.TotalMinutes < StashGemScanCooldownMinutes &&
                 _lastStashGemScanLevel == playerLevel)
             {
                 return 0;
@@ -226,6 +228,7 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             _lastStashGemScanLevel = playerLevel;
+            _stashGemScanCooldownSw.Restart();
 
             foreach (var tab in tabs)
             {

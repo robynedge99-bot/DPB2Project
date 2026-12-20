@@ -843,6 +843,20 @@ namespace ForbiddenRitesSuite.Tests
             Assert.Equal(expectedOnCooldown, ZoneExplorerTask.IsInZoneTransitionOnCooldown(elapsedMs));
         }
 
+        [Theory]
+        [InlineData(false, false, 0, 0, true)]
+        [InlineData(true, false, 0, 0, false)]
+        [InlineData(false, true, 0, 0, false)]
+        [InlineData(false, false, 2, 0, false)]
+        [InlineData(false, false, 0, 4, false)]
+        [InlineData(true, true, 265, 439, false)]
+        public void CanTakeForwardLandmarkTransition_BlocksVisitedCooldownAndLoopingStairs(
+            bool isVisited, bool isOnCooldown, int localTraversalCount, int attempts, bool expected)
+        {
+            Assert.Equal(expected, ZoneExplorerTask.CanTakeForwardLandmarkTransition(
+                isVisited, isOnCooldown, localTraversalCount, attempts));
+        }
+
         [Fact]
         public void IsUnlockableArenaGateBlockage_MatchesLooseMembraneAndAdjacentLockedTransition_ExcludesForcewalls()
         {

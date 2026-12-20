@@ -160,7 +160,8 @@ namespace ForbiddenRitesSuite.Bot
                     string dMeta = d.Metadata ?? string.Empty;
                     if (dMeta.Contains("MegalithBossBlocking", StringComparison.OrdinalIgnoreCase) ||
                         dMeta.Contains("HeightHelper", StringComparison.OrdinalIgnoreCase) ||
-                        dMeta.Contains("StoneCircle/Objects/RuneRock", StringComparison.OrdinalIgnoreCase))
+                        dMeta.Contains("StoneCircle/Objects/RuneRock", StringComparison.OrdinalIgnoreCase) ||
+                        dMeta.Contains("RitualBlocker", StringComparison.OrdinalIgnoreCase))
                         continue;
 
                     float dist = d.Distance;
@@ -553,7 +554,8 @@ namespace ForbiddenRitesSuite.Bot
                         string dm = d.Metadata ?? string.Empty;
                         if (!dm.Contains("HeightHelper", StringComparison.OrdinalIgnoreCase) &&
                             !dm.Contains("MegalithBossBlocking", StringComparison.OrdinalIgnoreCase) &&
-                            !dm.Contains("StoneCircle/Objects/RuneRock", StringComparison.OrdinalIgnoreCase))
+                            !dm.Contains("StoneCircle/Objects/RuneRock", StringComparison.OrdinalIgnoreCase) &&
+                            !dm.Contains("RitualBlocker", StringComparison.OrdinalIgnoreCase))
                             closedUntargetableDoors.Add(d.Position);
                     }
                 }
@@ -715,9 +717,15 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // Endgame Map Straggler Skip: skip isolated 1-3 Rarity.Normal stragglers (> 20f) so mapping stays fast and fluid,
-            // EXCEPT inside an active Ritual arena or closed Boss gate where every mob must die to drop the barrier.
+            // EXCEPT inside an active Ritual arena, active Abyss, near a live RitualBlocker, or closed Boss gate where every mob must die.
+            bool inActiveAbyss = LootAndInteractTask.HasActiveAbyssEncounter(LokiPoe.LocalData.AreaHash, myPos, out _);
+            bool hasNearbyRitualBlocker = LokiPoe.ObjectManager.Objects.Any(o =>
+                o != null && o.IsValid && o.Distance <= 50f &&
+                (o.Metadata ?? string.Empty).Contains("RitualBlocker", StringComparison.OrdinalIgnoreCase));
             if (inEndgameMap &&
                 !ZoneExplorerTask.IsActiveRitualArena(myPos) &&
+                !inActiveAbyss &&
+                !hasNearbyRitualBlocker &&
                 !closedBossSpikeGate &&
                 liveMonsters.Count > 0 &&
                 liveMonsters.Count <= 3 &&
@@ -741,6 +749,24 @@ namespace ForbiddenRitesSuite.Bot
             }
             if (res == LogicResult.Provided)
                 return true;
+
+            // Dot-and-Dash Rush: when <= 5 Normal/Magic mobs remain (> 14f away, no Rare/Unique, outside Ritual/Abyss/RitualBlocker/boss gate),
+            // do not walk back to pull them after ForbiddenRitesRoutine yielded Unprovided.
+            if (inEndgameMap &&
+                !ZoneExplorerTask.IsActiveRitualArena(myPos) &&
+                !inActiveAbyss &&
+                !hasNearbyRitualBlocker &&
+                !closedBossSpikeGate &&
+                ForbiddenRitesRoutineSettings.Instance.EnableDotAndDashMapClear &&
+                liveMonsters.Count > 0 &&
+                liveMonsters.Count <= 5 &&
+                liveMonsters.All(m => m.Rarity < Rarity.Rare && m.Distance > 14f))
+            {
+                bool rushLowHpOrEs = LokiPoe.Me.HealthPercent <= 60f ||
+                                     (LokiPoe.Me.EnergyShieldMax > 0 && LokiPoe.Me.EnergyShieldPercent <= 35f);
+                if (!rushLowHpOrEs)
+                    return false;
+            }
 
             if (liveMonsters.Count > 0 && PlayerMoverManager.Current != null)
             {
@@ -840,7 +866,8 @@ namespace ForbiddenRitesSuite.Bot
                             }
                             float normalEngageRadius = inEndgameMap ? 18f : 28f;
                             int minCluster = inEndgameMap ? 4 : 3;
-                            eligible = (clusterCount >= minCluster && (!inEndgameMap || entry.Distance <= 65f)) ||
+                            eligible = hasNearbyRitualBlocker || inActiveAbyss || ZoneExplorerTask.IsActiveRitualArena(myPos) ||
+                                       (clusterCount >= minCluster && (!inEndgameMap || entry.Distance <= 65f)) ||
                                        ((!rush || inEndgameMap) && entry.Distance <= normalEngageRadius);
                         }
                         if (!eligible)

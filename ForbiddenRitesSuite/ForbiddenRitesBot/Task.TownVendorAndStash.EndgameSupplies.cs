@@ -943,13 +943,13 @@ namespace ForbiddenRitesSuite.Bot
                                     postBp = ReadBackpack();
                                     if (!postBp.Any(i => i != null && i.IsValid && string.Equals(i.Name, keyName, StringComparison.OrdinalIgnoreCase)))
                                     {
-                                        _bossKeyWithdrawCooldownUntilUtc[keyName] = DateTime.UtcNow.AddMinutes(10);
+                                        _bossKeyWithdrawCooldownUntilUtc[keyName] = DateTime.UtcNow.AddMinutes(60);
                                     }
                                 }
                             }
                             else
                             {
-                                _bossKeyWithdrawCooldownUntilUtc[keyName] = DateTime.UtcNow.AddMinutes(10);
+                                _bossKeyWithdrawCooldownUntilUtc[keyName] = DateTime.UtcNow.AddMinutes(60);
                             }
                         }
                     }

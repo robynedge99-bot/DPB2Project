@@ -1375,26 +1375,20 @@ namespace ForbiddenRitesSuite.Bot
                         catch { }
                         try
                         {
-                            if (targetNode.Stats != null)
+                            if (targetNode.NodeStats != null)
                             {
-                                foreach (var kvp in targetNode.Stats)
+                                foreach (var kvp in targetNode.NodeStats)
                                 {
-                                    if (kvp.Value <= 0 || kvp.Key == null) continue;
-                                    CollectNativeMechanicsText(kvp.Key.Id ?? kvp.Key.ToString());
+                                    if (kvp.Value <= 0) continue;
+                                    CollectNativeMechanicsText(kvp.Key.ToString());
                                 }
                             }
                         }
                         catch { }
                         try
                         {
-                            if (targetNode.Influence != null)
-                            {
-                                foreach (var inf in targetNode.Influence)
-                                {
-                                    if (inf == null) continue;
-                                    CollectNativeMechanicsText(inf.ToString());
-                                }
-                            }
+                            if (targetNode.DeliriumFogPercent is > 0)
+                                CollectNativeMechanicsText("Delirium");
                         }
                         catch { }
                         try
@@ -1516,7 +1510,15 @@ namespace ForbiddenRitesSuite.Bot
                                              jNode.IsUnique ||
                                              jNode.IsIrradiated ||
                                              jNode.IsCorrupted ||
-                                             (jNode.Content != null && jNode.Content.Count >= 2) ||
+                                             (jNode.Content != null && jNode.Content.Any(c =>
+                                                 !string.IsNullOrEmpty(c?.Id) && !c.IsAncientModifier &&
+                                                 (c.Id.Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
+                                                  c.Id.Contains("Nexus", StringComparison.OrdinalIgnoreCase) ||
+                                                  c.Id.Contains("Delirium", StringComparison.OrdinalIgnoreCase) ||
+                                                  c.Id.Contains("Breach", StringComparison.OrdinalIgnoreCase) ||
+                                                  c.Id.Contains("Ritual", StringComparison.OrdinalIgnoreCase) ||
+                                                  c.Id.Contains("Expedition", StringComparison.OrdinalIgnoreCase) ||
+                                                  c.Id.Contains("Abyss", StringComparison.OrdinalIgnoreCase)))) ||
                                              (jNode.Content != null && jNode.Content.Any(c =>
                                                  (c?.Name ?? c?.ToString() ?? string.Empty).Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
                                                  (c?.Name ?? c?.ToString() ?? string.Empty).Contains("Nexus", StringComparison.OrdinalIgnoreCase)));

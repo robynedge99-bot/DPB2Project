@@ -717,8 +717,9 @@ namespace ForbiddenRitesSuite.Bot
                           !ExpeditionRuneshapeTask.IsRemnantCompletedOrBlacklisted(o.Id, o.Position)) ||
                          ((o.Metadata ?? string.Empty).Contains("ExpeditionDetonator", StringComparison.OrdinalIgnoreCase) &&
                           !ExpeditionRuneshapeTask.IsClassicExpeditionCompletedNear(o.Position)))) ||
-                    LootAndInteractTask.HasActiveBreachEncounter(currentHash, LokiPoe.Me.Position, out _);
-                long frontierHoldCapMs = hasPendingRareOrMechanic ? 20000 : 8000;
+                    LootAndInteractTask.HasActiveBreachEncounter(currentHash, LokiPoe.Me.Position, out _) ||
+                    LootAndInteractTask.HasActiveAbyssEncounter(currentHash, LokiPoe.Me.Position, out _);
+                long frontierHoldCapMs = hasPendingRareOrMechanic ? 45000 : 25000;
 
                 if (!_frontierExhaustedHoldSw.IsRunning)
                     _frontierExhaustedHoldSw.Start();
@@ -942,7 +943,10 @@ namespace ForbiddenRitesSuite.Bot
                         PlayerMoverManager.Current.MoveTowards(portal.Position);
                         return true;
                     }
-                    MapDeviceTask.NotifyActiveMapCompleted();
+                    if (nativeIsMapCompleted)
+                        MapDeviceTask.NotifyActiveMapCompleted();
+                    else
+                        MapDeviceTask.NotifyActiveMapIncomplete($"NativeIncomplete({area.Name})");
                     AtlasProgressionService.RefreshDeliriumScorecardState(currentHash);
                     AtlasProgressionService.LogPoiScorecard(currentHash, area.Name, "MapCompleted");
                     ForbiddenRitesSuite.Bot.TownVendorAndStashTask.SkipNextReturnPortal = true;
@@ -999,7 +1003,10 @@ namespace ForbiddenRitesSuite.Bot
                 if (!_portalCooldownSw.IsRunning || _portalCooldownSw.ElapsedMilliseconds >= 5000)
                 {
                     _portalCooldownSw.Restart();
-                    MapDeviceTask.NotifyActiveMapCompleted();
+                    if (nativeIsMapCompleted)
+                        MapDeviceTask.NotifyActiveMapCompleted();
+                    else
+                        MapDeviceTask.NotifyActiveMapIncomplete($"NativeIncomplete({area.Name})");
                     AtlasProgressionService.RefreshDeliriumScorecardState(currentHash);
                     AtlasProgressionService.LogPoiScorecard(currentHash, area.Name, "MapCompleted");
                     ForbiddenRitesSuite.Bot.TownVendorAndStashTask.SkipNextReturnPortal = true;

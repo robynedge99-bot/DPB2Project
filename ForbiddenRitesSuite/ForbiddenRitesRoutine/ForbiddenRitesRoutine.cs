@@ -895,8 +895,8 @@ namespace ForbiddenRitesSuite.Routine
                 }
 
                 // Viper Napuatzi Phalanx phase: when Viper Napuatzi goes airborne/untargetable, ViperLegionnaireShieldNapuatzi
-                // walls poke inward from the arena perimeter. Never stand still at the edge taking 300-dmg spear thrusts.
-                if (string.Equals(LokiPoe.CurrentWorldArea?.Id, "G3_14", StringComparison.OrdinalIgnoreCase) &&
+                // walls poke inward from the arena perimeter. Applies in BOTH Act 3 (G3_14) and Endgame Bazaar (MapBazaar).
+                if (IsViperNapuatziArenaArea(LokiPoe.CurrentWorldArea?.Id, LokiPoe.CurrentWorldArea?.Name) &&
                     PlayerMoverManager.Current != null)
                 {
                     bool viperBossDead = false;
@@ -1156,6 +1156,64 @@ namespace ForbiddenRitesSuite.Routine
                     FindUsableSkillSlot("Essence Drain", "EssenceDrain", "Siphon") != -1;
                 if (!canDriveByPair)
                     return LogicResult.Unprovided;
+            }
+
+            // 2b2. Dot-and-Dash Rush: on <= 5 Normal/Magic mobs in an Endgame map (no Rare/Unique, not blocking path <= 14f),
+            // toss 1x Contagion on an uninfected mob as we pass and return Unprovided so ZoneExplorerTask keeps sprinting.
+            bool rushHasRareOrBoss = hostiles.Any(m => m != null && m.Rarity >= Rarity.Rare);
+            bool rushLowHpOrEs = LokiPoe.Me.HealthPercent <= 60f ||
+                                 (LokiPoe.Me.EnergyShieldMax > 0 && LokiPoe.Me.EnergyShieldPercent <= 35f);
+            bool rushInRitual = false;
+            try { rushInRitual = LokiPoe.InstanceInfo.Ritual.IsRitualActive; } catch { }
+            bool rushNearRitualBlocker = false;
+            try
+            {
+                rushNearRitualBlocker = LokiPoe.ObjectManager.Objects.Any(o =>
+                    o != null && o.IsValid && o.Distance <= 50f &&
+                    (o.Metadata ?? string.Empty).Contains("RitualBlocker", StringComparison.OrdinalIgnoreCase));
+            }
+            catch { }
+            bool rushInAbyss = false;
+            try
+            {
+                rushInAbyss = hostiles.Any(m => m != null && (m.Metadata ?? string.Empty).Contains("Abyss", StringComparison.OrdinalIgnoreCase)) ||
+                              LokiPoe.InstanceInfo.MinimapIcons.Any(i => i != null && i.MinimapIcon != null &&
+                                  i.LastSeenPosition != Vector2i.Zero &&
+                                  i.LastSeenPosition.Distance(LokiPoe.Me.Position) <= 120f &&
+                                  ((i.MinimapIcon.Name ?? string.Empty).Contains("AbyssPitActive", StringComparison.OrdinalIgnoreCase) ||
+                                   (i.MinimapIcon.Name ?? string.Empty).Contains("AbyssChestActive", StringComparison.OrdinalIgnoreCase)));
+            }
+            catch { }
+            bool isSmallTrashRush = ShouldRushSmallTrashPack(
+                settings.EnableDotAndDashMapClear,
+                isEndgameMap,
+                rushInRitual || rushInAbyss || rushNearRitualBlocker,
+                rushHasRareOrBoss,
+                hostiles.Count,
+                closestHostile.Distance,
+                rushLowHpOrEs);
+            if (isSmallTrashRush)
+            {
+                int passContagionSlot = FindUsableSkillSlot("Contagion");
+                if (passContagionSlot != -1 && nowMs - _lastAnyContagionMs >= 1500)
+                {
+                    var passTarget = hostiles
+                        .Where(m => m != null && m.Distance <= settings.MaxCastRange &&
+                                    !HasMonsterAura(m, "contagion", "Contagion") &&
+                                    (!_contagionAppliedAtMs.TryGetValue(m.Id, out long cAt) || nowMs - cAt >= 4500))
+                        .OrderBy(m => m.Distance)
+                        .FirstOrDefault();
+                    if (passTarget != null && await CastSkillAt(passContagionSlot, passTarget.Position, true))
+                    {
+                        RecordOffensiveCast();
+                        _contagionAppliedAtMs[passTarget.Id] = nowMs;
+                        _lastAnyContagionMs = nowMs;
+                        Log.InfoFormat("[ForbiddenRitesRoutine] Drive-by Contagion (rush {0} trash) -> '{1}' (dist={2:F1}).",
+                            hostiles.Count, passTarget.Name, passTarget.Distance);
+                        return LogicResult.Provided;
+                    }
+                }
+                return LogicResult.Unprovided;
             }
 
             // 2c. Timed Delirium Mirror Sprint Drive-By:
@@ -2561,11 +2619,13 @@ namespace ForbiddenRitesSuite.Routine
                 }
             }
 
-            // 10. Deploy Dark Effigy Totem AFTER >= 1 DoT is active: only on Rare/Unique/Ritual or dense non-beeline pack (>= 4 & Mana >= 55%)!
+            // 10. Deploy Dark Effigy Totem AFTER >= 1 DoT is active: Rare/Unique/Ritual, any Magic mob, or Normal pack (>= 2) at Mana >= 35%!
             bool isRitualActive = settings.SustainTotemsInRituals && LokiPoe.InstanceInfo.Ritual.IsRitualActive;
             bool isBossBeelineActive = IsBossBeelineOrSprintActive(hostiles, primaryTarget);
             bool hasEngageableRareOrBoss = primaryTarget.Rarity >= Rarity.Rare ||
                 hostiles.Any(m => m != null && (m.Rarity == Rarity.Rare || (m.Rarity == Rarity.Unique && m.Distance <= 55f)));
+            bool hasMagicTarget = primaryTarget.Rarity == Rarity.Magic ||
+                hostiles.Any(m => m != null && m.Rarity == Rarity.Magic);
             bool anyDotActive = (slotEssenceDrain == -1 && slotContagion == -1) ||
                 hostiles.Any(m =>
                     HasMonsterAura(m, "essence_drain", "Essence Drain", "contagion", "Contagion") ||
@@ -2583,9 +2643,10 @@ namespace ForbiddenRitesSuite.Routine
                 isBossBeelineActive,
                 decayConfig.BossBeelineSuppressNormalEffigy,
                 hostiles.Count,
-                LokiPoe.Me.ManaPercent);
+                LokiPoe.Me.ManaPercent,
+                hasMagicTarget);
             if (slotDarkEffigy != -1 && allowEffigyForPack && anyDotActive && !isBossInSpawnDrWindow && !denseClosePack &&
-                (hasEngageableRareOrBoss || isRitualActive || LokiPoe.Me.ManaPercent >= 55f) &&
+                (hasEngageableRareOrBoss || isRitualActive || LokiPoe.Me.ManaPercent >= 35f) &&
                 nowMs - _lastDarkEffigyMs >= effigyCooldown)
             {
                 Vector2i totemPos = GetMidpoint(myPos, primaryAimPos);
@@ -2648,18 +2709,22 @@ namespace ForbiddenRitesSuite.Routine
                 }
             }
 
-            // 10d. Soulrend (Rending Staff Decay-Consume Finisher): strictly Rare/Unique, requires active Decay + ramp window (>= 2200ms after ED landed)
-            // so we cash out accumulated Decay stacks instead of draining them every 450ms.
+            // 10d. Soulrend (Rending Staff Decay-Consume Finisher):
+            // - Rare/Unique: requires active Decay + ramp window (>= 1200ms after ED landed, no 5500ms cutoff).
+            // - Normal/Magic packs: strictly requires active Decay aura on the target (from Contagion+Decay / Profane Ritual),
+            //   fires on Magic mobs or Normal packs >= 3 (piercing line value), >= 30% Mana, 1800ms cooldown.
             if (slotSoulrend != -1 && primaryAimDist <= effectiveCastRange)
             {
-                bool targetHasDecayForSr = HasMonsterAura(primaryTarget, decayConfig.DecayAuraSubstrings.ToArray());
+                int decayStacksForSr = CountMonsterAuraStacks(primaryTarget, decayConfig.DecayAuraSubstrings.ToArray());
+                bool targetHasDecayForSr = decayStacksForSr > 0;
                 bool edTracked = _essDrainAppliedAtMs.TryGetValue(primaryTarget.Id, out long edSrMs);
                 long edAgeMs = edTracked ? (nowMs - edSrMs) : -1L;
-                bool targetHasEdAndRamped = (bossHasEdAura && (!edTracked || edAgeMs >= 2200)) ||
-                                            (edTracked && edAgeMs >= 2200 && edAgeMs < 5500);
+                bool targetHasEdAndRamped = (bossHasEdAura && (!edTracked || edAgeMs >= 900)) ||
+                                            (edTracked && edAgeMs >= 900) ||
+                                            decayStacksForSr >= 2;
                 bool decayReadyForSoulrend = targetHasDecayForSr && targetHasEdAndRamped;
-                long srElapsedMs = _soulrendCastSw.IsRunning ? _soulrendCastSw.ElapsedMilliseconds : 2200L;
-                if (ShouldCastSoulrend(slotSoulrend, primaryTarget.Rarity, decayReadyForSoulrend, LokiPoe.Me.ManaPercent, srElapsedMs, 2200))
+                long srElapsedMs = _soulrendCastSw.IsRunning ? _soulrendCastSw.ElapsedMilliseconds : 900L;
+                if (ShouldCastSoulrend(slotSoulrend, primaryTarget.Rarity, decayReadyForSoulrend, LokiPoe.Me.ManaPercent, srElapsedMs, 900))
                 {
                     bool srOk = (isOffNavmeshBoss && !hasMultiPartProxy)
                         ? await CastSkillOn(slotSoulrend, primaryTarget, true)
@@ -2668,9 +2733,32 @@ namespace ForbiddenRitesSuite.Routine
                     {
                         RecordOffensiveCast();
                         _soulrendCastSw.Restart();
-                        Log.InfoFormat("[ForbiddenRitesRoutine] Cast Soulrend (Decay cash-out, edAge={0}ms) -> '{1}' ({2}).",
-                            edAgeMs, primaryTarget.Name, primaryTarget.Rarity);
+                        Log.InfoFormat("[ForbiddenRitesRoutine] Cast Soulrend (Decay cash-out, stacks={0}, edAge={1}ms) -> '{2}' ({3}).",
+                            decayStacksForSr, edAgeMs, primaryTarget.Name, primaryTarget.Rarity);
                         return LogicResult.Provided;
+                    }
+                }
+                else if (primaryTarget.Rarity < Rarity.Rare)
+                {
+                    Monster packSrTarget = targetHasDecayForSr
+                        ? primaryTarget
+                        : hostiles
+                            .Where(m => m != null && m.Rarity < Rarity.Rare && m.Distance <= effectiveCastRange &&
+                                        HasMonsterAura(m, decayConfig.DecayAuraSubstrings.ToArray()))
+                            .OrderByDescending(m => m.Rarity)
+                            .ThenBy(m => m.Distance)
+                            .FirstOrDefault();
+                    if (packSrTarget != null &&
+                        ShouldCastSoulrendOnPack(slotSoulrend, packSrTarget.Rarity, true, hostiles.Count, LokiPoe.Me.ManaPercent, srElapsedMs, 1800))
+                    {
+                        if (await CastSkillAt(slotSoulrend, packSrTarget.Position, true))
+                        {
+                            RecordOffensiveCast();
+                            _soulrendCastSw.Restart();
+                            Log.InfoFormat("[ForbiddenRitesRoutine] Cast Soulrend (pack Decay cash-out, hostiles={0}) -> '{1}' ({2}).",
+                                hostiles.Count, packSrTarget.Name, packSrTarget.Rarity);
+                            return LogicResult.Provided;
+                        }
                     }
                 }
             }

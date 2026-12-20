@@ -165,6 +165,20 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        private static Vector2i _lastEnteredNodeCoord = Vector2i.Zero;
+        private static Vector2i _pendingFailedNodeCoord = Vector2i.Zero;
+        private static string _pendingFailedNodeReason;
+
+        public static void NotifyActiveMapIncomplete(string reason)
+        {
+            if (_lastEnteredNodeCoord != Vector2i.Zero)
+            {
+                _pendingFailedNodeCoord = _lastEnteredNodeCoord;
+                _pendingFailedNodeReason = string.IsNullOrWhiteSpace(reason) ? "NativeIncomplete" : reason;
+            }
+            NotifyActiveMapTerminated(reason);
+        }
+
         public static void NotifyActiveMapCompleted()
         {
             bool wasAlreadyCompleted = _activeMapCompleted;
@@ -339,6 +353,17 @@ namespace ForbiddenRitesSuite.Bot
                 coord, FailedNodeCooldown.TotalMinutes, reason ?? "Failed");
         }
 
+        private void ConsumePendingFailedNode()
+        {
+            if (_pendingFailedNodeCoord == Vector2i.Zero)
+                return;
+            var c = _pendingFailedNodeCoord;
+            var r = _pendingFailedNodeReason;
+            _pendingFailedNodeCoord = Vector2i.Zero;
+            _pendingFailedNodeReason = null;
+            MarkNodeFailed(c, r);
+        }
+
         private void SaveFailedNodeCooldowns()
         {
             try
@@ -452,11 +477,11 @@ namespace ForbiddenRitesSuite.Bot
             string pLabel = portal.Name ?? "Map";
             Log.InfoFormat("[MapDeviceTask] Entering Map Portal '{0}' (dist={1:F1})...", pLabel, portal.Distance);
 
-            if (LokiPoe.InGameState.AtlasWarningDialog.IsOpened)
+            if (LokiPoe.InGameState.GlobalWarningDialog.IsAtlasResetWarningOpen)
             {
-                Log.InfoFormat("[MapDeviceTask] Confirming pre-entry AtlasWarningDialog ('{0}').",
-                    LokiPoe.InGameState.AtlasWarningDialog.BodyText);
-                LokiPoe.InGameState.AtlasWarningDialog.ConfirmDialog(true);
+                Log.InfoFormat("[MapDeviceTask] Confirming pre-entry AtlasResetWarning ('{0}').",
+                    LokiPoe.InGameState.GlobalWarningDialog.BodyText);
+                LokiPoe.InGameState.GlobalWarningDialog.ConfirmDialog();
                 await Coroutine.Sleep(250);
             }
             if (LokiPoe.InGameState.GlobalWarningDialog.IsOpened)
@@ -491,11 +516,11 @@ namespace ForbiddenRitesSuite.Bot
                     Log.Info("[MapDeviceTask] Confirming GlobalWarningDialog on Map Portal entry.");
                     LokiPoe.InGameState.GlobalWarningDialog.ConfirmDialog();
                 }
-                if (LokiPoe.InGameState.AtlasWarningDialog.IsOpened)
+                if (LokiPoe.InGameState.GlobalWarningDialog.IsAtlasResetWarningOpen)
                 {
-                    Log.InfoFormat("[MapDeviceTask] Confirming AtlasWarningDialog ('{0}') on Map Portal entry.",
-                        LokiPoe.InGameState.AtlasWarningDialog.BodyText);
-                    LokiPoe.InGameState.AtlasWarningDialog.ConfirmDialog(true);
+                    Log.InfoFormat("[MapDeviceTask] Confirming AtlasResetWarning ('{0}') on Map Portal entry.",
+                        LokiPoe.InGameState.GlobalWarningDialog.BodyText);
+                    LokiPoe.InGameState.GlobalWarningDialog.ConfirmDialog();
                 }
             }
 
@@ -579,6 +604,8 @@ namespace ForbiddenRitesSuite.Bot
             if (!inEndgameHub)
                 return false;
 
+            ConsumePendingFailedNode();
+
             // Yield if town vendor/stash/reforge/atlas-skills/dialog windows are actively open
             if (LokiPoe.InGameState.StashUi.IsOpened ||
                 LokiPoe.InGameState.NPCBuyWindowUi.IsOpened ||
@@ -611,11 +638,11 @@ namespace ForbiddenRitesSuite.Bot
                 if (!_mapDeviceOperationSw.IsRunning)
                     _mapDeviceOperationSw.Restart();
 
-                if (LokiPoe.InGameState.AtlasWarningDialog.IsOpened)
+                if (LokiPoe.InGameState.GlobalWarningDialog.IsAtlasResetWarningOpen)
                 {
-                    Log.InfoFormat("[MapDeviceTask] Confirming open AtlasWarningDialog ('{0}').",
-                        LokiPoe.InGameState.AtlasWarningDialog.BodyText);
-                    LokiPoe.InGameState.AtlasWarningDialog.ConfirmDialog(true);
+                    Log.InfoFormat("[MapDeviceTask] Confirming open AtlasResetWarning ('{0}').",
+                        LokiPoe.InGameState.GlobalWarningDialog.BodyText);
+                    LokiPoe.InGameState.GlobalWarningDialog.ConfirmDialog();
                     await Coroutine.Sleep(300);
                 }
                 if (LokiPoe.InGameState.GlobalWarningDialog.IsOpened)
@@ -716,6 +743,7 @@ namespace ForbiddenRitesSuite.Bot
                     if (existingPortal != null)
                     {
                         _mapOpenedAndUnfinished = true;
+                    _lastEnteredNodeCoord = _activeNodeCoord;
                         return await EnterActiveMapPortalAsync(existingPortal);
                     }
                 }
@@ -933,7 +961,15 @@ namespace ForbiddenRitesSuite.Bot
                             targetExplicitModsReq = Math.Max(targetExplicitModsReq, AtlasProgressionService.GetMinWaystoneExplicitModsRequired(peekNode));
                             if (peekNode.IsCorrupted || peekNode.IsCorruptedNexus ||
                                 peekNode.ExtraAtlasPassiveGranted > 0 || peekNode.IsUnique || peekNode.IsIrradiated ||
-                                (peekNode.Content != null && peekNode.Content.Count >= 2) ||
+                                (peekNode.Content != null && peekNode.Content.Any(c =>
+                                    !string.IsNullOrEmpty(c?.Id) && !c.IsAncientModifier &&
+                                    (c.Id.Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
+                                     c.Id.Contains("Nexus", StringComparison.OrdinalIgnoreCase) ||
+                                     c.Id.Contains("Delirium", StringComparison.OrdinalIgnoreCase) ||
+                                     c.Id.Contains("Breach", StringComparison.OrdinalIgnoreCase) ||
+                                     c.Id.Contains("Ritual", StringComparison.OrdinalIgnoreCase) ||
+                                     c.Id.Contains("Expedition", StringComparison.OrdinalIgnoreCase) ||
+                                     c.Id.Contains("Abyss", StringComparison.OrdinalIgnoreCase)))) ||
                                 (peekNode.Content != null && peekNode.Content.Any(c =>
                                     (c?.Name ?? c?.ToString() ?? string.Empty).Contains("Boss", StringComparison.OrdinalIgnoreCase) ||
                                     (c?.Name ?? c?.ToString() ?? string.Empty).Contains("Nexus", StringComparison.OrdinalIgnoreCase))))
@@ -1242,8 +1278,8 @@ namespace ForbiddenRitesSuite.Bot
                 for (int w = 0; w < 16; w++)
                 {
                     await Coroutine.Sleep(250);
-                    if (LokiPoe.InGameState.AtlasWarningDialog.IsOpened)
-                        LokiPoe.InGameState.AtlasWarningDialog.ConfirmDialog(true);
+                    if (LokiPoe.InGameState.GlobalWarningDialog.IsAtlasResetWarningOpen)
+                        LokiPoe.InGameState.GlobalWarningDialog.ConfirmDialog();
                     if (LokiPoe.InGameState.AtlasUi.IsOpened)
                         break;
                 }
@@ -1522,17 +1558,24 @@ namespace ForbiddenRitesSuite.Bot
 
                 // Activate Map Device via Traverse()!
                 _traverseAttemptsOnActiveNode++;
+                var openedNode = LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.OpenedNode;
+                if (openedNode != null && _activeNodeCoord != Vector2i.Zero && openedNode.Coordinate != _activeNodeCoord)
+                {
+                    Log.WarnFormat("[MapDeviceTask] OpenedNode mismatch ({0} @ {1} != target {2} @ {3}); aborting Traverse.",
+                        openedNode.Area?.Name ?? "?", openedNode.Coordinate, mapDeviceTitle, _activeNodeCoord);
+                    return false;
+                }
                 var travRes = LokiPoe.InGameState.AtlasUi.AtlasMapDeviceUi.Traverse();
                 Log.InfoFormat("[MapDeviceTask] AtlasMapDeviceUi.Traverse() on '{0}' ({1}) -> {2} (attempt {3}/3).",
                     mapDeviceTitle, _activeNodeCoord, travRes, _traverseAttemptsOnActiveNode);
 
                 await Coroutine.Sleep(450);
 
-                if (LokiPoe.InGameState.AtlasWarningDialog.IsOpened)
+                if (LokiPoe.InGameState.GlobalWarningDialog.IsAtlasResetWarningOpen)
                 {
-                    Log.InfoFormat("[MapDeviceTask] Confirming AtlasWarningDialog: '{0}'.",
-                        LokiPoe.InGameState.AtlasWarningDialog.BodyText);
-                    LokiPoe.InGameState.AtlasWarningDialog.ConfirmDialog(true);
+                    Log.InfoFormat("[MapDeviceTask] Confirming AtlasResetWarning: '{0}'.",
+                        LokiPoe.InGameState.GlobalWarningDialog.BodyText);
+                    LokiPoe.InGameState.GlobalWarningDialog.ConfirmDialog();
                     await Coroutine.Sleep(450);
                 }
                 if (LokiPoe.InGameState.GlobalWarningDialog.IsOpened)
@@ -1580,6 +1623,7 @@ namespace ForbiddenRitesSuite.Bot
                         _traverseAttemptsOnActiveNode = 0;
                         _activeMapCompleted = false;
                         _mapOpenedAndUnfinished = true;
+                    _lastEnteredNodeCoord = _activeNodeCoord;
                         _activeMapAreaName = mapDeviceTitle;
                         ResurrectionTask.NotifyNewMapOpened();
                         return await EnterActiveMapPortalAsync(spawnedPortal);
@@ -2149,9 +2193,7 @@ namespace ForbiddenRitesSuite.Bot
                 var relayNode = towerNodes.FirstOrDefault(n =>
                     n != null && n.IsValid &&
                     (!_towerRelayAttempts.TryGetValue(n.Coordinate, out int tries) || tries < 1) &&
-                    n.FullTooltip != null &&
-                    n.FullTooltip.Any(t => !string.IsNullOrWhiteSpace(t) &&
-                        t.Contains("Activate Tower Relay", StringComparison.OrdinalIgnoreCase)) &&
+                    n.CanActivate &&
                     (atlasNodes == null || atlasNodes.Any(a => a != null && a.Coordinate == n.Coordinate && a.IsCompleted)));
 
                 if (relayNode == null)
@@ -2160,8 +2202,10 @@ namespace ForbiddenRitesSuite.Bot
                 _towerRelayAttempts.TryGetValue(relayNode.Coordinate, out int prevTries);
                 _towerRelayAttempts[relayNode.Coordinate] = prevTries + 1;
 
-                Log.InfoFormat("[MapDeviceTask] Activating completed Tower Relay @ {0}...",
-                    relayNode.Coordinate);
+                // 0.4.6.16: AffectedNodes returns null on an incomplete sector read (never treat null as 0).
+                int? affectedCount = relayNode.AffectedNodes?.Count;
+                Log.InfoFormat("[MapDeviceTask] Activating completed Tower Relay @ {0} (AffectedNodes={1})...",
+                    relayNode.Coordinate, affectedCount.HasValue ? affectedCount.Value.ToString() : "unknown");
 
                 if (!relayNode.IsInFOV(0.8f))
                 {

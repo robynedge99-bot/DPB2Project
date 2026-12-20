@@ -88,6 +88,8 @@ namespace ForbiddenRitesSuite.Bot
         private bool _prioritizeDeliriumDecanterUnlock = true;
         private string _atlasStrategyProfile = "AutoFromFlags";
         private bool _farmDuplicateBossKeys = false;
+        private bool _lockEquippedGear = false;
+        private string _upgradeReviewStashTab = "MyCHar";
 
         // Autonomous Whisper Trade Seller Settings
         private TradeSellerMode _tradeSellerMode = TradeSellerMode.DryRunLogOnly;
@@ -258,6 +260,20 @@ namespace ForbiddenRitesSuite.Bot
         {
             get => _autoStashAndVendorInTown;
             set { if (_autoStashAndVendorInTown != value) { _autoStashAndVendorInTown = value; NotifyPropertyChanged(() => AutoStashAndVendorInTown); } }
+        }
+
+        [DefaultValue(false)]
+        public bool LockEquippedGear
+        {
+            get => _lockEquippedGear;
+            set { if (_lockEquippedGear != value) { _lockEquippedGear = value; NotifyPropertyChanged(() => LockEquippedGear); } }
+        }
+
+        [DefaultValue("MyCHar")]
+        public string UpgradeReviewStashTab
+        {
+            get => _upgradeReviewStashTab;
+            set { if (_upgradeReviewStashTab != value) { _upgradeReviewStashTab = value ?? "MyCHar"; NotifyPropertyChanged(() => UpgradeReviewStashTab); } }
         }
 
         [DefaultValue(false)]

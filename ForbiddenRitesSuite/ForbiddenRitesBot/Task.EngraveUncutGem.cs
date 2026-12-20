@@ -345,6 +345,14 @@ namespace ForbiddenRitesSuite.Bot
             return int.MaxValue;
         }
 
+        public static bool IsWeaponGrantedBuildSkill(string skillName)
+        {
+            if (string.IsNullOrWhiteSpace(skillName))
+                return false;
+            return skillName.Equals("Sigil of Power", StringComparison.OrdinalIgnoreCase) ||
+                   skillName.Equals("Soulrend", StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static GuideGemAuditResult ComputeGuideGemDiff()
         {
             var result = new GuideGemAuditResult();
@@ -374,8 +382,8 @@ namespace ForbiddenRitesSuite.Bot
 
             foreach (var entry in plan.OrderByDescending(p => p.Priority))
             {
-                if (entry.SkillName.Equals("Sigil of Power", StringComparison.OrdinalIgnoreCase))
-                    continue; // Weapon-granted skill on Weapon Set 2
+                if (IsWeaponGrantedBuildSkill(entry.SkillName))
+                    continue; // Weapon-granted skills (Sigil of Power on Chiming Staff WS2, Soulrend on Rending Staff WS1)
 
                 int minLvl = Math.Max(entry.MinLevel, GetSkillMinLevel(entry.SkillName));
                 if (minLvl > playerLevel)
@@ -496,7 +504,7 @@ namespace ForbiddenRitesSuite.Bot
 
         internal static bool HasCoreSkillNeedingSocketOrb(int targetSockets)
         {
-            string[] jewellerTargets = { "Essence Drain", "Soul Extraction", "Contagion", "Dark Effigy", "Profane Ritual", "Despair" };
+            string[] jewellerTargets = { "Essence Drain", "Contagion", "Dark Effigy", "Profane Ritual", "Despair" };
             int requiredCurrent = targetSockets - 1;
             try
             {
@@ -567,12 +575,10 @@ namespace ForbiddenRitesSuite.Bot
         {
             "Contagion",
             "Essence Drain",
-            "Soul Extraction",
             "Dark Effigy",
             "Despair",
             "Profane Ritual",
             "Temporal Chains",
-            "Unearth",
             "Sigil of Power"
         };
         public static readonly string[] PreferredWitchSkills = 
@@ -581,10 +587,8 @@ namespace ForbiddenRitesSuite.Bot
             "Essence Drain",
             "Dark Effigy",
             "Despair",
-            "Soul Extraction",
             "Profane Ritual",
             "Temporal Chains",
-            "Unearth",
             "Sigil of Power",
             "Bone Blast",
             "Spark",
@@ -593,13 +597,11 @@ namespace ForbiddenRitesSuite.Bot
         public static readonly string[] SkillUpgradePriority =
         {
             "Essence Drain",
-            "Soul Extraction",
             "Dark Effigy",
             "Despair",
             "Profane Ritual",
             "Contagion",
             "Temporal Chains",
-            "Unearth",
             "Sigil of Power",
             "Bone Blast",
             "Spark",
@@ -1037,7 +1039,7 @@ namespace ForbiddenRitesSuite.Bot
                         openedPanelThisRun = true;
                     }
 
-                    string[] jewellerTargets = { "Essence Drain", "Soul Extraction", "Dark Effigy", "Despair", "Profane Ritual", "Contagion", "Ravenous Swarm", "Convalescence", "Blasphemy" };
+                    string[] jewellerTargets = { "Essence Drain", "Dark Effigy", "Despair", "Profane Ritual", "Contagion", "Ravenous Swarm", "Convalescence", "Blasphemy" };
                     foreach (var spec in upgradeOrbSpecs)
                     {
                         var orbItem = matchingOrbs.FirstOrDefault(i => string.Equals(i.Name, spec.OrbName, StringComparison.OrdinalIgnoreCase));

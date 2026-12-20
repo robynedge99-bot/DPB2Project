@@ -1513,7 +1513,13 @@ namespace ForbiddenRitesSuite.Bot
 
                 if (angeNpc.Distance > 16f)
                 {
-                    PlayerMoverManager.Current?.MoveTowards(angeNpc.Position);
+                    bool moved = PlayerMoverManager.Current?.MoveTowards(angeNpc.Position) ?? false;
+                    if (!moved)
+                    {
+                        Log.WarnFormat("[Poe2MarketAndMerchantEngine] Cannot path to Ange @ {0} (dist={1:F1}); deferring Ange maintenance for this visit.", angeNpc.Position, angeNpc.Distance);
+                        _periodicAngeMaintenanceSw.Restart();
+                        return false;
+                    }
                     await Coroutine.Sleep(60);
                     return true;
                 }

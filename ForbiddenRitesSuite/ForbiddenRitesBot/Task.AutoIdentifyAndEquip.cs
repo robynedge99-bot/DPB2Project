@@ -659,6 +659,11 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // 1b. Flask & Charm step: equip higher-tier or Magic-over-Normal Life/Mana flasks and Charms (up to 6 Charm slots)
+            if (ForbiddenRitesSettings.Instance.LockEquippedGear)
+            {
+                return false;
+            }
+
             var flaskCandidate = items.FirstOrDefault(i =>
                 i != null &&
                 i.IsValid &&
@@ -1013,6 +1018,11 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             // 2. Equip step: evaluate identified gear and equip into empty slots or upgrades
+            if (ForbiddenRitesSettings.Instance.LockEquippedGear)
+            {
+                return false;
+            }
+
             bool acted = false;
             foreach (var item in items)
             {

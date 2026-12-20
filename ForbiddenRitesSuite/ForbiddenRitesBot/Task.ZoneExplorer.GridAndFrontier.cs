@@ -238,6 +238,35 @@ namespace ForbiddenRitesSuite.Bot
             return false;
         }
 
+        public static bool ShouldBlacklistRepeatedBfsPick(
+            uint lastAreaHash,
+            uint currentAreaHash,
+            Vector2i lastCell,
+            Vector2i currentCell,
+            int lastBreadcrumbs,
+            int currentBreadcrumbs,
+            int currentRepeatCount,
+            out int nextRepeatCount,
+            float sameCellRadius = 20f,
+            int maxRepeats = 4)
+        {
+            if (currentAreaHash == 0 || currentCell == Vector2i.Zero)
+            {
+                nextRepeatCount = 0;
+                return false;
+            }
+            if (lastAreaHash == currentAreaHash &&
+                lastCell != Vector2i.Zero &&
+                lastCell.Distance(currentCell) <= sameCellRadius &&
+                lastBreadcrumbs == currentBreadcrumbs)
+            {
+                nextRepeatCount = currentRepeatCount + 1;
+                return nextRepeatCount >= maxRepeats;
+            }
+            nextRepeatCount = 1;
+            return false;
+        }
+
         private void RecordBlacklistedBfsCell(uint areaHash, Vector2i cell)
         {
             if (areaHash == 0 || cell == Vector2i.Zero)
@@ -703,8 +732,37 @@ namespace ForbiddenRitesSuite.Bot
                             maxAttempts: 12,
                             blockRadius: 24))
                         {
-                            candidates.Add(bfsWalkable);
-                            Log.InfoFormat("[ZoneExplorerTask] Layer0 BFS frontier found connected unexplored cell @ {0}.", bfsWalkable);
+                            bool shouldBlacklistRepeat = ShouldBlacklistRepeatedBfsPick(
+                                _lastBfsPickedAreaHash,
+                                areaHash,
+                                _lastBfsPickedCell,
+                                bfsWalkable,
+                                _lastBfsPickedBreadcrumbs,
+                                _visitedPositions.Count,
+                                _lastBfsPickedRepeatCount,
+                                out int nextRepeatCount);
+                            _lastBfsPickedAreaHash = areaHash;
+                            _lastBfsPickedCell = bfsWalkable;
+                            _lastBfsPickedBreadcrumbs = _visitedPositions.Count;
+                            _lastBfsPickedRepeatCount = nextRepeatCount;
+
+                            if (shouldBlacklistRepeat)
+                            {
+                                RecordUnreachablePosition(bfsWalkable);
+                                RecordBlacklistedBfsCell(areaHash, bfsWalkable);
+                                _lastBfsPickedRepeatCount = 0;
+                                _lastBfsPickedCell = Vector2i.Zero;
+                                Log.InfoFormat("[ZoneExplorerTask] Blacklisting repeated Layer0 BFS cell @ {0} (repeats>=4, breadcrumbs={1}).", bfsWalkable, _visitedPositions.Count);
+                            }
+                            else
+                            {
+                                candidates.Add(bfsWalkable);
+                                if (!_lastBfsLogSw.IsRunning || _lastBfsLogSw.ElapsedMilliseconds >= 4000 || nextRepeatCount == 1)
+                                {
+                                    _lastBfsLogSw.Restart();
+                                    Log.InfoFormat("[ZoneExplorerTask] Layer0 BFS frontier found connected unexplored cell @ {0}.", bfsWalkable);
+                                }
+                            }
                         }
 
                         for (int bi = initialBlacklistCount; bi < combinedBfsBlacklist.Count; bi++)

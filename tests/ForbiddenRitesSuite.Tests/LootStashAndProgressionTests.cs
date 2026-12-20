@@ -457,6 +457,20 @@ namespace ForbiddenRitesSuite.Tests
             Assert.True(pUniqueStrict >= 18000.0);
         }
 
+        [Theory]
+        [InlineData(24, 4, true)]   // Slick (4 hops) beats distant Eastern Gateway (24 hops)
+        [InlineData(13, 5, true)]   // Nearby SkillPt beats >12-hop Precursor unlock
+        [InlineData(10, 3, true)]   // >=6 hops closer beats medium Precursor unlock
+        [InlineData(5, 4, false)]   // Keep nearby Precursor unlock first
+        [InlineData(24, 12, false)] // Don't divert for another distant node (>8 hops)
+        [InlineData(10, -1, false)] // Unreachable quest/SkillPt never overrides
+        public void ShouldPreferNearbyQuestOrSkillPtOverPrecursor_PrefersShortHopGoals(
+            int precursorHops, int questOrSkillPtHops, bool expected)
+        {
+            Assert.Equal(expected, AtlasProgressionService.ShouldPreferNearbyQuestOrSkillPtOverPrecursor(
+                precursorHops, questOrSkillPtHops));
+        }
+
         [Fact]
         public void StrongboxEncounter_Constants_SupportKitingAndMultiWaveClears()
         {

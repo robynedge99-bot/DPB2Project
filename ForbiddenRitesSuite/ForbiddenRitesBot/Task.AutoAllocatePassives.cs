@@ -1511,6 +1511,26 @@ namespace ForbiddenRitesSuite.Bot
                         Log.InfoFormat("[AutoAllocatePassivesTask] AtlasSkillsUi.ConfirmOperation() -> {0} for '{1}' (Id={2}).",
                             confRes, nextPick.Name, nextPick.NodeId);
                         await Coroutine.Sleep(260);
+
+                        // 0.4.6.16: On Pending, verify LokiPoe.InstanceInfo.AtlasPassiveSkillIds before acting again.
+                        if (string.Equals(confRes.ToString(), "Pending", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var confirmedIds = LokiPoe.InstanceInfo.AtlasPassiveSkillIds;
+                            bool applied = confirmedIds != null && confirmedIds.Contains((ushort)nextPick.NodeId);
+                            if (!applied)
+                            {
+                                await Coroutine.Sleep(350);
+                                confirmedIds = LokiPoe.InstanceInfo.AtlasPassiveSkillIds;
+                                applied = confirmedIds != null && confirmedIds.Contains((ushort)nextPick.NodeId);
+                            }
+                            Log.InfoFormat("[AutoAllocatePassivesTask] Atlas Pending verification for Id={0}: applied={1}.",
+                                nextPick.NodeId, applied);
+                            if (!applied)
+                            {
+                                _failedAtlasNodeIds.Add(nextPick.NodeId);
+                                continue;
+                            }
+                        }
                     }
                     allocated++;
                     poolAssignFailures.Remove(nextPick.Pool);

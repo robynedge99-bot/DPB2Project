@@ -438,10 +438,10 @@ namespace ForbiddenRitesSuite.Bot
                         LokiPoe.InGameState.GlobalWarningDialog.ConfirmDialog(true);
                         await Coroutine.Sleep(400);
                     }
-                    if (LokiPoe.InGameState.AtlasWarningDialog.IsOpened)
+                    if (LokiPoe.InGameState.GlobalWarningDialog.IsAtlasResetWarningOpen)
                     {
-                        Log.Info("[VaalTempleTask] Confirming AtlasWarningDialog for Run Temple...");
-                        LokiPoe.InGameState.AtlasWarningDialog.ConfirmDialog(true);
+                        Log.Info("[VaalTempleTask] Confirming AtlasResetWarning for Run Temple...");
+                        LokiPoe.InGameState.GlobalWarningDialog.ConfirmDialog();
                         await Coroutine.Sleep(400);
                     }
 

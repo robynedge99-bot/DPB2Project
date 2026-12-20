@@ -336,6 +336,9 @@ namespace ForbiddenRitesSuite.Tests
             // Dark Effigy boss-beeline normal pack suppression & Soul Extraction burst gate
             Assert.False(ForbiddenRitesRoutine.ShouldDeployDarkEffigyForPack(true, false, false, false, true, true, 6, 85f));
             Assert.True(ForbiddenRitesRoutine.ShouldDeployDarkEffigyForPack(true, true, false, false, true, true, 1, 85f));
+            Assert.True(ForbiddenRitesRoutine.ShouldDeployDarkEffigyForPack(true, false, false, false, false, true, 2, 40f, hasMagicTarget: false));
+            Assert.True(ForbiddenRitesRoutine.ShouldDeployDarkEffigyForPack(true, false, false, false, false, true, 1, 40f, hasMagicTarget: true));
+            Assert.False(ForbiddenRitesRoutine.ShouldDeployDarkEffigyForPack(true, false, false, false, false, true, 1, 85f, hasMagicTarget: false));
             Assert.True(ForbiddenRitesRoutine.ShouldCastSoulExtraction(Rarity.Rare, true, true, 3500));
             Assert.False(ForbiddenRitesRoutine.ShouldCastSoulExtraction(Rarity.Normal, true, true, 3500));
 
@@ -433,6 +436,15 @@ namespace ForbiddenRitesSuite.Tests
             Assert.DoesNotContain("Frost Bomb", EngraveUncutGemTask.CoreLichActiveSkills);
             Assert.DoesNotContain("Frost Bomb", EngraveUncutGemTask.PreferredWitchSkills);
             Assert.DoesNotContain("Frost Bomb", EngraveUncutGemTask.SkillUpgradePriority);
+            Assert.DoesNotContain("Soul Extraction", EngraveUncutGemTask.CoreLichActiveSkills);
+            Assert.DoesNotContain("Soul Extraction", EngraveUncutGemTask.PreferredWitchSkills);
+            Assert.DoesNotContain("Soul Extraction", EngraveUncutGemTask.SkillUpgradePriority);
+            Assert.DoesNotContain("Unearth", EngraveUncutGemTask.CoreLichActiveSkills);
+            Assert.DoesNotContain("Unearth", EngraveUncutGemTask.PreferredWitchSkills);
+            Assert.DoesNotContain("Unearth", EngraveUncutGemTask.SkillUpgradePriority);
+            Assert.True(EngraveUncutGemTask.IsWeaponGrantedBuildSkill("Sigil of Power"));
+            Assert.True(EngraveUncutGemTask.IsWeaponGrantedBuildSkill("Soulrend"));
+            Assert.False(EngraveUncutGemTask.IsWeaponGrantedBuildSkill("Essence Drain"));
 
             Assert.Equal(10, EngraveUncutGemTask.GetGemBuildPriority("Entangle"));
             Assert.Equal(10, EngraveUncutGemTask.GetGemBuildPriority("Bonestorm"));

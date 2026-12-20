@@ -119,6 +119,11 @@ namespace ForbiddenRitesSuite.Bot
         private uint _layer0AreaHash;
         private readonly List<Vector2i> _blacklistedBfsCells = new List<Vector2i>();
         private uint _blacklistedBfsAreaHash;
+        private Vector2i _lastBfsPickedCell = Vector2i.Zero;
+        private uint _lastBfsPickedAreaHash;
+        private int _lastBfsPickedBreadcrumbs;
+        private int _lastBfsPickedRepeatCount;
+        private readonly Stopwatch _lastBfsLogSw = new Stopwatch();
         private bool _wasDeadLastTick;
         private bool _justRespawnedInZone;
         private Vector2i _lastTimeoutPos = Vector2i.Zero;
@@ -130,6 +135,30 @@ namespace ForbiddenRitesSuite.Bot
         private long _localEncounterIdleStartMs;
         private readonly Stopwatch _waypointSw = new Stopwatch();
         private readonly Stopwatch _sleepingScanSw = Stopwatch.StartNew();
+        private static int _lastRushedRareId;
+        private static float _lastRushedRareBestDist = float.MaxValue;
+        private static readonly Stopwatch _rushedRareStallSw = new Stopwatch();
+        private static uint _rushedRareAreaHash;
+
+        private static bool ShouldAbortRushedRareForStall(uint areaHash, int rareId, float curDist, long stallMs = 8000)
+        {
+            if (_rushedRareAreaHash != areaHash || _lastRushedRareId != rareId)
+            {
+                _rushedRareAreaHash = areaHash;
+                _lastRushedRareId = rareId;
+                _lastRushedRareBestDist = curDist;
+                _rushedRareStallSw.Restart();
+                return false;
+            }
+            if (curDist < _lastRushedRareBestDist - 15f)
+            {
+                _lastRushedRareBestDist = curDist;
+                _rushedRareStallSw.Restart();
+                return false;
+            }
+            return _rushedRareStallSw.IsRunning && _rushedRareStallSw.ElapsedMilliseconds >= stallMs;
+        }
+
         private readonly Stopwatch _wrongZonePortalSw = new Stopwatch();
         private static ZoneExplorerTask _activeInstance;
         private bool _frontierExhaustedForCurrentArea;
@@ -2723,6 +2752,11 @@ namespace ForbiddenRitesSuite.Bot
                                 {
                                     var liveTrans = LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
                                         .Where(t => t != null && t.IsValid && t.IsTargetable &&
+                                                    CanTakeForwardLandmarkTransition(
+                                                        _visitedTransitions.Contains(t.Id),
+                                                        IsTransitionOnInZoneCooldown(t.Id),
+                                                        _localTransitionTraversals.TryGetValue(t.Id, out int travCount) ? travCount : 0,
+                                                        _transitionAttempts.TryGetValue(t.Id, out int attCount) ? attCount : 0) &&
                                                     (!_inZoneArrivalOrigins.Any(o => t.Position.Distance(o) <= 65f) ||
                                                      IsForwardTransition(t, LokiPoe.CurrentWorldArea, forwardLandmark.Label)) &&
                                                     (t.Position.Distance(moveDest) <= 90f ||
@@ -2813,9 +2847,12 @@ namespace ForbiddenRitesSuite.Bot
 
                                 bool nearSkippedTransition = nearbyNonForwardTransitions.Any(t => t.Position.Distance(moveDest) <= 65f);
                                 long cdMs = nearSkippedTransition ? 600000L : 20000L;
+                                long expireMs = _exploreEpochSw.ElapsedMilliseconds + cdMs;
                                 Log.WarnFormat("[ZoneExplorerTask] ForwardExit landmark '{0}' @ {1} failed MoveTowards 3 ticks; cooling down {2}s.",
                                     forwardLandmark.Label, moveDest, cdMs / 1000);
-                                _blacklistedForwardLandmarks[moveDest] = _exploreEpochSw.ElapsedMilliseconds + cdMs;
+                                _blacklistedForwardLandmarks[moveDest] = expireMs;
+                                if (forwardLandmark.WalkablePosition != moveDest)
+                                    _blacklistedForwardLandmarks[forwardLandmark.WalkablePosition] = expireMs;
                                 _activeForwardLandmarkPos = Vector2i.Zero;
                                 _forwardLandmarkSw.Reset();
                                 _forwardLandmarkMoveFailTicks.Remove(moveDest);
@@ -3278,6 +3315,7 @@ namespace ForbiddenRitesSuite.Bot
                     .Where(m => m != null && m.IsValid && !m.IsDead && m.HealthPercent > 0f &&
                                 m.IsHostile && m.IsTargetable && m.Rarity == Rarity.Rare &&
                                 m.Distance > 45f && m.Distance <= maxRareRushDist &&
+                                !ForbiddenRitesSuite.Routine.ForbiddenRitesRoutine.IsTargetBlacklisted(m.Id) &&
                                 (!deliriumBossRush || mirrorOriginForRare == Vector2i.Zero ||
                                  m.Position.Distance(mirrorOriginForRare) >= myPos.Distance(mirrorOriginForRare) - 25f) &&
                                 !ForbiddenRitesSuite.Routine.ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m))
@@ -3287,14 +3325,24 @@ namespace ForbiddenRitesSuite.Bot
                         Vector2i rp = ExilePather.IsWalkable(m.Position)
                             ? m.Position
                             : ExilePather.FastWalkablePositionFor(m.Position, 30, true);
-                        return rp != Vector2i.Zero && !IsUnreachablePosition(rp, 36) && ExilePather.PathExistsBetween(myPos, rp);
+                        return rp != Vector2i.Zero && !IsUnreachablePosition(rp, 36) && !IsUnreachablePosition(m.Position, 36) && ExilePather.PathExistsBetween(myPos, rp);
                     });
                 if (reachableRare != null)
                 {
                     Vector2i rareWalk = ExilePather.IsWalkable(reachableRare.Position)
                         ? reachableRare.Position
                         : ExilePather.FastWalkablePositionFor(reachableRare.Position, 30, true);
-                    if (rareWalk != Vector2i.Zero && PlayerMoverManager.Current != null)
+                    if (rareWalk != Vector2i.Zero && ShouldAbortRushedRareForStall(LokiPoe.LocalData.AreaHash, reachableRare.Id, reachableRare.Distance))
+                    {
+                        Log.WarnFormat("[ZoneExplorerTask] Rushing Rare '{0}' (Id={1}) @ {2} stalled for >=8s (dist={3:F0}); marking unreachable to break ping-pong.",
+                            reachableRare.Name, reachableRare.Id, rareWalk, reachableRare.Distance);
+                        RecordUnreachablePosition(rareWalk);
+                        RecordUnreachablePosition(reachableRare.Position);
+                        _lastRushedRareId = 0;
+                        _rushedRareStallSw.Reset();
+                        reachableRare = null;
+                    }
+                    else if (rareWalk != Vector2i.Zero && PlayerMoverManager.Current != null)
                     {
                         if (myPos.Distance(rareWalk) > 300f && await TryFastTravelViaNearbyCheckpointAsync(rareWalk))
                             return true;
