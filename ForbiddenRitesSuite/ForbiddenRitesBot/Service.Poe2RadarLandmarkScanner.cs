@@ -850,7 +850,7 @@ namespace ForbiddenRitesSuite.Bot
             return results;
         }
 
-        private static string TryMatchEndgameMapTile(string rawPath)
+        public static string TryMatchEndgameMapTile(string rawPath)
         {
             if (string.IsNullOrWhiteSpace(rawPath))
                 return null;
@@ -862,11 +862,33 @@ namespace ForbiddenRitesSuite.Bot
                 norm.Contains("BossEncounter", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("MapBoss", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("_Boss.tdt", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("boss_room_", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("_boss_01.tdt", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("_boss_02.tdt", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("/boss_01.tdt", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("bosspool_", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("bosshut_", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("bosspillar", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("bosstile_", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("bossgatemarker", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("plantboss_", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("uniqueboss", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("seepagearenacenter", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("tower_boss_elevator", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("dune_platform_feature_01", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("ambush_centerholelarge_01", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("ArenaFloor", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("ArenaMiddle", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("G5_16_BossActive", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("ArenaTop", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("Arena_", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("arena01", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("arena02", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("arena03", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("twilightarena", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("ravinearena", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("mirearena", StringComparison.OrdinalIgnoreCase) ||
+                norm.Contains("sumparena", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("Citadel", StringComparison.OrdinalIgnoreCase) ||
                 norm.Contains("Pinnacle", StringComparison.OrdinalIgnoreCase))
             {

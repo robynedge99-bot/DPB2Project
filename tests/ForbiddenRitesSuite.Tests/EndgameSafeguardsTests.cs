@@ -315,5 +315,36 @@ namespace ForbiddenRitesSuite.Tests
             Assert.DoesNotContain("?? FindActiveUncompletedMapPortal(requiredMapName: mapDeviceTitle)", src);
             Assert.Contains("IsNewPostTraversePortal(spawnedPortal.Id, preTraversePortalIds)", src);
         }
+
+        [Theory]
+        [InlineData("metadata/terrain/maps/alpineridge/tiles/features/boss_room_01.tdt", true)]
+        [InlineData("metadata/terrain/maps/backwash/tiles/backwashbosspool_01.tdt", true)]
+        [InlineData("metadata/terrain/maps/bazaar/tiles/bazaar_boss_01.tdt", true)]
+        [InlineData("metadata/terrain/maps/cenotes/tiles/cenotesarena01.tdt", true)]
+        [InlineData("metadata/terrain/maps/precursortower/tiles/tower_boss_elevator_01.tdt", true)]
+        [InlineData("metadata/terrain/maps/savanna/tiles/dune_platform_feature_01.tdt", true)]
+        [InlineData("metadata/terrain/maps/marrow/tiles/ambush_centerholelarge_01.tdt", true)]
+        [InlineData("metadata/terrain/maps/wetlands/tiles/wetlands_boss_01.tdt", true)]
+        [InlineData("metadata/terrain/maps/precipice/tiles/twilightarena.tdt", true)]
+        [InlineData("metadata/terrain/maps/seepage/tiles/seepagearenacenter.tdt", true)]
+        [InlineData("metadata/terrain/maps/alpineridge/tiles/normal_corridor_01.tdt", false)]
+        public void TryMatchEndgameMapTile_MatchesExpandedBossArenaSignatures(string tilePath, bool expectedMatch)
+        {
+            string actual = Poe2RadarLandmarkScanner.TryMatchEndgameMapTile(tilePath);
+            if (expectedMatch)
+                Assert.Equal("MapBossArena", actual);
+            else
+                Assert.Null(actual);
+        }
+
+        [Fact]
+        public void LootAndInteract_RecordInteractSuccessAndCheckLoop_BlocksOnThirdAttempt()
+        {
+            const int testEntityId = 99887766;
+            Assert.False(LootAndInteractTask.RecordInteractSuccessAndCheckLoop(0));
+            Assert.False(LootAndInteractTask.RecordInteractSuccessAndCheckLoop(testEntityId));
+            Assert.False(LootAndInteractTask.RecordInteractSuccessAndCheckLoop(testEntityId));
+            Assert.True(LootAndInteractTask.RecordInteractSuccessAndCheckLoop(testEntityId));
+        }
     }
 }

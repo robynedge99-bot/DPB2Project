@@ -1745,7 +1745,15 @@ namespace ForbiddenRitesSuite.Mover
                     if (closedDoors != null && IsSegmentBlockedByClosedDoor(myPosition, cand, closedDoors))
                         continue;
 
-                    float score = (baseGoalDist - cand.Distance(destination)) - (0.05f * r);
+                    float wallClearanceBonus = 0f;
+                    try
+                    {
+                        float wallDist = ExilePather.DistanceToWall(cand, 12).Item1;
+                        wallClearanceBonus = 0.35f * Math.Min(12f, Math.Max(0f, wallDist));
+                    }
+                    catch { }
+
+                    float score = (baseGoalDist - cand.Distance(destination)) - (0.05f * r) + wallClearanceBonus;
                     if (score > bestScore)
                     {
                         bestScore = score;

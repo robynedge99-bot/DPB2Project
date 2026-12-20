@@ -47,6 +47,10 @@ namespace ForbiddenRitesSuite.Bot
         private readonly Stopwatch _approachTickGapSw = new Stopwatch();
         private uint _approachAreaHash;
         private static readonly HashSet<int> _blacklistedIds = new HashSet<int>();
+        private static readonly Dictionary<int, (long WindowStartMs, int Count)> _interactSuccessWindow = new Dictionary<int, (long WindowStartMs, int Count)>();
+        internal const int InteractionLoopThreshold = 3;
+        internal const long InteractionLoopWindowMs = 5000;
+        internal const long InteractionLoopCooldownMs = 10000;
         private static readonly List<Vector2i> _persistedCompletedPoiPositions = new List<Vector2i>();
         private static readonly Dictionary<int, int> _strongboxUpgradeAttempts = new Dictionary<int, int>();
         private static readonly HashSet<int> _activatedFracturingMirrorIds = new HashSet<int>();
@@ -140,6 +144,7 @@ namespace ForbiddenRitesSuite.Bot
                 _attemptCounts.Clear();
                 _moveAttemptCounts.Clear();
                 _tempUnreachableUntilMs.Clear();
+                _interactSuccessWindow.Clear();
                 _blacklistedIds.Clear();
                 _persistedCompletedPoiPositions.Clear();
                 _strongboxUpgradeAttempts.Clear();
@@ -773,6 +778,34 @@ namespace ForbiddenRitesSuite.Bot
             if (_reachabilityEpochSw.ElapsedMilliseconds < untilMs)
                 return true;
             _tempUnreachableUntilMs.Remove(objectId);
+            return false;
+        }
+
+        public static bool RecordInteractSuccessAndCheckLoop(int objectId)
+        {
+            if (objectId == 0)
+                return false;
+
+            if (!_reachabilityEpochSw.IsRunning)
+                _reachabilityEpochSw.Start();
+
+            long nowMs = _reachabilityEpochSw.ElapsedMilliseconds;
+            if (!_interactSuccessWindow.TryGetValue(objectId, out var entry) ||
+                nowMs - entry.WindowStartMs > InteractionLoopWindowMs)
+            {
+                _interactSuccessWindow[objectId] = (nowMs, 1);
+                return false;
+            }
+
+            int nextCount = entry.Count + 1;
+            if (nextCount >= InteractionLoopThreshold)
+            {
+                _interactSuccessWindow.Remove(objectId);
+                _tempUnreachableUntilMs[objectId] = nowMs + InteractionLoopCooldownMs;
+                return true;
+            }
+
+            _interactSuccessWindow[objectId] = (entry.WindowStartMs, nextCount);
             return false;
         }
 
@@ -3583,7 +3616,12 @@ namespace ForbiddenRitesSuite.Bot
                         }
                         else
                         {
-                            int pTries = _attemptCounts.TryGetValue(interactiveObj.Id, out int pc) ? pc + 1 : 1;
+                            if (RecordInteractSuccessAndCheckLoop(interactiveObj.Id))
+                            {
+                                Log.WarnFormat("[LootAndInteractTask] Interaction loop detected for '{0}' (Id={1}, {2}x in {3}ms); cooling down {4}ms.",
+                                    interactiveObj.Name, interactiveObj.Id, InteractionLoopThreshold, InteractionLoopWindowMs, InteractionLoopCooldownMs);
+                            }
+                            int pTries = _attemptCounts.TryGetValue(interactiveObj.Id, out int curCount) ? curCount + 1 : 1;
                             _attemptCounts[interactiveObj.Id] = pTries;
                             if (pTries >= 4)
                             {
