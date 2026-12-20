@@ -535,5 +535,153 @@
                },
     "G6_6_2":  {
                    "Nexus_BeastArena_01.tdt":  "The Beast (Boss Arena)"
-               }
+               },
+    "MapAlpineRidge":  {
+                           "boss_room_01.tdt":  "Ignatia, the Flame-Sworn / Gelida, the Frost-Tongue (Boss Arena)"
+                       },
+    "MapAridPlains":  {
+                          "arid_plains_bossroom.tdt":  "Akthi, the Final Sting / Anundr, the Sandworm (Boss Arena)"
+                      },
+    "MapArroyo":  {
+                      "arroyo_bossroom.tdt":  "Arroyo (Boss Arena)"
+                  },
+    "MapAzmerianRanges":  {
+                              "azmerianarena_01.tdt":  "Morwyn, the Kinslayer (Boss Arena)"
+                          },
+    "MapBackwash":  {
+                        "backwashbosspool_01.tdt":  "Yaota, the Loathsome (Boss Arena)"
+                    },
+    "MapBastille":  {
+                        "holten_prison_bossroom.tdt":  "Veynar, the Frostbane (Boss Arena)"
+                    },
+    "MapBazaar":  {
+                      "bazaar_boss_01.tdt":  "Viper Napuatzi (Boss Arena)",
+                      "boss_entrance_01.tdt":  "Viper Napuatzi (Boss Arena)",
+                      "building_facade_bazaararenadoor_01.tdt":  "Viper Napuatzi (Boss Arena)"
+                  },
+    "MapCenotes":  {
+                       "cenotesarena01.tdt":  "Bahlak, the Sky Seer (Boss Arena)"
+                   },
+    "MapDeforestation":  {
+                             "deforestation_boss_01.tdt":  "Morwyn, the Kinslayer (Boss Arena)"
+                         },
+    "MapDerelictMansion":  {
+                               "holton_bossroom.tdt":  "Varloch, the Ashen Lord / Avelyne, the Withered Rose (Boss Arena)"
+                           },
+    "MapDeserted":  {
+                        "bossroom_02.tdt":  "Lord of the Pit (Boss Arena)"
+                    },
+    "MapEpitaph":  {
+                       "tombboss_arenafloor.tdt":  "Saphira, The Dread Consort (Boss Arena)"
+                   },
+    "MapFlotsam":  {
+                       "bossarena_02.tdt":  "Malgor, the Nautilord (Boss Arena)"
+                   },
+    "MapForge":  {
+                     "titan_arena_01.tdt":  "Vastweld, the Colossal Guardian (Boss Arena)"
+                 },
+    "MapGeode":  {
+                     "geodearena_01.tdt":  "Geode (Boss Arena)"
+                 },
+    "MapGreenhouse":  {
+                          "greenhouse_arena_01.tdt":  "Rootgrasp, the Hateful Forest (Boss Arena)"
+                      },
+    "MapHive":  {
+                    "hivearena_01.tdt":  "The Fungus Behemoth (Boss Arena)"
+                },
+    "MapMothersoul_Female":  {
+                                 "precursor_thickwall_st_bossgatemarker_01.tdt":  "Phya, Sentinel of the Cradle (Boss Arena)"
+                             },
+    "MapMothersoul_Female_Quest":  {
+                                       "precursor_thickwall_st_bossgatemarker_01.tdt":  "The Matriarch Halls (Boss Arena)"
+                                   },
+    "MapMothersoul_Male":  {
+                               "precursor_thickwall_st_bossgatemarker_01.tdt":  "Phyx, Sentinel of the Spark (Boss Arena)"
+                           },
+    "MapMothersoul_Male_Quest":  {
+                                     "precursor_thickwall_st_bossgatemarker_01.tdt":  "The Patriarch Halls (Boss Arena)"
+                                 },
+    "MapNecropolis":  {
+                          "boss_arenafloor.tdt":  "Tycho, the Black Praetor (Boss Arena)"
+                      },
+    "MapOasis":  {
+                     "dwake_arena_01.tdt":  "Ishtaroth, the Perennial (Boss Arena)",
+                     "dwake_arenaentrance_01.tdt":  "Ishtaroth, the Perennial (Boss Arena)",
+                     "oasisarena01.tdt":  "Ishtaroth, the Perennial (Boss Arena)"
+                 },
+    "MapOvergrown":  {
+                         "overgrownruinarena_01.tdt":  "Tetzcatl, the Blazing Guardian (Boss Arena)"
+                     },
+    "MapPenitentiary":  {
+                            "villagearena_garrison.tdt":  "Incarnation of Death (Boss Arena)",
+                            "villagearena_garrison_entrance.tdt":  "Incarnation of Death (Boss Arena)"
+                        },
+    "MapPit":  {
+                   "pit_boss.tdt":  "Brakkus, the Juggernaut (Boss Arena)"
+               },
+    "MapPlantation":  {
+                          "bosshut_01.tdt":  "Varloch, the Ashen Lord (Boss Arena)",
+                          "plantaton_boss_01.tdt":  "Varloch, the Ashen Lord (Boss Arena)"
+                      },
+    "MapPort":  {
+                    "port_boss_01.tdt":  "Malgor, the Nautilord (Boss Arena)"
+                },
+    "MapRustbowl":  {
+                        "UniqueBoss01.tdt":  "Gozen, Rebellious Rustlord (Boss Arena)"
+                    },
+    "MapSanctuary":  {
+                         "bossroomtile.tdt":  "Pirasha, the Forgotten Prisoner (Boss Arena)"
+                     },
+    "MapSevenWaters":  {
+                           "river_fill_01.tdt":  "Manassa, the Serpent Queen (Boss Arena)"
+                       },
+    "MapSlick":  {
+                     "slickarena01.tdt":  "Vorrik, The Infernal Engineer (Boss Arena)"
+                 },
+    "MapSnowfall":  {
+                        "snowfall_boss_01.tdt":  "Thariel, the Umbral Wraith (Boss Arena)"
+                    },
+    "MapSpiderWoods":  {
+                           "plantboss_02.tdt":  "Rootgrasp, the Hateful Forest (Boss Arena)"
+                       },
+    "MapSpring_":  {
+                       "springarena_01.tdt":  "Manassa, the Serpent Queen (Boss Arena)"
+                   },
+    "MapSteamingSprings":  {
+                               "boss_crater_cv_01.tdt":  "Manassa, the Serpent Queen (Boss Arena)",
+                               "boss_crater_st_01.tdt":  "Manassa, the Serpent Queen (Boss Arena)",
+                               "boss_crater_to_crateredge_03.tdt":  "Manassa, the Serpent Queen (Boss Arena)",
+                               "steamingsprings_boss_01.tdt":  "Manassa, the Serpent Queen (Boss Arena)"
+                           },
+    "MapSteppe":  {
+                      "steppearena01.tdt":  "Gozen, Rebellious Rustlord (Boss Arena)",
+                      "steppearena02.tdt":  "Gozen, Rebellious Rustlord (Boss Arena)",
+                      "steppearena03.tdt":  "Gozen, Rebellious Rustlord (Boss Arena)"
+                  },
+    "MapStronghold":  {
+                          "strongholdarena_01.tdt":  "The Shackled Horror (Boss Arena)",
+                          "strongholdarena_02.tdt":  "The Shackled Horror (Boss Arena)"
+                      },
+    "MapSulphuricCaverns":  {
+                                "sulphuriccaverns_boss_01.tdt":  "The Bone Colossus / Lord of the Pit (Boss Arena)"
+                            },
+    "MapSunTemple":  {
+                         "zigguratarena.tdt":  "Tonqui, Seer of the Sun (Boss Arena)",
+                         "zigguratarena_flip.tdt":  "Tonqui, Seer of the Sun (Boss Arena)"
+                     },
+    "MapUberBoss_Divinity":  {
+                                 "reactorarena_01.tdt":  "The Arbiter of Divinity (Boss Arena)"
+                             },
+    "MapUniqueReactor_01":  {
+                                "reactorarena_01.tdt":  "Western Gateway (Boss Arena)"
+                            },
+    "MapWetlands":  {
+                        "wetlands_boss_01.tdt":  "Caedron, the Hyena Lord (Boss Arena)",
+                        "wetlandsarena01.tdt":  "Caedron, the Hyena Lord (Boss Arena)",
+                        "wetlandsarenaentrance01.tdt":  "Caedron, the Hyena Lord (Boss Arena)"
+                    },
+    "MapWillow":  {
+                      "arena_flat.tdt":  "Connal, the Tormented (Boss Arena)",
+                      "arena_flat2.tdt":  "Connal, the Tormented (Boss Arena)"
+                  }
 }
