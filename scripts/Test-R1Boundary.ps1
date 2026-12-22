@@ -16,7 +16,10 @@ param(
     [string]$DpbDirectory = "",
 
     [Parameter(Mandatory = $false)]
-    [switch]$JsonOutput
+    [switch]$JsonOutput,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$SourceOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,6 +45,7 @@ function Get-RelPath([string]$Root, [string]$Target) {
 }
 
 # 1. Verify official DPB2 SDK binaries and versions
+if (-not $SourceOnly) {
 $candidateDirs = [System.Collections.Generic.List[string]]::new()
 if (-not [string]::IsNullOrWhiteSpace($DpbDirectory)) {
     $resolved = if ([System.IO.Path]::IsPathRooted($DpbDirectory)) {
@@ -102,6 +106,7 @@ foreach ($dir in $candidateDirs) {
         MissingBinaries = $missing
         Passed = ($missing.Count -eq 0 -and $parsedVersion -ne $null -and $parsedVersion -ge $MinSdkVersion -and $parsedVersion -ne $LegacyExcludedVersion)
     })
+}
 }
 
 # 2. Scan active source, project, script, and config files for forbidden R1 patterns & coroutine violations
