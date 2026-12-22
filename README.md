@@ -125,22 +125,27 @@ When DPB2's autonomous bot loop is stopped (`BotRunning == false`), you can cont
 
 ## Prerequisites
 
-- **Windows 10 / 11** (64-bit)
-- **.NET 10 SDK** (`net10.0-windows`)
-- **Path of Exile 2** + **DreamPoeBot2 (`0.4.5.104+`)**
-- *(Optional)* **PoB Redux** (`pob-redux`) for live DPS/EHP upgrade calculations
+### Required vs. Optional
+- **Required**: **Windows 10/11 (64-bit)**, **.NET 10 SDK** (`net10.0-windows`), **Path of Exile 2**, and **DreamPoeBot2** (minimum `0.4.5.104+`, actively tested on `0.4.6.16+`).
+- **Recommended**: **`Dpb2Supervisor`** (manages launches, health monitoring, play/sleep schedules, and incident reports).
+- **Optional**: **`ForbiddenRitesMarketApp`** (Trade2 buyouts/flipping), **`PoB Redux`** (`pob-redux` MCP for DPS/EHP upgrade math), and **`MultiABF`** (2nd trade-mule client).
 
 ---
 
-## Quick Start: Build & Deploy
+## Quick Start: Build, Configure & First Launch
 
-### 1. Build & Test `Dpb2Supervisor` (No DPB2 binaries required)
+### Step 1: Build & Test `Dpb2Supervisor` (No DPB2 binaries required)
 ```powershell
 dotnet test Dpb2Supervisor\Dpb2Supervisor.Tests\Dpb2Supervisor.Tests.csproj -c Release
 dotnet build Dpb2Supervisor\Dpb2Supervisor.App\Dpb2Supervisor.App.csproj -c Release
 ```
 
-### 2. Build `ForbiddenRitesSuite`
+### Step 2: Configure `Dpb2Supervisor`
+1. Copy [`Dpb2Supervisor/Dpb2Supervisor.App/appsettings.example.json`](Dpb2Supervisor/Dpb2Supervisor.App/appsettings.example.json) → `Dpb2Supervisor/Dpb2Supervisor.App/appsettings.json`.
+2. Fill in **`Poe2ExePath`**, **`Dpb2Dir`**, **`ReportsDir`**, and **`PlaySchedule.TimeZoneId`**.
+3. For **Witch**, keep `--routine:ForbiddenRitesRoutine` in `Dpb2CliArguments`; for **Duelist (Squirechair)**, set `--routine:SquirechairRoutine`.
+
+### Step 3: Build `ForbiddenRitesSuite` (& Optional Filter Sync)
 If DPB2 is at `.\DPB2_Live\`:
 ```powershell
 dotnet build ForbiddenRitesSuite\ForbiddenRitesSuite.sln -c Release
@@ -149,8 +154,19 @@ If DPB2 is elsewhere on your PC:
 ```powershell
 dotnet build ForbiddenRitesSuite\ForbiddenRitesSuite.sln -c Release -p:DpbDirectory="C:\Path\To\Your\DPB2"
 ```
+*(Optional)* Sync the staged PoE2 loot filters to `Documents\My Games\Path of Exile 2\`:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\Sync-ItemFilters.ps1"
+```
 
-### 3. Build `ForbiddenRitesMarketApp` (Optional)
+### Step 4: First Launch (Interactive Desktop Session)
+Launch **`Dpb2Supervisor.App`** from Windows Explorer or an interactive PowerShell window (never from a headless background shell, because `SoftMagic.dll` requires the active desktop session):
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\Start-Supervisor.ps1"
+```
+Then open **`http://localhost:5150`** in your browser for the live Supervisor dashboard (or launch `DreamPoeBot.exe` directly and select **`ForbiddenRitesBot`**, **`ForbiddenRitesRoutine`** or **`SquirechairRoutine`**, and **`ForbiddenRitesMover`**).
+
+### Optional: Build `ForbiddenRitesMarketApp`
 ```powershell
 dotnet build ForbiddenRitesMarketApp\ForbiddenRitesMarketApp.csproj -c Release
 ```

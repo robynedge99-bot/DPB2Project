@@ -6,8 +6,9 @@ The core **DreamPoeBot2 (DPB2)** C# extension suite for **Path of Exile 2 (PoE2)
 
 | Project | Interface | Purpose |
 | :--- | :--- | :--- |
-| **`ForbiddenRitesBot/`** | `IBot` + `ITask` pipeline | Master bot orchestrator: campaign progression, endgame mapping, loot triage, auto-crafting, skill/gem engraving, passive allocation, Trial of the Sekhemas, Trial of Chaos, Expedition, and Ange `MerchantUI` / whisper trade. |
-| **`ForbiddenRitesRoutine/`** | `IRoutine` | Combat rotation, PoE2 invincible daemon filtering, ThreatSense explosion dodge-roll evasion, and spirit/curse guards. |
+| **`ForbiddenRitesBot/`** | `IBot` + `ITask` pipeline | Master bot orchestrator: campaign progression, endgame mapping, loot triage, auto-crafting, skill/gem engraving, passive allocation, Trial of the Sekhemas, Trial of Chaos, Expedition, `PartyFollow`, and Ange `MerchantUI` / whisper trade. |
+| **`ForbiddenRitesRoutine/`** | `IRoutine` | Witch combat rotation (ED/Contagion/Minion), PoE2 invincible daemon filtering, ThreatSense explosion dodge-roll evasion, and spirit/curse guards. |
+| **`SquirechairRoutine/`** | `IRoutine` | Dedicated Duelist Squirechair Autobomber routine (1–40 Bloodied Blade/Charged Slash → 41–55 Eviscerate → 56+ Summon Squire + Holyflame Link + Banners). |
 | **`ForbiddenRitesMover/`** | `IPlayerMover` | `ExilePather` navigation, dodge-roll traversal, and stuck recovery. |
 
 ---
@@ -32,7 +33,7 @@ The core **DreamPoeBot2 (DPB2)** C# extension suite for **Path of Exile 2 (PoE2)
 - **Combat & Survival**: [`Task.Combat.cs`](ForbiddenRitesBot/Task.Combat.cs), [`Task.FlaskAndDefense.cs`](ForbiddenRitesBot/Task.FlaskAndDefense.cs), [`Task.Resurrection.cs`](ForbiddenRitesBot/Task.Resurrection.cs)
 - **Exploration & Looting**: [`Task.ZoneExplorer.cs`](ForbiddenRitesBot/Task.ZoneExplorer.cs), [`Task.LootAndInteract.cs`](ForbiddenRitesBot/Task.LootAndInteract.cs)
 - **Town, Quest & Character**: [`Task.TownQuest.cs`](ForbiddenRitesBot/Task.TownQuest.cs), [`Task.NpcDialog.cs`](ForbiddenRitesBot/Task.NpcDialog.cs), [`Task.TownVendorAndStash.cs`](ForbiddenRitesBot/Task.TownVendorAndStash.cs), [`Task.AutoIdentifyAndEquip.cs`](ForbiddenRitesBot/Task.AutoIdentifyAndEquip.cs), [`Task.AutoAllocatePassives.cs`](ForbiddenRitesBot/Task.AutoAllocatePassives.cs), [`Task.EngraveUncutGem.cs`](ForbiddenRitesBot/Task.EngraveUncutGem.cs), [`Task.AutoBindSkillBar.cs`](ForbiddenRitesBot/Task.AutoBindSkillBar.cs)
-- **Endgame & League Mechanics**: [`EndgameMapTask.cs`](ForbiddenRitesBot/EndgameMapTask.cs), [`MapDeviceTask.cs`](ForbiddenRitesBot/MapDeviceTask.cs), [`Task.EndgameHubUnlock.cs`](ForbiddenRitesBot/Task.EndgameHubUnlock.cs), [`Task.SekhemasTrial.cs`](ForbiddenRitesBot/Task.SekhemasTrial.cs), [`TrialOfChaosTask.cs`](ForbiddenRitesBot/TrialOfChaosTask.cs), [`Task.ExpeditionRuneshape.cs`](ForbiddenRitesBot/Task.ExpeditionRuneshape.cs), [`Task.VaalTemple.cs`](ForbiddenRitesBot/Task.VaalTemple.cs), [`Task.TradeSeller.cs`](ForbiddenRitesBot/Task.TradeSeller.cs)
+- **Endgame & League Mechanics**: [`EndgameMapTask.cs`](ForbiddenRitesBot/EndgameMapTask.cs), [`MapDeviceTask.cs`](ForbiddenRitesBot/MapDeviceTask.cs), [`Task.EndgameHubUnlock.cs`](ForbiddenRitesBot/Task.EndgameHubUnlock.cs), [`Task.SekhemasTrial.cs`](ForbiddenRitesBot/Task.SekhemasTrial.cs), [`TrialOfChaosTask.cs`](ForbiddenRitesBot/TrialOfChaosTask.cs), [`Task.ExpeditionRuneshape.cs`](ForbiddenRitesBot/Task.ExpeditionRuneshape.cs), [`Task.VaalTemple.cs`](ForbiddenRitesBot/Task.VaalTemple.cs), [`Task.TradeSeller.cs`](ForbiddenRitesBot/Task.TradeSeller.cs), [`Task.PartyFollow.cs`](ForbiddenRitesBot/Task.PartyFollow.cs)
 
 ---
 

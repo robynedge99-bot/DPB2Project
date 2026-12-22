@@ -13,7 +13,7 @@ Point your AI assistant to these files first:
 | [`llms.txt`](llms.txt) | Compact machine-readable map of every project, entrypoint, script, and skill in the repo. |
 | [`AGENTS.md`](AGENTS.md) | Mandatory PoE2 & DPB2 C# engineering rules (coroutine yielding, input hook guards, `FitsEquipRequirements`, `Stopwatch` timing, `ExilePather.Reload`). |
 | [`.agents/rules/`](.agents/rules/) | Conditional guardrails for campaign questing, stash/market, skill gemcutting, crafting, and live session monitoring. |
-| [`.agents/skills/`](.agents/skills/) | 15 specialized skills (extension building, SDK navigation, crafting, Trade2 flipping, PoB Redux, Trial of the Sekhemas, patch diffing). |
+| [`.agents/skills/`](.agents/skills/) | Specialized AI skills (extension building, SDK navigation, `@poe` in-game operator, crafting, Trade2 flipping, PoB Redux, Trial of the Sekhemas, patch diffing). |
 | [`knowledgebase/README.md`](knowledgebase/README.md) | Full DPB2 SDK reference, PoE2 UI/BAML inventories, boss/campaign guides, and memory offset notes. |
 
 ---

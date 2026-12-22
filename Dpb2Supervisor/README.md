@@ -17,7 +17,7 @@ Autonomous `.NET 10` WPF + Tray supervisor and HTTP control plane for **Path of 
    - **`Poe2ExePath`**: Full path to your `PathOfExile.exe`.
    - **`Dpb2Dir`**: Folder containing `DreamPoeBot.exe`.
    - **`ReportsDir`**: Output directory for incident reports.
-   - **`Dpb2CliArguments`**: Default `--autostart --bot:ForbiddenRitesBot --routine:ForbiddenRitesRoutine --mover:ForbiddenRitesMover`.
+   - **`Dpb2CliArguments`**: Default `--autostart --bot:ForbiddenRitesBot --routine:ForbiddenRitesRoutine --mover:ForbiddenRitesMover` (use `--routine:SquirechairRoutine` for Duelist Squirechair builds).
 
 ## Humanized Play / Sleep Scheduler & TimeZone
 
