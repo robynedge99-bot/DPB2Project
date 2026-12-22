@@ -11,13 +11,20 @@
 #>
 param(
     [Parameter(Mandatory = $false)]
-    [string]$DllPath = "<WORKSPACE_ROOT>\extracted\DPB2_0.4.5.94\DreamPoeBot.dll",
+    [string]$DllPath = "",
 
     [Parameter(Mandatory = $false)]
-    [string]$OutputJson = "<WORKSPACE_ROOT>\evidence\poe2-explicit-field-offsets.json"
+    [string]$OutputJson = ""
 )
 
 $ErrorActionPreference = "Stop"
+$ScriptRepoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)))
+if ([string]::IsNullOrWhiteSpace($DllPath)) {
+    $DllPath = Join-Path $ScriptRepoRoot "DPB2_Live\DreamPoeBot.dll"
+}
+if ([string]::IsNullOrWhiteSpace($OutputJson)) {
+    $OutputJson = Join-Path $ScriptRepoRoot "evidence\poe2-explicit-field-offsets.json"
+}
 if (-not (Test-Path $DllPath)) {
     throw "DreamPoeBot.dll not found at: $DllPath"
 }

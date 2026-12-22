@@ -32,7 +32,7 @@ When writing, reviewing, or modifying C# Bots (`IBot`), Routines (`IRoutine`), P
          return;
      ```
    - Only the master `IBot` should call `LokiPoe.ProcessHookManager.Enable()` and `Disable()`. Subordinate components (`IRoutine`, `IPlayerMover`, `IPlugin`) must only verify `IsEnabled`.
-   - Always call `LokiPoe.ProcessHookManager.ClearAllKeyStates()` (and `LokiPoe.Input.ReleaseAllKeys()`) inside `Stop()` / `finally` blocks before calling `LokiPoe.ProcessHookManager.Disable()`.
+   - Always call `LokiPoe.ProcessHookManager.ClearAllKeyStates()` inside `Stop()` / `finally` blocks before calling `LokiPoe.ProcessHookManager.Disable()`.
 4. **Deployment & Assembly Reference Rules**:
    - Reference `DreamPoeBot.dll`, `log4net.dll`, and `Newtonsoft.Json.dll` with `<Private>false</Private>` (`CopyLocal = false`). Never copy DPB2 host assemblies into `Plugins/<ExtensionName>/`.
    - Each compiled extension must be deployed as `Plugins\<ExtensionName>\<ExtensionName>.dll` with a matching folder and DLL name, a `public` concrete class, and a parameterless constructor.

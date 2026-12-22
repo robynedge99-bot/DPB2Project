@@ -72,4 +72,30 @@ public sealed class PlaySchedulerTests
 
         Assert.NotEqual(before, after);
     }
+
+    [Theory]
+    [InlineData(2026, 12, 2)] // Wednesday (standard)
+    [InlineData(2026, 12, 4)] // Friday (extended)
+    public void MaxDailyPlayHours_Caps_Active_Playing_Time_And_Preserves_Extended_End(int year, int month, int day)
+    {
+        var now = new DateTimeOffset(year, month, day, 12, 0, 0, TimeSpan.Zero);
+        var config = new PlayScheduleConfig { Enabled = true, Mode = ScheduleOverrideMode.Auto, MaxDailyPlayHours = 12.0 };
+        var scheduler = new PlayScheduler(config, () => now, new Random(123));
+
+        var status = scheduler.GetStatus();
+        double totalPlayHours = 0;
+        foreach (var w in status.TodayWindows)
+        {
+            if (w.Kind == nameof(PlayScheduleState.Playing))
+                totalPlayHours += (w.EndUk - w.StartUk).TotalHours;
+        }
+
+        Assert.True(totalPlayHours <= 12.02, $"Expected <= 12h active play, got {totalPlayHours:F2}h");
+        Assert.Equal(5, status.TodayWindows.Count);
+        Assert.All(status.TodayWindows, w => Assert.True(w.EndUk > w.StartUk));
+        if (status.IsExtendedDay)
+        {
+            Assert.True(status.TodayWindows[^1].EndUk.Date > status.TodayWindows[^1].StartUk.Date);
+        }
+    }
 }

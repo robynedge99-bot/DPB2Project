@@ -35,7 +35,7 @@ powershell -ExecutionPolicy Bypass -File "<WORKSPACE_ROOT>\.agents\skills\dpb2-c
 
 ## 2. Deterministic `ReforgingBenchUi` Automation (`93` Recipes)
 
-Backed by [`knowledgebase/07-poe2db-complete-encyclopedia-deep-dive.md`]() (`/us/Reforging_Bench`):
+Backed by `knowledgebase/07-poe2db-complete-encyclopedia-deep-dive.md` (`/us/Reforging_Bench`):
 
 ### 2.1 `3-to-1` Tier Upgrade Families (`#ForgeRecipe`)
 When `LokiPoe.InGameState.ReforgingBenchUi.IsOpened` is `true`, batch-upgrade stacks of `>= 3` identical items in `StashUi` / `InventoryControl_Main` whenever `Value(1x Tier N+1) > 3 * Value(1x Tier N)` (or when consolidating low-tier drops for self-use):
@@ -111,7 +111,7 @@ To apply any of the `50` PoE2 Omens (`/us/Omen`), right-click the Omen in `Inven
   - `Omen of Chance` (Chance Orb does not destroy item on failure) / `Omen of the Ancients` (Chance Orb upgrades any Normal base of the same item class into a Unique of that class).
   - `Omen of Sanctification` + `Divine Orb`: Multiplies each explicit modifier independently by `0.78x`–`1.22x` and permanently locks the item as Sanctified.
   - **Catalysing Weight Formula**: `Omen of Catalysing Exaltation` consumes Catalyst quality $Q$ (`StashUi.BreachTab`) to multiply matching tag weights by $M(Q) = 1 + 0.20\,Q$ up to `20%` ($5.0\times$), and $5.0 + 0.12(Q-20)$ up to `30%` ($6.2\times$).
-  - **Mandatory Safety & Specialist Routing**: For full `82`-corpus spawn-weight EV math, `Whittling` natural-level / unrevealed `level=1` guards, Armour Desecrated-Prefix exclusions, and `EconTrade` craft-plan imports, load [`.agents/skills/poe2-crafting-agent/SKILL.md`](../poe2-crafting-agent/SKILL.md) and [`knowledgebase/18-poe2-complete-crafting-encyclopedia-and-bot-engine.md`](). All 7 crafting stash tabs are exposed in `DPB2 0.4.5.106+` via `StashUi.CurrencyTab`, `EssenceTab`, `RitualTab`, `DeliriumTab`, `SocketableTab`, `BreachTab`, and `AbyssTab` (plus `InstillingUi` and `TheGenesisTreeUi`).
+  - **Mandatory Safety & Specialist Routing**: For full `82`-corpus spawn-weight EV math, `Whittling` natural-level / unrevealed `level=1` guards, Armour Desecrated-Prefix exclusions, and `EconTrade` craft-plan imports, load [`.agents/skills/poe2-crafting-agent/SKILL.md`](../poe2-crafting-agent/SKILL.md) and `knowledgebase/18-poe2-complete-crafting-encyclopedia-and-bot-engine.md`. All 7 crafting stash tabs are exposed in `DPB2 0.4.5.106+` via `StashUi.CurrencyTab`, `EssenceTab`, `RitualTab`, `DeliriumTab`, `SocketableTab`, `BreachTab`, and `AbyssTab` (plus `InstillingUi` and `TheGenesisTreeUi`).
 
 ---
 
@@ -142,7 +142,7 @@ Whenever a C# plugin or external helper queries `https://www.pathofexile.com/api
 
 ## 6. Ange `MerchantUI` Selling, `DisplayNoteUi` Pricing & Seller Hideout Instant-Buyout Pickup
 
-Reference implementation: [`Poe2MarketAndMerchantEngine.cs`]().
+Reference implementation: `Poe2MarketAndMerchantEngine.cs`.
 
 ### 6.1 Auditing Bankroll (`StashUi.CurrencyTab` + `LokiPoe.InstanceInfo.PlayerGolds`)
 - Read player Gold via `(int)Math.Min((uint)int.MaxValue, LokiPoe.InstanceInfo.PlayerGolds)`.

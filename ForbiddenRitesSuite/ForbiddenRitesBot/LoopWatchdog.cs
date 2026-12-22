@@ -92,6 +92,28 @@ namespace ForbiddenRitesSuite.Bot
         private static int _checkpointRespawnAttemptsInZone;
         private static readonly Stopwatch _lastCheckpointRespawnSw = new Stopwatch();
         private static readonly Stopwatch _lastStationaryScanSw = new Stopwatch();
+        /// <summary>
+        /// Determines whether a queued Escape -> RespawnAtCheckpoint(250) failed to relocate the player
+        /// (e.g., returned None without moving, or left the character inside an unwalkable tile) and
+        /// must escalate immediately to Town Portal / LogoutToCharacterSelection.
+        /// </summary>
+        public static bool ShouldEscalateStallAfterCheckpointRespawn(
+            Vector2i prePos,
+            Vector2i postPos,
+            uint preAreaHash,
+            uint postAreaHash,
+            bool postIsWalkable,
+            bool inEndgameMap)
+        {
+            if (inEndgameMap)
+                return false;
+            if (preAreaHash != postAreaHash)
+                return false;
+            if (!postIsWalkable)
+                return true;
+            return prePos.Distance(postPos) < 12f;
+        }
+
         private static volatile bool _pendingCheckpointRespawn;
         private static readonly Stopwatch StationarySw = new Stopwatch();
         private static int _consecutiveExploreTimeouts;

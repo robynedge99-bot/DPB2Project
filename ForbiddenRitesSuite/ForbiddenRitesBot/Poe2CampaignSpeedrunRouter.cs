@@ -1556,6 +1556,8 @@ namespace ForbiddenRitesSuite.Bot
             public string LastPairFieldQuestSig { get; set; } = string.Empty;
             public string LastPairTownQuestSig { get; set; } = string.Empty;
             public string LastNonEmptyQuestSig { get; set; } = string.Empty;
+            public string LastSuppressedLogKey { get; set; } = string.Empty;
+            public long LastSuppressedLogTimeMs { get; set; } = -10_000L;
 
             public void Reset()
             {
@@ -1573,6 +1575,8 @@ namespace ForbiddenRitesSuite.Bot
                 LastPairFieldQuestSig = string.Empty;
                 LastPairTownQuestSig = string.Empty;
                 LastNonEmptyQuestSig = string.Empty;
+                LastSuppressedLogKey = string.Empty;
+                LastSuppressedLogTimeMs = -10_000L;
             }
         }
 
@@ -1747,9 +1751,17 @@ namespace ForbiddenRitesSuite.Bot
                         ((isImmediateReverseToPrevious && sinceTransitionMs < FieldArrivalTownSuppressionMs) ||
                          confirmedPairRoundTrip))
                     {
-                        Log.WarnFormat("[Poe2CampaignSpeedrunRouter] Suppressing field->town bounce {0} -> {1} (reverse={2}, roundTrip={3}, bounces={4}, elapsedMs={5}).",
-                            curId, candId, isImmediateReverseToPrevious, confirmedPairRoundTrip, state.OscillatingBounceCount, sinceTransitionMs);
+                        string logKey = $"suppress:{curId}->{candId}";
+                        if (!string.Equals(state.LastSuppressedLogKey, logKey, StringComparison.OrdinalIgnoreCase) ||
+                            (nowMs - state.LastSuppressedLogTimeMs) >= 3_000L)
+                        {
+                            state.LastSuppressedLogKey = logKey;
+                            state.LastSuppressedLogTimeMs = nowMs;
+                            Log.WarnFormat("[Poe2CampaignSpeedrunRouter] Suppressing field->town bounce {0} -> {1} (reverse={2}, roundTrip={3}, bounces={4}, elapsedMs={5}).",
+                                curId, candId, isImmediateReverseToPrevious, confirmedPairRoundTrip, state.OscillatingBounceCount, sinceTransitionMs);
+                        }
                         result = ResolveStayInCurrentAreaNode(curId, false, candidateTarget, fallbackNodeResolver);
+                        _lastMatchedQuestTarget = result;
                     }
                 }
                 else if (currentAreaIsTown && !candidateTarget.IsTown)
@@ -1759,9 +1771,17 @@ namespace ForbiddenRitesSuite.Bot
                         state.LastTransitionWasRouterDirectedToTown &&
                         sinceTransitionMs < TownReturnDwellHysteresisMs)
                     {
-                        Log.InfoFormat("[Poe2CampaignSpeedrunRouter] Holding town dwell in {0} before returning to {1} (elapsedMs={2}/{3}).",
-                            curId, candId, sinceTransitionMs, TownReturnDwellHysteresisMs);
+                        string logKey = $"dwell:{curId}->{candId}";
+                        if (!string.Equals(state.LastSuppressedLogKey, logKey, StringComparison.OrdinalIgnoreCase) ||
+                            (nowMs - state.LastSuppressedLogTimeMs) >= 3_000L)
+                        {
+                            state.LastSuppressedLogKey = logKey;
+                            state.LastSuppressedLogTimeMs = nowMs;
+                            Log.InfoFormat("[Poe2CampaignSpeedrunRouter] Holding town dwell in {0} before returning to {1} (elapsedMs={2}/{3}).",
+                                curId, candId, sinceTransitionMs, TownReturnDwellHysteresisMs);
+                        }
                         result = ResolveStayInCurrentAreaNode(curId, true, candidateTarget, fallbackNodeResolver);
+                        _lastMatchedQuestTarget = result;
                     }
                 }
             }
@@ -2189,6 +2209,86 @@ namespace ForbiddenRitesSuite.Bot
         /// Evaluates across all campaign acts (Act 1-4 + Interludes) in reverse order (highest progress first),
         /// scoped to prevent backward cross-act/interlude side-quest bleed.
         /// </summary>
+        /// <summary>
+        /// Determines whether a campaign turn-in phrase for the given act requires routing back to that act's town.
+        /// Never routes back to town when the named NPC is already present in the current field zone
+        /// (e.g., Una in The Grim Tangle G1_6, Asala/Zarka in Act 2, Alva/Doryani/Servi in Act 3, or Makoru/Kanu/Hooded One/Doryani in Act 4).
+        /// </summary>
+        public static bool ShouldRouteToTownForTurnIn(
+            int act,
+            IReadOnlyCollection<string> questTexts,
+            Func<string, bool> hasFieldNpc)
+        {
+            if (questTexts == null || questTexts.Count == 0)
+                return false;
+            hasFieldNpc ??= _ => false;
+
+            bool Matches(params string[] phrases) => questTexts.Any(q =>
+                q != null &&
+                !q.Contains("offered you a reward", StringComparison.OrdinalIgnoreCase) &&
+                !q.Contains("Hideout", StringComparison.OrdinalIgnoreCase) &&
+                !q.Contains("Speak to Ange", StringComparison.OrdinalIgnoreCase) &&
+                phrases.Any(p => q.Contains(p, StringComparison.OrdinalIgnoreCase)));
+
+            switch (act)
+            {
+                case 1:
+                    if (Matches("Return to Clearfell Encampment"))
+                        return true;
+                    if (Matches("Speak to the Hooded One", "Talk to the Hooded One", "Return to the Hooded One") && !hasFieldNpc("Hooded One"))
+                        return true;
+                    if (Matches("Speak to Una", "Return to Una") && !hasFieldNpc("Una"))
+                        return true;
+                    if (Matches("Speak to Renly", "Return to Renly") && !hasFieldNpc("Renly"))
+                        return true;
+                    return false;
+
+                case 2:
+                    if (Matches("Return to the Ardura Caravan"))
+                        return true;
+                    if (Matches("Speak to Asala", "Talk to Asala", "Return to Asala") && !hasFieldNpc("Asala"))
+                        return true;
+                    if (Matches("Speak to Zarka", "Talk to Zarka", "Return to Zarka") && !hasFieldNpc("Zarka"))
+                        return true;
+                    return false;
+
+                case 3:
+                    if (Matches("Return to the Ziggurat Encampment", "Return to the Encampment"))
+                        return true;
+                    if (Matches("Speak to Doryani", "Talk to Doryani", "Return to Doryani") && !hasFieldNpc("Doryani"))
+                        return true;
+                    if (Matches("Talk to Servi", "Speak to Servi", "Return to Servi") && !hasFieldNpc("Servi"))
+                        return true;
+                    return false;
+
+                case 4:
+                    if (Matches("Return to Kingsmarch"))
+                        return true;
+                    if (Matches("Return to Makoru", "Speak to Makoru", "Talk to Makoru") && !hasFieldNpc("Makoru"))
+                        return true;
+                    if (Matches("Return to Kanu", "Speak to Kanu", "Talk to Kanu") && !hasFieldNpc("Kanu"))
+                        return true;
+                    if (Matches("Speak to the Hooded One", "Talk to the Hooded One", "Return to the Hooded One") && !hasFieldNpc("Hooded One"))
+                        return true;
+                    if (Matches("Speak to Doryani", "Talk to Doryani", "Return to Doryani") && !hasFieldNpc("Doryani"))
+                        return true;
+                    return false;
+
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// Backwards-compatible wrapper for Act 1 town turn-in routing.
+        /// </summary>
+        public static bool ShouldRouteToAct1TownForTurnIn(
+            IReadOnlyCollection<string> questTexts,
+            Func<string, bool> hasFieldNpc)
+        {
+            return ShouldRouteToTownForTurnIn(1, questTexts, hasFieldNpc);
+        }
+
         public static SpeedrunNode GetCurrentSpeedrunTarget()
         {
             if (ForbiddenRitesSettings.Instance.EnableDedicatedFarm &&
@@ -2304,9 +2404,9 @@ namespace ForbiddenRitesSuite.Bot
                         .Any(n => n != null && n.IsValid && n.IsTargetable &&
                                   (n.Name ?? string.Empty).Contains(npcSubstr, StringComparison.OrdinalIgnoreCase));
 
-                if (inAct1Scope && HasTurnInPhrase("Return to Clearfell Encampment", "Speak to the Hooded One", "Talk to the Hooded One", "Return to the Hooded One", "Speak to Una", "Return to Una", "Speak to Renly", "Return to Renly"))
+                if (inAct1Scope && ShouldRouteToTownForTurnIn(1, questTexts, HasFieldNpc))
                     targetTownAreaId = "G1_town";
-                else if (inAct2Scope && HasTurnInPhrase("Return to the Ardura Caravan", "Speak to Asala", "Talk to Asala", "Return to Asala", "Speak to Zarka", "Return to Zarka"))
+                else if (inAct2Scope && ShouldRouteToTownForTurnIn(2, questTexts, HasFieldNpc))
                     targetTownAreaId = "G2_town";
                 else if (inAct3Scope &&
                          ((!availableWps.Contains("G3_12") &&
@@ -2314,7 +2414,7 @@ namespace ForbiddenRitesSuite.Bot
                            !curAreaId.Equals("G3_6_2", StringComparison.OrdinalIgnoreCase) &&
                            (HasTurnInPhrase("Return to Alva") || HasTurnInPhrase("find Alva") || HasTurnInPhrase("Talk to Alva")) &&
                            !HasFieldNpc("Alva")) ||
-                          HasTurnInPhrase("Return to the Ziggurat Encampment", "Return to the Encampment", "Speak to Doryani", "Talk to Doryani", "Return to Doryani", "Talk to Servi", "Speak to Servi", "Return to Servi")))
+                          ShouldRouteToTownForTurnIn(3, questTexts, HasFieldNpc)))
                     targetTownAreaId = "G3_town";
 
                 // Act 3 "Enter the Time Portal" / "Enter Utzaal in the past": route straight to Utzaal (G3_14)
@@ -2349,7 +2449,7 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 else if (inAct4Scope &&
                          string.IsNullOrEmpty(activeIncompleteAct4Root) &&
-                         HasTurnInPhrase("Return to Kingsmarch", "Return to Makoru", "Return to Kanu", "Speak to the Hooded One", "Talk to the Hooded One", "Speak to Doryani", "Talk to Doryani"))
+                         ShouldRouteToTownForTurnIn(4, questTexts, HasFieldNpc))
                     targetTownAreaId = "G4_town";
                 else if (EnableLegacyInterludeRoutes && curAct == 6 && HasTurnInPhrase("Return to ", "Speak to ", "Talk to "))
                 {
@@ -3313,6 +3413,7 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
             return
                 // Act 1
+                string.Equals(areaId, "G1_3", StringComparison.OrdinalIgnoreCase) ||        // Mud Burrow -> Clearfell
                 string.Equals(areaId, "G1_5", StringComparison.OrdinalIgnoreCase) ||        // The Red Vale -> G1_4
                 string.Equals(areaId, "G1_8", StringComparison.OrdinalIgnoreCase) ||        // Mausoleum -> G1_7
                 string.Equals(areaId, "G1_9", StringComparison.OrdinalIgnoreCase) ||        // Tomb of the Consort -> G1_7
@@ -3631,6 +3732,13 @@ namespace ForbiddenRitesSuite.Bot
             availableWps ??= GetAvailableWaypointAreaIds();
             allQuestTexts ??= GetActiveQuestTrackerTexts();
             string combined = string.Join(" ", allQuestTexts);
+
+            if (normalizedAreaId.Equals("G1_3", StringComparison.OrdinalIgnoreCase))
+            {
+                return targetNode != null &&
+                       !string.Equals(targetNode.AreaId, "G1_3", StringComparison.OrdinalIgnoreCase) &&
+                       !combined.Contains("Mud Burrow", StringComparison.OrdinalIgnoreCase);
+            }
 
             if (normalizedAreaId.Equals("G1_5", StringComparison.OrdinalIgnoreCase))
             {
@@ -4462,6 +4570,17 @@ namespace ForbiddenRitesSuite.Bot
             return null;
         }
 
+        public static bool ShouldRetryWaypointOnControlNotVisible(
+            string takeWaypointResult,
+            bool worldUiOpen,
+            uint preAreaHash,
+            uint currentAreaHash)
+        {
+            if (!worldUiOpen || preAreaHash == 0 || preAreaHash != currentAreaHash)
+                return false;
+            return string.Equals(takeWaypointResult, "WaypointControlNotVisible", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static async Task<WaypointTravelStatus> FastTravelViaTownWaypointWithStatusAsync(string destinationAreaId, bool newInstance = false)
         {
             if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
@@ -4820,6 +4939,27 @@ namespace ForbiddenRitesSuite.Bot
             var result = LokiPoe.InGameState.WorldUi.TakeWaypoint(destinationAreaId, newInstance, 5, true);
             Log.InfoFormat("[Poe2CampaignSpeedrunRouter] TakeWaypoint({0}) result: {1}", destinationAreaId, result);
 
+            if (ShouldRetryWaypointOnControlNotVisible(
+                    result.ToString(),
+                    LokiPoe.InGameState.WorldUi.IsOpened,
+                    currentHash,
+                    LokiPoe.LocalData.AreaHash))
+            {
+                await Coroutine.Sleep(350);
+                if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+                    return WaypointTravelStatus.UnavailableOrFailed;
+                if (ShouldRetryWaypointOnControlNotVisible(
+                        result.ToString(),
+                        LokiPoe.InGameState.WorldUi.IsOpened,
+                        currentHash,
+                        LokiPoe.LocalData.AreaHash))
+                {
+                    Log.InfoFormat("[Poe2CampaignSpeedrunRouter] TakeWaypoint({0}) returned WaypointControlNotVisible; retrying once after UI settle...", destinationAreaId);
+                    result = LokiPoe.InGameState.WorldUi.TakeWaypoint(destinationAreaId, newInstance, 5, true);
+                    Log.InfoFormat("[Poe2CampaignSpeedrunRouter] Retry TakeWaypoint({0}) result: {1}", destinationAreaId, result);
+                }
+            }
+
             if (result.ToString().Equals("AreaNotFound", StringComparison.OrdinalIgnoreCase) ||
                 (isAct5Or6Dest && !result.ToString().Equals("None", StringComparison.OrdinalIgnoreCase)))
             {
@@ -4917,7 +5057,7 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
-            await Coroutine.Sleep(1000);
+            await Coroutine.Sleep(result.ToString().Equals("None", StringComparison.OrdinalIgnoreCase) ? 1000 : 250);
             if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
                 return result.ToString().Equals("None", StringComparison.OrdinalIgnoreCase)
                     ? WaypointTravelStatus.Succeeded

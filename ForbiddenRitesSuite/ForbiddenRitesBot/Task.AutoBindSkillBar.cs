@@ -583,6 +583,16 @@ namespace ForbiddenRitesSuite.Bot
             if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
                 return false;
 
+            // Never overwrite non-Witch build skill bars (e.g., Duelist Squirechair_Autobomber_1_0)
+            // with hardcoded Witch Essence Drain / Contagion bindings.
+            string activeProfile = ForbiddenRitesSettings.Instance?.ActiveBuildProfileName ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(activeProfile) &&
+                !activeProfile.Contains("Witch", StringComparison.OrdinalIgnoreCase) &&
+                !activeProfile.Contains("ED_Contagion", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
             try
             {
                 return await RunInternalAsync();
@@ -599,6 +609,16 @@ namespace ForbiddenRitesSuite.Bot
         {
             if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
                 return false;
+
+            // Never overwrite non-Witch build skill bars (e.g., Duelist Squirechair_Autobomber_1_0)
+            // with hardcoded Witch Essence Drain / Contagion bindings.
+            string activeProfile = ForbiddenRitesSettings.Instance?.ActiveBuildProfileName ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(activeProfile) &&
+                !activeProfile.Contains("Witch", StringComparison.OrdinalIgnoreCase) &&
+                !activeProfile.Contains("ED_Contagion", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
 
             // Yield to modal UIs so we never call SkillBarHud.SetSlot while shopping, stashing, trading, or managing Atlas/Conquerors
             if (LokiPoe.InGameState.RewardUi.IsOpened ||

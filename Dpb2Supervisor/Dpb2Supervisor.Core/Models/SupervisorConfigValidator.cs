@@ -61,8 +61,11 @@ public static class SupervisorConfigValidator
         if (string.IsNullOrWhiteSpace(config.Poe2ProcessName))
             err.Add("Poe2ProcessName must not be empty.");
 
-        if (string.IsNullOrWhiteSpace(config.Dpb2ExeName))
+        if (config.Dpb2ExeName is null || string.IsNullOrWhiteSpace(config.Dpb2ExeName))
             err.Add("Dpb2ExeName must not be empty.");
+
+        if (config.Poe2ToDpb2AttachDelaySeconds < 0 || config.Poe2ToDpb2AttachDelaySeconds > 120)
+            err.Add($"Poe2ToDpb2AttachDelaySeconds ({config.Poe2ToDpb2AttachDelaySeconds}) must be between 0 and 120.");
 
         if (config.PlaySchedule is null)
         {
@@ -88,6 +91,9 @@ public static class SupervisorConfigValidator
 
             if (config.PlaySchedule.MaxJitterMinutes < config.PlaySchedule.MinJitterMinutes)
                 err.Add($"PlaySchedule.MaxJitterMinutes ({config.PlaySchedule.MaxJitterMinutes}) must be >= MinJitterMinutes ({config.PlaySchedule.MinJitterMinutes}).");
+
+            if (config.PlaySchedule.MaxDailyPlayHours < 0 || config.PlaySchedule.MaxDailyPlayHours > 24 || double.IsNaN(config.PlaySchedule.MaxDailyPlayHours))
+                err.Add($"PlaySchedule.MaxDailyPlayHours ({config.PlaySchedule.MaxDailyPlayHours}) must be between 0 and 24.");
         }
 
         errors = err;

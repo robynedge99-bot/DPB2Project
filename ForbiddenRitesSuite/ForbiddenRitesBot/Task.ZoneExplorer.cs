@@ -160,6 +160,69 @@ namespace ForbiddenRitesSuite.Bot
         }
 
         private readonly Stopwatch _wrongZonePortalSw = new Stopwatch();
+        private string _pendingFastExitTargetWpId;
+        private uint _pendingFastExitAreaHash;
+        private readonly Stopwatch _pendingFastExitSw = new Stopwatch();
+        private string _failedFastExitWpTarget;
+        private uint _failedFastExitWpHash;
+        private DateTime _failedFastExitWpUntilUtc = DateTime.MinValue;
+
+        public static bool ShouldSkipLocalWaypointFastExit(
+            string targetWpAreaId,
+            uint currentAreaHash,
+            string failedTargetWpId,
+            uint failedAreaHash,
+            DateTime failedUntilUtc,
+            DateTime utcNow)
+        {
+            if (string.IsNullOrWhiteSpace(targetWpAreaId) || string.IsNullOrWhiteSpace(failedTargetWpId))
+                return false;
+            if (currentAreaHash == 0 || currentAreaHash != failedAreaHash)
+                return false;
+            if (!string.Equals(targetWpAreaId, failedTargetWpId, StringComparison.OrdinalIgnoreCase))
+                return false;
+            return utcNow < failedUntilUtc;
+        }
+
+        private void RecordFailedLocalWaypointFastExit(string targetWpAreaId, uint areaHash, double backoffSeconds = 20.0)
+        {
+            if (string.IsNullOrWhiteSpace(targetWpAreaId) || areaHash == 0)
+                return;
+            _failedFastExitWpTarget = targetWpAreaId;
+            _failedFastExitWpHash = areaHash;
+            _failedFastExitWpUntilUtc = DateTime.UtcNow.AddSeconds(backoffSeconds);
+        }
+
+        public static bool ShouldHonorPendingFastExitWorldUi(
+            string pendingTargetWpId,
+            uint pendingAreaHash,
+            long pendingElapsedMs,
+            uint currentAreaHash,
+            string currentAreaId,
+            bool inEndgameMapZone,
+            bool isFarmModeActive,
+            long maxAgeMs = 15000)
+        {
+            if (inEndgameMapZone || isFarmModeActive)
+                return false;
+            if (string.IsNullOrWhiteSpace(pendingTargetWpId))
+                return false;
+            if (pendingAreaHash == 0 || pendingAreaHash != currentAreaHash)
+                return false;
+            if (pendingElapsedMs < 0 || pendingElapsedMs > maxAgeMs)
+                return false;
+            if (!string.IsNullOrEmpty(currentAreaId) &&
+                string.Equals(pendingTargetWpId, currentAreaId, StringComparison.OrdinalIgnoreCase))
+                return false;
+            return true;
+        }
+
+        private void ClearPendingFastExitTarget()
+        {
+            _pendingFastExitTargetWpId = null;
+            _pendingFastExitAreaHash = 0;
+            _pendingFastExitSw.Reset();
+        }
         private static ZoneExplorerTask _activeInstance;
         private bool _frontierExhaustedForCurrentArea;
         private readonly Stopwatch _frontierZeroHoldSw = new Stopwatch();
@@ -271,6 +334,8 @@ namespace ForbiddenRitesSuite.Bot
             inst._currentWaypointIndex = 0;
             if (deathPos != Vector2i.Zero)
                 inst._waypoints.Add(deathPos);
+            AppDomain.CurrentDomain.SetData("ForbiddenRites_DestinationStallFeedback", null);
+            AppDomain.CurrentDomain.SetData("ForbiddenRites_LastGlobalStall", null);
             Log.InfoFormat("[ZoneExplorerTask] Respawned at checkpoint; cleared visited quest landmarks/arena breadcrumbs and queued direct return to {0}.", deathPos);
         }
 
@@ -544,6 +609,7 @@ namespace ForbiddenRitesSuite.Bot
 
             if (LokiPoe.CurrentWorldArea == null || LokiPoe.CurrentWorldArea.IsTown || LokiPoe.CurrentWorldArea.IsHideoutArea)
             {
+                ClearPendingFastExitTarget();
                 SetBossBeelineActive(false);
                 if (_explorerAreaHash != 0)
                 {
@@ -672,6 +738,44 @@ namespace ForbiddenRitesSuite.Bot
                     Poe2CampaignSpeedrunRouter.ShouldPortalToTownForWaypointSkip(curId, out _, out skipWpId);
                 bool wantsTownFromField = speedTarget != null && speedTarget.IsTown &&
                     !string.Equals(speedTarget.AreaId, curId, StringComparison.OrdinalIgnoreCase);
+
+                // First: honor an active in-zone hybrid fast-exit waypoint target (e.g., Red Vale completed -> G1_4,
+                // Mausoleum/Tomb -> G1_7, Blighted Crypt -> G5_8_1) even when curId is still the furthest unlocked target.
+                if (ShouldHonorPendingFastExitWorldUi(
+                        _pendingFastExitTargetWpId,
+                        _pendingFastExitAreaHash,
+                        _pendingFastExitSw.IsRunning ? _pendingFastExitSw.ElapsedMilliseconds : -1,
+                        currentHash,
+                        curId,
+                        inEndgameMapZone,
+                        FarmFallbackCoordinator.IsFarmModeActive))
+                {
+                    string pendingWp = _pendingFastExitTargetWpId;
+                    if (!Poe2CampaignSpeedrunRouter.IsWaypointUnreached(pendingWp))
+                    {
+                        Log.InfoFormat("[ZoneExplorerTask] WorldUi open in '{0}'; completing pending hybrid fast-exit to '{1}'.", curId, pendingWp);
+                        var pendingStatus = await Poe2CampaignSpeedrunRouter.FastTravelViaTownWaypointWithStatusAsync(pendingWp);
+                        if (pendingStatus == Poe2CampaignSpeedrunRouter.WaypointTravelStatus.Succeeded)
+                        {
+                            ClearPendingFastExitTarget();
+                        }
+                        else if (pendingStatus == Poe2CampaignSpeedrunRouter.WaypointTravelStatus.UnavailableOrFailed)
+                        {
+                            RecordFailedLocalWaypointFastExit(pendingWp, currentHash);
+                            ClearPendingFastExitTarget();
+                        }
+                        if (pendingStatus != Poe2CampaignSpeedrunRouter.WaypointTravelStatus.UnavailableOrFailed)
+                            return true;
+                    }
+                    else
+                    {
+                        ClearPendingFastExitTarget();
+                    }
+                }
+                else if (!string.IsNullOrEmpty(_pendingFastExitTargetWpId))
+                {
+                    ClearPendingFastExitTarget();
+                }
 
                 if (!inEndgameMapZone &&
                     !FarmFallbackCoordinator.IsFarmModeActive &&
@@ -1255,8 +1359,14 @@ namespace ForbiddenRitesSuite.Bot
                     targetWpNodeForExit?.StepIndex ?? -1,
                     targetWpIsTown,
                     isCompletedDeadEndForExit);
+                bool needsActiveCaravanDrive = needsTownCaravanDrive && (LokiPoe.CurrentWorldArea?.Act ?? 1) >= 2;
+                bool sameActBackwardTownFallback = targetWpIsTown && !wpSpeedTarget.IsTown &&
+                    !needsActiveCaravanDrive && !isCompletedDeadEndForExit &&
+                    targetWpId.StartsWith("G", StringComparison.OrdinalIgnoreCase) &&
+                    fieldAreaId.StartsWith("G", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(targetWpId.Substring(0, 2), fieldAreaId.Substring(0, 2), StringComparison.OrdinalIgnoreCase);
 
-                if (!sameInterludeTown && targetTownUnlocked && allowForwardFastExit &&
+                if (!sameInterludeTown && !sameActBackwardTownFallback && targetTownUnlocked && allowForwardFastExit &&
                     !alreadyAtBestWpForTarget && !string.IsNullOrEmpty(targetWpId) && !targetWpId.Equals(fieldAreaId, StringComparison.OrdinalIgnoreCase) &&
                     !Poe2CampaignSpeedrunRouter.IsWaypointUnreached(targetWpId))
                 {
@@ -2168,6 +2278,7 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         var memorialDoor = LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
                             .FirstOrDefault(t => t != null && t.IsValid && t.IsTargetable &&
+                                                !BlockedDoorTracker.Contains(t.Id) &&
                                                 (t.Name.Contains("Memorial", StringComparison.OrdinalIgnoreCase) ||
                                                  t.Name.Contains("Hunting Grounds", StringComparison.OrdinalIgnoreCase) ||
                                                  t.Name.Contains("Arena", StringComparison.OrdinalIgnoreCase) ||
@@ -3019,8 +3130,7 @@ namespace ForbiddenRitesSuite.Bot
                         await Coroutine.Sleep(40);
                         return true;
                     }
-                    _inactiveBossCooldownUntilMs[reachableUniqueBoss.Id] = bossNowMs + 8000;
-                    RecordUnreachablePosition(bossWalk);
+                    _inactiveBossCooldownUntilMs[reachableUniqueBoss.Id] = bossNowMs + 3000;
                     await Coroutine.Sleep(40);
                     return true;
                 }
@@ -3740,7 +3850,9 @@ namespace ForbiddenRitesSuite.Bot
                     .ToList();
 
                 var arenaGateCandidate = LokiPoe.ObjectManager.GetObjectsByType<TriggerableBlockage>()
-                    .Where(b => b != null && b.IsValid && !_blacklistedDoorAutoIds.Contains(b.Id) &&
+                    .Where(b => b != null && b.IsValid &&
+                                !_blacklistedDoorAutoIds.Contains(b.Id) &&
+                                !BlockedDoorTracker.Contains(b.Id) &&
                                 IsUnlockableArenaGateBlockage(
                                     b.Name,
                                     b.Metadata,
@@ -3779,6 +3891,7 @@ namespace ForbiddenRitesSuite.Bot
                         await Coroutine.Sleep(350);
                         if (gate.IsOpened || !gate.IsTargetable)
                         {
+                            BlockedDoorTracker.MarkUnblocked(gate.Id);
                             Log.InfoFormat("[ZoneExplorerTask] Arena gate '{0}' opened; waiting for transition/navmesh update.", gate.Name);
                             await Coroutine.Sleep(450);
                             if (BotManager.IsRunning && LokiPoe.IsInGame && LokiPoe.Me != null &&
@@ -3814,6 +3927,7 @@ namespace ForbiddenRitesSuite.Bot
                 var closedDoorAuto = LokiPoe.ObjectManager.GetObjectsByType<TriggerableBlockage>()
                     .Where(b => b != null && b.IsValid && !b.IsOpened && b.IsTargetable &&
                                 !_blacklistedDoorAutoIds.Contains(b.Id) &&
+                                !BlockedDoorTracker.Contains(b.Id) &&
                                 (b.Metadata ?? string.Empty).Contains("DoorAuto", StringComparison.OrdinalIgnoreCase) &&
                                 (b.Distance <= 45f || unreachableDoorTarget != null || _waypoints.Count == 0))
                     .Select(b => new
@@ -3868,6 +3982,7 @@ namespace ForbiddenRitesSuite.Bot
                         }
                         if (door.IsOpened)
                         {
+                            BlockedDoorTracker.MarkUnblocked(door.Id);
                             if (BotManager.IsRunning && LokiPoe.IsInGame && LokiPoe.Me != null &&
                                 !LokiPoe.StateManager.IsAreaLoadingStateActive && LokiPoe.LocalData.AreaHash != 0)
                             {
@@ -4278,6 +4393,7 @@ namespace ForbiddenRitesSuite.Bot
                 var closedDoorAuto = LokiPoe.ObjectManager.GetObjectsByType<TriggerableBlockage>()
                     .Where(b => b != null && b.IsValid && !b.IsOpened && b.IsTargetable &&
                                 !_blacklistedDoorAutoIds.Contains(b.Id) &&
+                                !BlockedDoorTracker.Contains(b.Id) &&
                                 (b.Metadata ?? string.Empty).Contains("DoorAuto", StringComparison.OrdinalIgnoreCase))
                     .Select(b => new
                     {
@@ -4309,6 +4425,7 @@ namespace ForbiddenRitesSuite.Bot
                         await Coroutine.Sleep(220);
                         if (door.IsOpened)
                         {
+                            BlockedDoorTracker.MarkUnblocked(door.Id);
                             if (BotManager.IsRunning && LokiPoe.IsInGame && LokiPoe.Me != null &&
                                 !LokiPoe.StateManager.IsAreaLoadingStateActive && LokiPoe.LocalData.AreaHash != 0)
                             {

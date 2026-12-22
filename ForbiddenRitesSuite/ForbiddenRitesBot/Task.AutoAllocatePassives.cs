@@ -827,24 +827,48 @@ namespace ForbiddenRitesSuite.Bot
                 "witch" => new[] { "witch", "sorceress" },
                 "ranger" => new[] { "ranger", "huntress" },
                 "huntress" => new[] { "huntress", "ranger" },
+                "duelist" => new[] { "duelist", "mercenary", "warrior" },
                 "monk" => new[] { "monk" },
                 "mercenary" => new[] { "mercenary" },
                 "warrior" => new[] { "warrior" },
                 "druid" => new[] { "druid", "witch" },
-                _ => new[] { target, "witch" }
+                _ => new[] { target }
             };
+
+            // Fast exact PoE2 base-tree root graph IDs (id='duelist597', 'witch595', 'ranger596', 'marauder594', 'templar598').
+            ushort knownRootId = target switch
+            {
+                "duelist" or "mercenary" => 50986,
+                "witch" or "sorceress" or "druid" => 54447,
+                "ranger" or "huntress" => 50459,
+                "warrior" or "marauder" => 47175,
+                "templar" => 61525,
+                _ => 0
+            };
+            if (knownRootId != 0 && idByGraphId.ContainsKey(knownRootId))
+                return knownRootId;
 
             foreach (var cand in candidates)
             {
                 if (string.IsNullOrWhiteSpace(cand)) continue;
                 foreach (var kvp in idByGraphId)
                 {
-                    if (string.Equals(kvp.Value, cand, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(kvp.Value, cand, StringComparison.OrdinalIgnoreCase) ||
+                        (!string.IsNullOrEmpty(kvp.Value) &&
+                         kvp.Value.StartsWith(cand, StringComparison.OrdinalIgnoreCase) &&
+                         kvp.Value.Length > cand.Length &&
+                         char.IsDigit(kvp.Value[cand.Length]) &&
+                         !kvp.Value.Contains("_", StringComparison.Ordinal)))
+                    {
                         return kvp.Key;
+                    }
                 }
             }
 
-            if (idByGraphId.ContainsKey(54447))
+            // Never fall back to the Witch start node (54447) for non-Witch/Sorceress classes,
+            // otherwise off-path refund logic can wipe an entire Duelist/Mercenary/Warrior tree.
+            bool isWitchSide = target == "witch" || target == "sorceress" || target == "druid" || string.IsNullOrEmpty(target);
+            if (isWitchSide && idByGraphId.ContainsKey(54447))
                 return 54447;
 
             return 0;
@@ -1765,9 +1789,14 @@ namespace ForbiddenRitesSuite.Bot
             System.Collections.Generic.Dictionary<ushort, DreamPoeBot.Loki.RemoteMemoryObjects.ServerData.PassiveSkillGraphNode> graph)
         {
             EnsurePassiveTreeGraphLoaded();
+            bool isWitch = LokiPoe.Me != null && LokiPoe.Me.Class == CharacterClass.Witch;
+            // PoE2 1.0 exposes live LinkedPassiveNode edges for all classes (including Duelist 50986).
+            // Prefer live edges for non-Witch classes so stale pre-1.0 PassiveTreeGraph.json cannot hide real paths.
+            if (!isWitch && graph.TryGetValue(nodeId, out var liveNode) && liveNode?.LinkedPassiveNode != null && liveNode.LinkedPassiveNode.Count > 0)
+                return liveNode.LinkedPassiveNode;
+
             if (_treeEdges != null && _treeEdges.Count > 0)
             {
-                bool isWitch = LokiPoe.Me != null && LokiPoe.Me.Class == CharacterClass.Witch;
                 ushort baseId = nodeId;
                 if (isWitch && _witchToBase != null && _witchToBase.TryGetValue(nodeId, out ushort mappedBase))
                     baseId = mappedBase;
@@ -2012,6 +2041,36 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     allocatedNodes.Add(node);
                     allocatedIds.Add(id);
+                }
+            }
+
+            // If allocatedNodes contains only quest-reward flags (0 tree edges, e.g. 34570 after a full refund),
+            // seed BFS from the character's class start node so allocation recovers cleanly.
+            EnsurePassiveTreeGraphLoaded();
+            bool hasConnectedAllocated = false;
+            if (allocatedNodes.Count > 0)
+            {
+                foreach (var n in allocatedNodes)
+                {
+                    if (n == null) continue;
+                    bool hasLiveLinks = n.LinkedPassiveNode != null && n.LinkedPassiveNode.Count > 0;
+                    bool hasJsonLinks = _treeEdges != null && _treeEdges.TryGetValue(n.PassiveSkillGraphId, out var edges) && edges != null && edges.Count > 0;
+                    if (hasLiveLinks || hasJsonLinks)
+                    {
+                        hasConnectedAllocated = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasConnectedAllocated)
+            {
+                string className = string.Empty;
+                try { className = LokiPoe.Me?.Class.ToString() ?? string.Empty; } catch { }
+                ushort startId = ResolveClassStartNodeId(graph, className);
+                if (startId != 0 && graph.TryGetValue(startId, out var startNode) && startNode != null)
+                {
+                    allocatedNodes.Add(startNode);
+                    allocatedIds.Add(startId);
                 }
             }
 

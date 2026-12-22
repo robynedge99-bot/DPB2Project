@@ -104,7 +104,16 @@ namespace ForbiddenRitesSuite.Bot
             bool isVisitedTransition,
             bool nearSecretRoomIcon)
         {
-            if (!isTargetable)
+            string name = transitionName ?? string.Empty;
+            bool isDoor = name.Contains("Door", StringComparison.OrdinalIgnoreCase);
+            bool isStairs = name.Contains("Stairs", StringComparison.OrdinalIgnoreCase);
+            bool isArena = string.Equals(name.Trim(), "Arena", StringComparison.OrdinalIgnoreCase);
+
+            // Walk-through/multi-stage boss arenas (e.g., G1_11 The Crowbell 'Arena' exit) can report
+            // IsTargetable == false while still exposing a walkable local return path once the gates open.
+            bool allowUntargetableArenaExit = isArena && isLocalTransitionType &&
+                                              string.Equals(currentAreaId, "G1_11", StringComparison.OrdinalIgnoreCase);
+            if (!isTargetable && !allowUntargetableArenaExit)
                 return false;
 
             bool isLocalDestination =
@@ -115,9 +124,6 @@ namespace ForbiddenRitesSuite.Bot
             if (!isLocalDestination)
                 return false;
 
-            string name = transitionName ?? string.Empty;
-            bool isDoor = name.Contains("Door", StringComparison.OrdinalIgnoreCase);
-            bool isStairs = name.Contains("Stairs", StringComparison.OrdinalIgnoreCase);
             bool matchesCurZone =
                 !string.IsNullOrWhiteSpace(currentAreaName) &&
                 string.Equals(name.Trim(), currentAreaName.Trim(), StringComparison.OrdinalIgnoreCase);
@@ -129,6 +135,7 @@ namespace ForbiddenRitesSuite.Bot
             return isVisitedTransition ||
                    matchesCurZone ||
                    isStairs ||
+                   allowUntargetableArenaExit ||
                    (isLocalTransitionType && isDoor) ||
                    (nearSecretRoomIcon && isDoor);
         }
@@ -474,7 +481,15 @@ namespace ForbiddenRitesSuite.Bot
             if (hostileClose)
                 return false;
 
+            uint currentHash = LokiPoe.LocalData.AreaHash;
             if (!string.IsNullOrEmpty(targetWpAreaId) &&
+                !ShouldSkipLocalWaypointFastExit(
+                    targetWpAreaId,
+                    currentHash,
+                    _failedFastExitWpTarget,
+                    _failedFastExitWpHash,
+                    _failedFastExitWpUntilUtc,
+                    DateTime.UtcNow) &&
                 !Poe2CampaignSpeedrunRouter.IsWaypointUnreached(targetWpAreaId) &&
                 LokiPoe.InstanceInfo.AvailableWaypoints?.ContainsKey(targetWpAreaId) == true)
             {
@@ -492,7 +507,19 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         Log.InfoFormat("[ZoneExplorerTask] Hybrid fast-exit ({0}): using local Waypoint ({1:F0}f) -> '{2}'.",
                             reason, localWp.Distance, targetWpAreaId);
+                        _pendingFastExitTargetWpId = targetWpAreaId;
+                        _pendingFastExitAreaHash = currentHash;
+                        _pendingFastExitSw.Restart();
                         var st = await Poe2CampaignSpeedrunRouter.FastTravelViaTownWaypointWithStatusAsync(targetWpAreaId);
+                        if (st == Poe2CampaignSpeedrunRouter.WaypointTravelStatus.Succeeded)
+                        {
+                            ClearPendingFastExitTarget();
+                        }
+                        else if (st == Poe2CampaignSpeedrunRouter.WaypointTravelStatus.UnavailableOrFailed)
+                        {
+                            RecordFailedLocalWaypointFastExit(targetWpAreaId, currentHash);
+                            ClearPendingFastExitTarget();
+                        }
                         if (st != Poe2CampaignSpeedrunRouter.WaypointTravelStatus.UnavailableOrFailed)
                             return true;
                     }
@@ -573,8 +600,22 @@ namespace ForbiddenRitesSuite.Bot
 
             Vector2i beforePos = LokiPoe.MyPosition;
             uint beforeHash = LokiPoe.LocalData.AreaHash;
-            Log.InfoFormat("[ZoneExplorerTask] Taking {0} (attempt {1}/4)...", description, attempts);
-            bool ok = await Coroutines.InteractWith(transition, false);
+            Log.InfoFormat("[ZoneExplorerTask] Taking {0} (attempt {1}/4, targetable={2})...", description, attempts, transition.IsTargetable);
+            bool ok;
+            if (!transition.IsTargetable)
+            {
+                Vector2i walkDest = ExilePather.IsWalkable(transition.Position)
+                    ? transition.Position
+                    : ExilePather.FastWalkablePositionFor(transition.Position, 20, true);
+                if (walkDest == Vector2i.Zero)
+                    walkDest = transition.Position;
+                ok = PlayerMoverManager.Current != null && PlayerMoverManager.Current.MoveTowards(walkDest);
+                await Coroutine.Sleep(450);
+            }
+            else
+            {
+                ok = await Coroutines.InteractWith(transition, false);
+            }
 
             // P0.5: Poll up to 2000ms so fade-to-black intra-zone boat/gangplank transitions ('Isle of Kin', 'Ngakanu') complete before checking
             bool inZoneTeleport = false;

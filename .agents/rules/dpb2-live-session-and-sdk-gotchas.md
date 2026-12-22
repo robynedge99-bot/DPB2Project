@@ -5,7 +5,7 @@ description: Live DPB2 session monitoring, Invoke-McpEval & DPBMcpEval /health c
 
 # DPB2 Live Session & SDK Gotchas
 
-Apply these rules when monitoring live DPB2 runs, writing `Invoke-McpEval.ps1` diagnostics, or modifying `ForbiddenRitesSuite` UI/stash/routing/mover/defense logic. For Act 3–6 and Interlude campaign zone/boss gotchas (Jiquani, Act 4, Trial of Chaos, Interlude 1–2, Act 5–6), load [`.agents/rules/dpb2-campaign-zone-and-boss-gotchas.md`]().
+Apply these rules when monitoring live DPB2 runs, writing `Invoke-McpEval.ps1` diagnostics, or modifying `ForbiddenRitesSuite` UI/stash/routing/mover/defense logic. For Act 3–6 and Interlude campaign zone/boss gotchas (Jiquani, Act 4, Trial of Chaos, Interlude 1–2, Act 5–6), load `.agents/rules/dpb2-campaign-zone-and-boss-gotchas.md`.
 
 1. **`RewardUi` Shared-Inventory & `CustomTabItem` NRE Guard**:
    - Even when `ctrl.HasCustomTabOverride == true`, `ctrl.CustomTabItem` can still throw `NullReferenceException` inside `DreamPoeBot.dll`, and multi-choice quest rewards (e.g., Servi's `Venom Draught`) expose the same shared multi-item `Inventory.Items` list across every `InventoryControl`.
@@ -65,7 +65,7 @@ Apply these rules when monitoring live DPB2 runs, writing `Invoke-McpEval.ps1` d
 12. **Proactive Unknown-Boss Research & Atomic `InventoryUi` Actions**:
     - Whenever encountering an unfamiliar boss, phase, or arena object (e.g., `Saphira, The Dread Consort`, `Elder Madox`, Strongboxes), proactively combine live memory inspection (`StateMachineComponent`, `Auras`, `GetCurrentQuestStates()`) with web search (`search_web` / `firecrawl_scrape`) and encode dedicated `BossTacticalProfile` rules (`ForbiddenRitesRoutine.cs`) or `LootAndInteractTask` handlers.
     - **Never Yield Mid-Action with `InventoryUi` Open (`AutoIdentifyAndEquipTask`)**: Never `return true` between opening `InventoryUi` and completing/closing the action in combat zones. Yielding lets `LootAndInteractTask` / `Coroutines.InteractWith` (`[CloseBlockingWindows]`) or incoming hostiles (`hostiles.Any()`) close/abort `InventoryUi` and trigger `UiOscillation`. Always restart `_fieldInventoryCooldownSw` *before* opening `InventoryUi` and execute open → act → close atomically in one pass.
-    - *(For Endgame `MapDeviceTask`, `WorldUi.SwitchToActMouse(6)`, and `Precursor Relay` contracts, see [`.agents/rules/dpb2-endgame-atlas-and-delirium.md`]().)*
+    - *(For Endgame `MapDeviceTask`, `WorldUi.SwitchToActMouse(6)`, and `Precursor Relay` contracts, see `.agents/rules/dpb2-endgame-atlas-and-delirium.md`.)*
 
 13. **`LokiPoe.TerrainData` 23×23 Tile Scaling, 4-Bit Nibble Packing & Live Radar Thread-Safety**:
     - **23×23 Tile-to-Grid Scaling & 4-Bit Nibble Packing**: `LokiPoe.TerrainData.Cols` and `Rows` are in **23×23 tiles**, not nav-grid cells (`gridCols = Cols * 23`, `gridRows = Rows * 23`). `Layer0` / `Layer1` use `BytesPerRow` stride with **4-bit nibble packing** (`even x = b & 0x0F`, `odd x = (b >> 4) & 0x0F`; walkable when `value >= 3`). Always unpack nibbles across `gridCols × gridRows` when aligning terrain with `Me.Position`, `Monster`, `AreaTransition`, or `POE2Radar` landmark coordinates.
@@ -86,3 +86,5 @@ Apply these rules when monitoring live DPB2 runs, writing `Invoke-McpEval.ps1` d
     - **Intra-Zone `Stairs` Breadcrumb Partitioning**: Archive/restore `_visitedPositions` across local `Stairs` subzone jumps (`PartitionAndRestoreSubzoneBreadcrumbs`) rather than discarding main-map breadcrumbs or polluting subrooms.
     - **Authoritative `NumCharmSlots` Cap**: `LokiPoe.Me.Stats` (`NumCharmSlots` / `VirtualNumCharmSlots`) already includes `Belt.LocalCharmSlots`. Never add `Belt.LocalCharmSlots` on top of `Me.NumCharmSlots` (double-counts `1+2+2=5` and triggers `KeyNotFoundException '{6, 1}'` on `InventoryControl_FlasksLife`).
     - **`VaalConstructs/Ball/VaalBowlingBall` (`Flame Sentry`)**: Appears targetable/damageable (`IsHidden=false`, `CannotBeDamaged=0`, `BaseCannotBeDamaged=0`) in `The Assembly` (`MapVaalFactory`) yet stays `HP=100%` forever; keep it in `IgnoredDaemonSubstrings`.
+    - **`AtlasWarningDialog` Obsolete (`0.4.6.17`):** `LokiPoe.InGameState.AtlasWarningDialog` is marked `CS0618` obsolete; always use `LokiPoe.InGameState.GlobalWarningDialog.IsAtlasResetWarningOpen` (emitted as `"AtlasResetWarning"` by `DPBMcpEval` and matched in `SupervisorEvaluator.cs`).
+    - **PoE2 `1.0.0` Filter Parser & `BaseType` Gotcha:** `BaseType "Forgemark"` fails PoE2's in-game filter loader (`No base types found matching "Forgemark"`); use `"Liquid"` (not `"Distilled"`) and sync across Windows Documents + MultiABF `direct-profiles` via `scripts/Sync-ItemFilters.ps1`.

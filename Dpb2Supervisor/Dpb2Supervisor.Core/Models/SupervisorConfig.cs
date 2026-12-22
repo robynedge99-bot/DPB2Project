@@ -10,9 +10,11 @@ public sealed class SupervisorConfig
     public string Dpb2Dir { get; set; } = Path.Combine(AppContext.BaseDirectory, "DPB2_Live");
     public string Dpb2ExeName { get; set; } = "DreamPoeBot.exe";
     public string Dpb2CliArguments { get; set; } = "--autostart --bot:ForbiddenRitesBot --routine:ForbiddenRitesRoutine --mover:ForbiddenRitesMover";
+    public int Poe2ToDpb2AttachDelaySeconds { get; set; } = 25;
     public string MarketAppExePath { get; set; } = string.Empty;
     public bool AutoLaunchMarketApp { get; set; } = false;
     public string McpEvalBaseUrl { get; set; } = "http://localhost:5100";
+    public string MarketBridgeBaseUrl { get; set; } = "http://127.0.0.1:17889";
     public int SupervisorPort { get; set; } = 5150;
     public string ReportsDir { get; set; } = Path.Combine(AppContext.BaseDirectory, "reports", "supervisor");
     public int PollIntervalSeconds { get; set; } = 2;

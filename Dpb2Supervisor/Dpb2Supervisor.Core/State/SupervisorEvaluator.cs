@@ -41,7 +41,7 @@ public sealed class SupervisorEvaluator
         "AtlasUi",
         "AtlasMapDeviceUi",
         "AtlasSkillsUi",
-        "AtlasWarningDialog",
+        "AtlasResetWarning",
         "DisenchantUi"
     };
 

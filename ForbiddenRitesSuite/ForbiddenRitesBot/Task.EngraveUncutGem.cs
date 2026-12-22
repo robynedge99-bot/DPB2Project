@@ -316,8 +316,20 @@ namespace ForbiddenRitesSuite.Bot
         internal static List<BuildProfileHostGemPlan> GetEffectiveBuildGemPlan()
         {
             var doc = Poe2BuildProfileEngine.GetActiveBuildProfile();
-            if (doc?.BuildGemPlan != null && doc.BuildGemPlan.Count > 0)
-                return doc.BuildGemPlan;
+            if (doc != null)
+            {
+                var stage = Poe2BuildProfileEngine.GetActiveStage(ForbiddenRitesSettings.Instance);
+                if (stage?.BuildGemPlan != null && stage.BuildGemPlan.Count > 0)
+                    return stage.BuildGemPlan;
+                if (doc.BuildGemPlan != null && doc.BuildGemPlan.Count > 0)
+                    return doc.BuildGemPlan;
+                // Never fall back to Witch Chaos DoT gems when a different class/build profile is active.
+                if (!string.Equals(doc.Class, "Witch", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(doc.Class))
+                {
+                    return new List<BuildProfileHostGemPlan>();
+                }
+            }
             return FallbackChaosDotLichGemPlan.ToList();
         }
 

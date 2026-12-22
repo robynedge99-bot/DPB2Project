@@ -16,6 +16,13 @@ namespace ForbiddenRitesSuite.Bot
         LiveAutoAccept = 3
     }
 
+    public enum BotOperatingMode
+    {
+        SoloCampaignAndMaps = 0,
+        HideoutTradeOnly = 1,
+        PartyFollowLeader = 2
+    }
+
     public sealed class ForbiddenRitesSettings : JsonSettings
     {
         private static ForbiddenRitesSettings _instance;
@@ -96,6 +103,15 @@ namespace ForbiddenRitesSuite.Bot
         private int _tradeSellerMinValueEx = 20;
         private int _tradeSellerBuyerTimeoutSeconds = 35;
         private bool _tradeSellerNaturalReplies = true;
+
+        // Operating Mode & Party Follow Settings (default SoloCampaignAndMaps preserves Main behavior)
+        private BotOperatingMode _botOperatingMode = BotOperatingMode.SoloCampaignAndMaps;
+        private string _partyLeaderCharacterName = string.Empty;
+        private int _followDistance = 28;
+        private int _followMinDistance = 12;
+        private bool _followAutoAcceptInvite = true;
+        private bool _followLootEnabled = false;
+        private int _marketBridgePort = 17889;
 
         [DefaultValue(true)]
         public bool AutoExploreZone
@@ -833,6 +849,107 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        [DefaultValue(BotOperatingMode.SoloCampaignAndMaps)]
+        public BotOperatingMode BotOperatingMode
+        {
+            get => _botOperatingMode;
+            set
+            {
+                if (_botOperatingMode != value)
+                {
+                    _botOperatingMode = value;
+                    NotifyPropertyChanged(() => BotOperatingMode);
+                }
+            }
+        }
+
+        [DefaultValue("")]
+        public string PartyLeaderCharacterName
+        {
+            get => _partyLeaderCharacterName;
+            set
+            {
+                string trimmed = value?.Trim() ?? string.Empty;
+                if (!string.Equals(_partyLeaderCharacterName, trimmed, StringComparison.Ordinal))
+                {
+                    _partyLeaderCharacterName = trimmed;
+                    NotifyPropertyChanged(() => PartyLeaderCharacterName);
+                }
+            }
+        }
+
+        [DefaultValue(28)]
+        public int FollowDistance
+        {
+            get => _followDistance;
+            set
+            {
+                int c = Math.Clamp(value, 10, 80);
+                if (_followDistance != c)
+                {
+                    _followDistance = c;
+                    NotifyPropertyChanged(() => FollowDistance);
+                }
+            }
+        }
+
+        [DefaultValue(12)]
+        public int FollowMinDistance
+        {
+            get => _followMinDistance;
+            set
+            {
+                int c = Math.Clamp(value, 5, 45);
+                if (_followMinDistance != c)
+                {
+                    _followMinDistance = c;
+                    NotifyPropertyChanged(() => FollowMinDistance);
+                }
+            }
+        }
+
+        [DefaultValue(true)]
+        public bool FollowAutoAcceptInvite
+        {
+            get => _followAutoAcceptInvite;
+            set
+            {
+                if (_followAutoAcceptInvite != value)
+                {
+                    _followAutoAcceptInvite = value;
+                    NotifyPropertyChanged(() => FollowAutoAcceptInvite);
+                }
+            }
+        }
+
+        [DefaultValue(false)]
+        public bool FollowLootEnabled
+        {
+            get => _followLootEnabled;
+            set
+            {
+                if (_followLootEnabled != value)
+                {
+                    _followLootEnabled = value;
+                    NotifyPropertyChanged(() => FollowLootEnabled);
+                }
+            }
+        }
+
+        [DefaultValue(17889)]
+        public int MarketBridgePort
+        {
+            get => _marketBridgePort;
+            set
+            {
+                if (_marketBridgePort != value)
+                {
+                    _marketBridgePort = value;
+                    NotifyPropertyChanged(() => MarketBridgePort);
+                }
+            }
+        }
+
         private static bool IsValidAtlasStrategyProfile(string profile)
         {
             return string.Equals(profile, "AutoFromFlags", StringComparison.OrdinalIgnoreCase) ||
@@ -855,6 +972,8 @@ namespace ForbiddenRitesSuite.Bot
                 err.Add($"AtlasStrategyProfile '{AtlasStrategyProfile}' is not a valid profile.");
             if (!Enum.IsDefined(typeof(TradeSellerMode), TradeSellerMode))
                 err.Add($"TradeSellerMode '{TradeSellerMode}' is invalid.");
+            if (!Enum.IsDefined(typeof(BotOperatingMode), BotOperatingMode))
+                err.Add($"BotOperatingMode '{BotOperatingMode}' is invalid.");
 
             void CheckIntRange(string name, int value, int min, int max)
             {
@@ -890,6 +1009,8 @@ namespace ForbiddenRitesSuite.Bot
             CheckIntRange(nameof(ProfitStopMinExaltValue), ProfitStopMinExaltValue, 5, 10000);
             CheckIntRange(nameof(TradeSellerMinValueEx), TradeSellerMinValueEx, 1, 100000);
             CheckIntRange(nameof(TradeSellerBuyerTimeoutSeconds), TradeSellerBuyerTimeoutSeconds, 10, 300);
+            CheckIntRange(nameof(FollowDistance), FollowDistance, 10, 80);
+            CheckIntRange(nameof(FollowMinDistance), FollowMinDistance, 5, 45);
 
             if (ListInChaosThreshold < 1)
                 err.Add($"ListInChaosThreshold ({ListInChaosThreshold}) must be >= 1.");
@@ -1012,6 +1133,8 @@ namespace ForbiddenRitesSuite.Bot
             CheckJsonInt(nameof(ProfitStopMinExaltValue), 5, 10000);
             CheckJsonInt(nameof(TradeSellerMinValueEx), 1, 100000);
             CheckJsonInt(nameof(TradeSellerBuyerTimeoutSeconds), 10, 300);
+            CheckJsonInt(nameof(FollowDistance), 10, 80);
+            CheckJsonInt(nameof(FollowMinDistance), 5, 45);
 
             if (TryGetToken(nameof(ChaosCashOutMinExaltValue), out var cashTok) && cashTok.Type != JTokenType.Null)
             {
@@ -1085,6 +1208,29 @@ namespace ForbiddenRitesSuite.Bot
                 else
                 {
                     err.Add("TradeSellerMode must be an integer or string.");
+                }
+            }
+
+            if (TryGetToken(nameof(BotOperatingMode), out var opTok) && opTok.Type != JTokenType.Null)
+            {
+                if (opTok.Type == JTokenType.Integer)
+                {
+                    int ov = opTok.Value<int>();
+                    if (!Enum.IsDefined(typeof(BotOperatingMode), ov))
+                        err.Add($"BotOperatingMode ({ov}) is out of range.");
+                }
+                else if (opTok.Type == JTokenType.String)
+                {
+                    string os = opTok.Value<string>();
+                    if (!Enum.TryParse<BotOperatingMode>(os, ignoreCase: true, out var parsedOp) ||
+                        !Enum.IsDefined(typeof(BotOperatingMode), parsedOp))
+                    {
+                        err.Add($"BotOperatingMode '{os}' is invalid.");
+                    }
+                }
+                else
+                {
+                    err.Add("BotOperatingMode must be an integer or string.");
                 }
             }
 

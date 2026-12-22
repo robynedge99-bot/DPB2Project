@@ -70,7 +70,7 @@ Whenever a new PoE2 game patch releases (or before a run to verify the stack is 
 
 ## 6. Official GGG PoE2 Forum Update & Patch-Note Sources
 
-When checking for upcoming PoE2 updates, patch notes, item filter changes, or confirmed game bugs, always inspect these official forum sections (see [`knowledgebase/19-poe2-official-forum-directory-and-update-sources.md`]() for the full forum map):
+When checking for upcoming PoE2 updates, patch notes, item filter changes, or confirmed game bugs, always inspect these official forum sections (see `knowledgebase/19-poe2-official-forum-directory-and-update-sources.md` for the full forum map):
 
 - **Announcements & Pre-Patch Info**: `https://www.pathofexile.com/forum/view-forum/2211` (*Early Access Announcements*)
 - **Patch Notes & Hotfixes**: `https://www.pathofexile.com/forum/view-forum/2212` (*Early Access Patch Notes*)

@@ -34,9 +34,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$poe2Root = "<WORKSPACE_ROOT>"
+$poe2Root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)))
 $xmlCandidates = @(
-    @{ Label = "0.4.5.107"; Path = (Join-Path $poe2Root "DPB2_Live\DreamPoeBot.xml") },
+    @{ Label = "DPB2_Live"; Path = (Join-Path $poe2Root "DPB2_Live\DreamPoeBot.xml") },
+    @{ Label = "0.4.5.107"; Path = (Join-Path $poe2Root "extracted\DPB2_0.4.5.107\DreamPoeBot.xml") },
     @{ Label = "0.4.5.106"; Path = (Join-Path $poe2Root "extracted\DPB2_0.4.5.106\DreamPoeBot.xml") },
     @{ Label = "0.4.5.104"; Path = (Join-Path $poe2Root "extracted\DPB2_0.4.5.104\DreamPoeBot.xml") },
     @{ Label = "0.4.5.94";  Path = (Join-Path $poe2Root "extracted\DPB2_0.4.5.94\DreamPoeBot.xml") }

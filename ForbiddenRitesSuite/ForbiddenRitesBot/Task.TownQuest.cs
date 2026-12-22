@@ -54,6 +54,8 @@ namespace ForbiddenRitesSuite.Bot
         private readonly Stopwatch _questNpcMoveLogSw = Stopwatch.StartNew();
         private static readonly Dictionary<string, (string QuestSig, long UntilMs)> _npcNoPendingCooldowns =
             new Dictionary<string, (string QuestSig, long UntilMs)>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, long> _npcCircuitBreakerUntilMs =
+            new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         private static readonly Stopwatch _npcNoPendingSw = Stopwatch.StartNew();
 
         public string Name => "TownQuestTask";
@@ -297,15 +299,15 @@ namespace ForbiddenRitesSuite.Bot
 
             Vector2i myPos = LokiPoe.MyPosition;
 
+            if (_floatingNpcVisitHash != currentHash)
+            {
+                _floatingNpcVisitHash = currentHash;
+                _interactedFloatingNpcIdsThisVisit.Clear();
+            }
+
             // Act 2+ & Interlude Town Quest Handler (G2_town, G3_town, G4_town, P1_Town..P3_Town)
             if (!string.Equals(area.Id, "G1_town", StringComparison.OrdinalIgnoreCase))
             {
-                if (_floatingNpcVisitHash != currentHash)
-                {
-                    _floatingNpcVisitHash = currentHash;
-                    _interactedFloatingNpcIdsThisVisit.Clear();
-                }
-
                 var rawQuestTexts = Poe2CampaignSpeedrunRouter.GetActiveQuestTrackerTexts();
                 string currentQuestSig = rawQuestTexts != null && rawQuestTexts.Count > 0
                     ? string.Join("|", rawQuestTexts.OrderBy(t => t, StringComparer.Ordinal))
@@ -327,6 +329,13 @@ namespace ForbiddenRitesSuite.Bot
                     if (!area.IsHideoutArea && nName.Contains("Ange", StringComparison.OrdinalIgnoreCase) &&
                         !rawQuestTexts.Any(q => !q.Contains("Hideout", StringComparison.OrdinalIgnoreCase) &&
                                                 q.Contains("Ange", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return true;
+                    }
+                    // Always ignore optional Conquerors of Wraeclast league NPC (Varric/Varek) floating icon in campaign towns.
+                    // Even when "A Call to Arms" (ConquerorsAct1a) says "Speak to Varric to travel to the Forest Outpost",
+                    // NpcDialogTask ignores "Mission Map" and his lore topics, which otherwise causes an infinite dialog loop.
+                    if (!area.IsHideoutArea && IsOptionalConquerorsTownNpc(nName, npc.Metadata))
                     {
                         return true;
                     }
@@ -425,6 +434,9 @@ namespace ForbiddenRitesSuite.Bot
                             await Coroutine.Sleep(400);
                             return true;
                         }
+                        Log.WarnFormat("[TownQuestTask] Circuit-breaking repeated floating quest NPC '{0}' interaction at {1} (cooldown 60s).",
+                            questNpc.Name, questNpc.Position);
+                        NotifyNpcCircuitBreakerCooldown(questNpc.Name, npcCooldownNowMs, 60_000L);
                         _interactedFloatingNpcIdsThisVisit.Add(questNpc.Id);
                     }
 
@@ -456,6 +468,10 @@ namespace ForbiddenRitesSuite.Bot
                                 await Coroutine.Sleep(400);
                                 return true;
                             }
+                            Log.WarnFormat("[TownQuestTask] Circuit-breaking repeated Sekhema Asala interaction at {0} (cooldown 60s).",
+                                targetableAsala.Position);
+                            NotifyNpcCircuitBreakerCooldown("Asala", npcCooldownNowMs, 60_000L);
+                            _interactedFloatingNpcIdsThisVisit.Add(targetableAsala.Id);
                         }
                         else
                         {
@@ -554,6 +570,9 @@ namespace ForbiddenRitesSuite.Bot
                                         await Coroutine.Sleep(400);
                                         return true;
                                     }
+                                    Log.WarnFormat("[TownQuestTask] Circuit-breaking repeated quest turn-in NPC '{0}' interaction at {1} (cooldown 60s).",
+                                        turnInNpc.Name, turnInNpc.Position);
+                                    NotifyNpcCircuitBreakerCooldown(matchedNpcName, npcCooldownNowMs, 60_000L);
                                     _interactedFloatingNpcIdsThisVisit.Add(turnInNpc.Id);
                                 }
                         }
@@ -1513,8 +1532,16 @@ namespace ForbiddenRitesSuite.Bot
             var renly = FindActiveTownNpc("Renly");
             var una = FindActiveTownNpc("Una");
 
-            bool needRenly = !_visitedRenly && (questWantsRenly || (renly != null && renly.HasNpcFloatingIcon) || (!clearfellUnlocked && !hasForwardWaypoint));
-            bool needUna = !_visitedUna && ((una != null && una.HasNpcFloatingIcon) || (!clearfellUnlocked && !hasForwardWaypoint));
+            string g1QuestSig = questTexts.Count > 0
+                ? string.Join("|", questTexts.OrderBy(t => t, StringComparer.Ordinal))
+                : string.Empty;
+            long g1NpcCooldownNowMs = _npcNoPendingSw.ElapsedMilliseconds;
+
+            bool renlyOnCooldown = IsNpcOnNoPendingTopicsCooldown("Renly", renly?.HasNpcFloatingIcon ?? false, g1QuestSig, g1NpcCooldownNowMs);
+            bool unaOnCooldown = IsNpcOnNoPendingTopicsCooldown("Una", una?.HasNpcFloatingIcon ?? false, g1QuestSig, g1NpcCooldownNowMs);
+
+            bool needRenly = !_visitedRenly && !renlyOnCooldown && (questWantsRenly || (renly != null && renly.HasNpcFloatingIcon) || (!clearfellUnlocked && !hasForwardWaypoint));
+            bool needUna = !_visitedUna && !unaOnCooldown && ((una != null && una.HasNpcFloatingIcon) || (!clearfellUnlocked && !hasForwardWaypoint));
 
             // Step 0: Renly (Blacksmith) â€” only targetable phase entity (Id 22 at {260, 303})
             if (needRenly)
@@ -1526,6 +1553,15 @@ namespace ForbiddenRitesSuite.Bot
                     PlayerMoverManager.Current?.MoveTowards(targetPos);
                     await Coroutine.Sleep(50);
                     return true;
+                }
+
+                if (LoopWatchdog.RecordAction("G1TownNpc:Renly", targetPos.ToString(), maxRepeats: 3, windowSeconds: 15.0))
+                {
+                    Log.WarnFormat("[TownQuestTask] Circuit-breaking repeated Renly interaction at {0} (cooldown 60s).", targetPos);
+                    NotifyNpcCircuitBreakerCooldown("Renly", g1NpcCooldownNowMs, 60_000L);
+                    _visitedRenly = true;
+                    _atTargetSw.Reset();
+                    return false;
                 }
 
                 if (!_atTargetSw.IsRunning)
@@ -1565,6 +1601,15 @@ namespace ForbiddenRitesSuite.Bot
                     return true;
                 }
 
+                if (LoopWatchdog.RecordAction("G1TownNpc:Una", targetPos.ToString(), maxRepeats: 3, windowSeconds: 15.0))
+                {
+                    Log.WarnFormat("[TownQuestTask] Circuit-breaking repeated Una interaction at {0} (cooldown 60s).", targetPos);
+                    NotifyNpcCircuitBreakerCooldown("Una", g1NpcCooldownNowMs, 60_000L);
+                    _visitedUna = true;
+                    _atTargetSw.Reset();
+                    return false;
+                }
+
                 if (!_atTargetSw.IsRunning)
                     _atTargetSw.Start();
 
@@ -1600,6 +1645,9 @@ namespace ForbiddenRitesSuite.Bot
             // Also handle later Act 1 quest NPCs in G1_town (e.g. The Hooded One, Finn, Farrow, Leitis) with floating quest icons
             var g1QuestNpc = LokiPoe.ObjectManager.GetObjectsByType<Npc>()
                 .Where(n => n != null && n.IsValid && n.IsTargetable && n.HasNpcFloatingIcon &&
+                            !_interactedFloatingNpcIdsThisVisit.Contains(n.Id) &&
+                            !IsNpcOnNoPendingTopicsCooldown(n.Name ?? string.Empty, n.HasNpcFloatingIcon, g1QuestSig, g1NpcCooldownNowMs) &&
+                            !IsOptionalConquerorsTownNpc(n.Name, n.Metadata) &&
                             !(n.Name ?? string.Empty).Contains("Renly", StringComparison.OrdinalIgnoreCase) &&
                             !(n.Name ?? string.Empty).Contains("Una", StringComparison.OrdinalIgnoreCase))
                 .OrderBy(n => n.Distance)
@@ -1612,6 +1660,16 @@ namespace ForbiddenRitesSuite.Bot
                     await Coroutine.Sleep(50);
                     return true;
                 }
+                string g1NpcKey = NormalizeNpcKey(g1QuestNpc.Name ?? string.Empty);
+                if (LoopWatchdog.RecordAction($"G1TownNpc:{g1NpcKey}", g1QuestNpc.Position.ToString(), maxRepeats: 3, windowSeconds: 15.0))
+                {
+                    Log.WarnFormat("[TownQuestTask] Circuit-breaking repeated G1_town quest NPC '{0}' interaction at {1} (cooldown 60s).",
+                        g1QuestNpc.Name, g1QuestNpc.Position);
+                    NotifyNpcCircuitBreakerCooldown(g1QuestNpc.Name, g1NpcCooldownNowMs, 60_000L);
+                    _interactedFloatingNpcIdsThisVisit.Add(g1QuestNpc.Id);
+                    return false;
+                }
+                _interactedFloatingNpcIdsThisVisit.Add(g1QuestNpc.Id);
                 Log.InfoFormat("[TownQuestTask] Interacting with G1_town quest NPC '{0}'...", g1QuestNpc.Name);
                 await Coroutines.InteractWith(g1QuestNpc, false);
                 await Coroutine.Sleep(400);
@@ -1622,8 +1680,11 @@ namespace ForbiddenRitesSuite.Bot
             var targetNode = Poe2CampaignSpeedrunRouter.GetCurrentSpeedrunTarget();
             string bestWpAreaId = Poe2CampaignSpeedrunRouter.GetBestUnlockedWaypointAreaId(targetNode);
 
-            // If we have an unlocked forward waypoint (e.g. G1_4 Grelwood, G1_6 Grim Tangle, G1_7 Cemetery, etc.)
-            if (!string.IsNullOrEmpty(bestWpAreaId) && !bestWpAreaId.Equals("G1_town", StringComparison.OrdinalIgnoreCase))
+            // If we have an unlocked forward waypoint beyond Clearfell (e.g. G1_4 Grelwood, G1_6 Grim Tangle, G1_7 Cemetery, etc.)
+            // Note: do NOT loop TakeWaypoint:G1_2 from G1_town when Clearfell gate is right here in town!
+            if (!string.IsNullOrEmpty(bestWpAreaId) &&
+                !bestWpAreaId.Equals("G1_town", StringComparison.OrdinalIgnoreCase) &&
+                !bestWpAreaId.Equals("G1_2", StringComparison.OrdinalIgnoreCase))
             {
                 Log.InfoFormat("[TownQuestTask] Speedrun router selected target '{0}' (WP: {1}). Fast-traveling via Waypoint...",
                     targetNode.AreaName, bestWpAreaId);

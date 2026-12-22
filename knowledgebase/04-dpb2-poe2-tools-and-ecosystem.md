@@ -256,16 +256,33 @@ AOB Scan: "48 39 2D ?? ?? ?? ?? 0F 85"
 
 ---
 
-## 8. Multiboxing & Sandboxing: MultiABF
+## 8. Multiboxing & Ecosystem: MultiABF (`v1.0.69`) & AI Bot Forge (`ControlPanel2 v2.0.331.0`)
 
-- **Repository**: [github.com/firerister-ops/MultiABF-Releases](https://github.com/firerister-ops/MultiABF-Releases) | **Portal**: [https://aibotforge.pro/](https://aibotforge.pro/)
-- **Core Architecture**:
-  - Launches DPB2 against game PID (`--pid:<PID>`) with isolated configuration files (`--global_override:Profile_<N>.json`).
-  - Supports **Sandboxie Plus** (v1.18.4 / Core 5.73.4) and **Direct Mode** (standard Windows user accounts).
-  - Implements `HideSbieProcesses` and `HideHostProcess` to hide virtualization traces.
-  - Enforces per-profile SOCKS5 proxy routing to prevent IP clustering bans.
-  - Performance controls: window grid tiling, background FPS limiting (e.g. 15 FPS), CPU affinity allocation.
-  - Game update interlocks: blocks profile launches during official game patch downloads.
+- **Repository**: [github.com/firerister-ops/MultiABF-Releases](https://github.com/firerister-ops/MultiABF-Releases) | **Portal**: [https://aibotforge.pro/](https://aibotforge.pro/) | **Discord**: `https://discord.gg/TaUVDVVXDK`
+- **Verified Local Archives (2026-12-20)**:
+  - `MultiABF-1.0.60-win-x64.zip`: `125,784,478` bytes, SHA-256 `e9a4d82953e563b17e47dd49f479d49858be2cce1c0c5681b5149bf31ba9b431` (extracts single-file `MultiABF.exe` `v1.0.60.340`, `301,648,483` bytes, SHA-256 `8840714cd196a519a5a6d6c26a1e870e4361f8d4e36c9eb808967e4510a22c50`).
+  - `ControlPanel2-2.0.331.0-win-x64.zip`: `226,967,175` bytes, SHA-256 `88ebb2b1b5485fa7886614ef1353ae601445fc18a1188e35a64dc19dc464dda9` (self-hosted `.NET 10.0` + `ASP.NET Core` + `MahApps.Metro` WPF hybrid; embeds `DirectRuntime` `1.0.59` with 40 native modules).
+- **MultiABF Core Architecture (`v1.0.25+` Direct-Only)**:
+  - **Direct Mode Only**: Sandboxie Plus backend/installer was **removed in `v1.0.25`** (legacy Sandboxie profile data is left on disk but cannot run). Supports current Windows user (including Admin) or optional separate standard Windows user accounts (`SeparateUser`).
+  - **Per-Profile Isolation & Hardware Identity (`ID` / `ID!`)**: Launches DPB1/DPB2 against the managed game PID with private per-profile DPB copies/settings (`%LOCALAPPDATA%\MultiABF\data\profiles\<id>\dpb\`). Independent hardware/WMI/Vulkan/CPU/GPU/Storage identity channels fail gracefully to native values with a red `ID!` badge instead of blocking launch; full catalogs stay local (`identity-catalogs/<id>.json`).
+  - **Network & Proxy Library**: Built-in TXT/CSV SOCKS5 proxy importer, HTTP-over-SOCKS5 availability check, Windows Credential Manager password storage, and named account-to-proxy binding.
+  - **Performance & Multi-GPU**: Window wall grid with live previews and hotkeys (`Ctrl+Shift+F12` return, `Ctrl+Alt+Left/Right` cycle), per-profile resolution & FG/BG FPS caps (default `1600x900`, `30/10 FPS`), optional DX11/Vulkan background render suppression with static cached frame (`v1.0.57`, kept On while DPB is active; DX12 unsupported), VRAM-weighted GPU distribution (`v1.0.42`), and bounded pagefile auto-growth (`32–128 GiB`).
+  - **Updates & Diagnostics**: Signed background auto-updater (6h check, idle-only install with rollback), game-update interlock (running client blocks shared update; failed updater falls back to `--nopatch --nologo` with unchanged-file receipt), and redacted diagnostic ZIPs (4×64 KiB DPB log tails, max 80 entries, excludes paths/secrets/endpoints).
+  - **Known Local Quirks (`v1.0.60–v1.0.69`)**: Requires Admin elevation (`Win32 740` / `ERROR_ELEVATION_REQUIRED` otherwise); `cpuRatePercent: 50` quirk reported locally when **Limit CPU** is unchecked (workaround: set textbox to `100`); copied profiles do not carry over custom plugin DLLs or `BuildProfiles/*.json`; Direct slots keep dual `poe2_production_Config.ini` copies (`profiles\ABF_Direct_*\` and `direct-profiles\<slotIdNoDashes>\`).
+  - **Release Notes (`v1.0.61 → v1.0.69`)**:
+    - **`v1.0.61` (`2026-12-20`):** Requests Windows Admin rights on launch (`requireAdministrator`); logs panel privilege level + Win32 error in diagnostics.
+    - **`v1.0.62` (`2026-12-21`):** Added built-in **API** documentation & Local HTTP API (`http://127.0.0.1:17841/api/v1`, `X-MultiClient-Token`).
+    - **`v1.0.64` (`2026-12-21`):** Auto bug reports attach redacted DPB log from failed run.
+    - **`v1.0.65` (`2026-12-22`):** Auto-recovers when saved firmware source mismatches host (`identity_firmware_source_changed`).
+    - **`v1.0.66` (`2026-12-22`):** Retains redacted local SMBIOS baseline per Direct profile.
+    - **`v1.0.68` (`2026-12-22`):** Added built-in read-only local stdio MCP server (`--agent-mcp`, `multiabf_initialize`, `multiabf_profiles_list`, `multiabf_windows_list`; requires elevated host).
+    - **`v1.0.69` (`2026-12-22`):** DPB2 stop reports include `7475` stop reason, preceding heartbeat counters, and game/controller process states.
+- **ControlPanel2 & AI Bot Forge Ecosystem (`posc` / `PoeScope.*`)**:
+  - **Self-Hosted Worker Architecture**: Embeds `DirectRuntime` (`1.0.59`, `nativeProtocol: 8`, `sandboxieBackend: false`) and runs self-hosted workers via `--account-broker`, `--direct-user-worker`, and `--dpb-worker`.
+  - **Runtime Stack (`posc.deps.json`)**: `.NET 10.0` (`win-x64`), `Microsoft.AspNetCore.App`, `MahApps.Metro`, `Microsoft.Data.Sqlite` (`8.0.31`), `DotRecast.Core/Detour/Recast` (`2026.3.1`), `Iced` (`1.21.0` x86/x64 disassembler), and `PoeScope.{Api,Core,Items,Runtime,Transport}`.
+  - **PoE2 Mapping Stack (`MapBot2` / `MapRunner` Beta)**: Portal lists `MapBot2` + `Dpb2Adapter` + `CombatRoutine2` + `WASDPlayerMover` (boss-rush prototype). Dec 17, 2026 showcase (`youtu.be/P_-JLI0VvsE`, 8:50, *Decay CI • Whirling Blades • Dreamer's Wrath*) demonstrates 9 runs including T15 Waystones (`Crux of Nothingness`, `Stone/Iron/Copper Citadels`, `The Patriarch Halls`) and standard maps (`Bastille`, `Steaming Springs`, `Reservoir`, `Cenotes`).
+  - **Architectural Pattern Worth Studying (No PoE1 Porting)**: Dual-layer build/route schema (`ai-bot-forge.runtime/2` compiled snapshots + embedded `ai-bot-forge.configurator.v1` authoring profile) with per-stage weights, `statCaps`, `mana-budget` aura reservation solver, and quest DAG transport rules.
+  - **Operational Uptime Warning**: Firerister flags **`>12h` continuous uptime** as a major ban red flag.
 
 ---
 

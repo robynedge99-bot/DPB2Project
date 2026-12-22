@@ -526,5 +526,29 @@ namespace ForbiddenRitesMarketApp.Services
 
             return parts.Count > 0 ? string.Join(" | ", parts.Take(3)) : "Neutral";
         }
+
+        public async Task<JToken?> GetCharacterInfoAsync()
+        {
+            if (!await EnsureConnectedAsync().ConfigureAwait(false))
+                return null;
+            return await CallToolAsync("get_character", new { }).ConfigureAwait(false);
+        }
+
+        public async Task<JToken?> GetWeightedTradeLinkAsync(string slot, string? league = null)
+        {
+            if (string.IsNullOrWhiteSpace(slot) || !await EnsureConnectedAsync().ConfigureAwait(false))
+                return null;
+            object args = string.IsNullOrWhiteSpace(league)
+                ? new { slot = MapSlotToPob(slot) }
+                : new { slot = MapSlotToPob(slot), league };
+            return await CallToolAsync("weighted_trade_link", args).ConfigureAwait(false);
+        }
+
+        public async Task<JToken?> GetTreeSuggestionsAsync(int count = 5)
+        {
+            if (!await EnsureConnectedAsync().ConfigureAwait(false))
+                return null;
+            return await CallToolAsync("tree_suggest", new { count = Math.Clamp(count, 1, 20) }).ConfigureAwait(false);
+        }
     }
 }

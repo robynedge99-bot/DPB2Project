@@ -81,6 +81,70 @@ public class IncidentReportServiceTests : IDisposable
         Assert.Contains("Antigravity", diag.WhatNeedsToBeDone);
     }
 
+    [Fact]
+    public void WriteReport_RedactsSecretsPathsAndBoundsLogLines()
+    {
+        var svc = new IncidentReportService(_tempDir);
+        var lines = new List<string>();
+        for (int i = 0; i < 100; i++)
+            lines.Add($"[Info] line {i}");
+        lines.Add(@"POESESSID=abc123def456 socks5://alice:hunter2@1.2.3.4:1080 C:\Users\TestUser\Documents\POE");
+        lines.Add("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig");
+
+        var incident = new SupervisorIncident
+        {
+            Id = "inc_sec",
+            TimestampUtc = new DateTime(2026, 12, 20, 21, 0, 0, DateTimeKind.Utc),
+            Kind = IncidentKind.LogException,
+            Severity = IncidentSeverity.Error,
+            Summary = "Failed with token=mySecretToken",
+            ActionTaken = "SoftRestartBot",
+            RecentLogLines = lines
+        };
+
+        var paths = svc.WriteReport(incident);
+        string md = File.ReadAllText(paths.MarkdownPath);
+        string json = File.ReadAllText(paths.JsonPath);
+
+        Assert.DoesNotContain("abc123def456", md);
+        Assert.DoesNotContain("hunter2", md);
+        Assert.DoesNotContain("eyJhbGciOiJIUzI1NiJ9", md);
+        Assert.DoesNotContain("mySecretToken", md);
+        Assert.DoesNotContain(@"C:\Users\TestUser", md);
+        Assert.Contains("%USERPROFILE%", md);
+        Assert.Contains("[truncated:", md);
+        Assert.DoesNotContain("abc123def456", json);
+        Assert.DoesNotContain("mySecretToken", json);
+    }
+
+    [Fact]
+    public void PruneOldReports_EnforcesCountAndAgeRetention()
+    {
+        var svc = new IncidentReportService(_tempDir);
+        for (int i = 0; i < 4; i++)
+        {
+            var inc = new SupervisorIncident
+            {
+                Id = $"r{i}",
+                TimestampUtc = DateTime.UtcNow.AddMinutes(-i),
+                Kind = IncidentKind.LogException,
+                Severity = IncidentSeverity.Warning,
+                Summary = $"Incident {i}",
+                ActionTaken = "SoftRestartBot"
+            };
+            svc.WriteReport(inc);
+        }
+
+        // Backdate the oldest pair beyond retention window
+        var oldFiles = Directory.GetFiles(_tempDir, "*_r3.*");
+        foreach (var f in oldFiles)
+            File.SetLastWriteTimeUtc(f, DateTime.UtcNow.AddDays(-10));
+
+        int deleted = svc.PruneOldReports(maxIncidents: 2, maxAgeDays: 7);
+        Assert.Equal(4, deleted); // 2 over count + 2 expired (r2 + r3)
+        Assert.Equal(4, Directory.GetFiles(_tempDir, "incident_*.*").Length); // 2 pairs kept (r0 + r1)
+    }
+
     public void Dispose()
     {
         try { Directory.Delete(_tempDir, true); } catch { }

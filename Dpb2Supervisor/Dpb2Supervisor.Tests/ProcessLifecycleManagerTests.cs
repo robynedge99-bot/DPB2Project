@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Dpb2Supervisor.App.Services;
 using Dpb2Supervisor.Core.Lifecycle;
 using Dpb2Supervisor.Core.Models;
 using Xunit;
@@ -110,5 +111,46 @@ public class ProcessLifecycleManagerTests
         Assert.Equal(2, procs.Calls.Count);
         Assert.Equal("Stop:DreamPoeBot", procs.Calls[0]);
         Assert.Equal("Stop:PathOfExile", procs.Calls[1]);
+    }
+
+    [Fact]
+    public void SupervisorConfigValidator_Checks_AttachDelay_And_MaxDailyPlayHours()
+    {
+        var cfg = new SupervisorConfig { Poe2ToDpb2AttachDelaySeconds = 25 };
+        Assert.True(SupervisorConfigValidator.Validate(cfg, out var okErrors));
+        Assert.Empty(okErrors);
+
+        cfg.Poe2ToDpb2AttachDelaySeconds = 121;
+        cfg.PlaySchedule.MaxDailyPlayHours = 25;
+        Assert.False(SupervisorConfigValidator.Validate(cfg, out var badErrors));
+        Assert.Contains(badErrors, e => e.Contains("Poe2ToDpb2AttachDelaySeconds"));
+        Assert.Contains(badErrors, e => e.Contains("MaxDailyPlayHours"));
+    }
+
+    [Fact]
+    public void MatchesNormalizedPath_Ignores_Foreign_Or_Inaccessible_MultiAbf_Instances()
+    {
+        Assert.False(WindowsProcessRunner.MatchesNormalizedPath(null, @"C:\Games\DPB2_Live\DreamPoeBot.exe"));
+        Assert.False(WindowsProcessRunner.MatchesNormalizedPath("", @"C:\Games\DPB2_Live\DreamPoeBot.exe"));
+        Assert.False(WindowsProcessRunner.MatchesNormalizedPath(@"C:\Tools\TradeMule\DreamPoeBot.exe", @"C:\Games\DPB2_Live\DreamPoeBot.exe"));
+        Assert.True(WindowsProcessRunner.MatchesNormalizedPath(@"c:\games\dpb2_live\DreamPoeBot.exe", @"C:\Games\DPB2_Live\DreamPoeBot.exe"));
+        Assert.True(WindowsProcessRunner.MatchesNormalizedPath(null, null));
+    }
+
+    [Fact]
+    public void ShouldIgnoreProcessForPathMatch_Excludes_MultiAbf_Parent_Even_On_Same_ExePath()
+    {
+        const string sharedPoeExe = @"C:\Games\Path of Exile 2\PathOfExile.exe";
+        Assert.True(WindowsProcessRunner.IsExcludedParentProcessName("MultiABF"));
+        Assert.True(WindowsProcessRunner.IsExcludedParentProcessName("MultiABF.exe"));
+        Assert.False(WindowsProcessRunner.IsExcludedParentProcessName("explorer"));
+
+        // Same exe path, launched by MultiABF -> IGNORE (never treat as main PoE2 or kill it!)
+        Assert.True(WindowsProcessRunner.ShouldIgnoreProcessForPathMatch(sharedPoeExe, sharedPoeExe, "MultiABF", isOwnedPid: false));
+        Assert.True(WindowsProcessRunner.ShouldIgnoreProcessForPathMatch(sharedPoeExe, sharedPoeExe, "MultiABF.exe", isOwnedPid: false));
+
+        // Same exe path, launched by explorer or Supervisor -> MATCH
+        Assert.False(WindowsProcessRunner.ShouldIgnoreProcessForPathMatch(sharedPoeExe, sharedPoeExe, "explorer", isOwnedPid: false));
+        Assert.False(WindowsProcessRunner.ShouldIgnoreProcessForPathMatch(null, sharedPoeExe, null, isOwnedPid: true));
     }
 }

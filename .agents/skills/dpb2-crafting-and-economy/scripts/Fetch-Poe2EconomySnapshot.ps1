@@ -1,9 +1,13 @@
 param(
-    [string]$League = "Forbidden Rites",
-    [string]$OutputPath = "<WORKSPACE_ROOT>\evidence\poe2-live-economy-snapshot.json"
+    [string]$League = "Conquerors of Wraeclast",
+    [string]$OutputPath = ""
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($OutputPath)) {
+    $ScriptRepoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)))
+    $OutputPath = Join-Path $ScriptRepoRoot "evidence\poe2-live-economy-snapshot.json"
+}
 $headers = @{ "User-Agent" = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DPB2Studio/1.0" }
 $encodedLeague = [uri]::EscapeDataString($League)
 

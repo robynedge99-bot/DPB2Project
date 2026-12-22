@@ -15,6 +15,21 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: R1 Boundary Scan (SourceOnly)
+        shell: pwsh
+        run: ./scripts/Test-R1Boundary.ps1 -SourceOnly
+      - name: PowerShell Script AST & Watch-Dpb2Session Tests
+        shell: pwsh
+        run: |
+          ./scripts/Test-WatchDpb2Session.ps1
+          $psFiles = Get-ChildItem -Path scripts,.agents/skills -Recurse -Filter *.ps1 -File
+          $errs = 0
+          foreach ($f in $psFiles) {
+            $e = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$e)
+            if ($e -and $e.Count -gt 0) { Write-Host "::error file=$($f.FullName)::$($e.Count) AST errors"; $errs++ }
+          }
+          if ($errs -gt 0) { exit 1 }
       - name: Build Dpb2Supervisor (Release)
         run: dotnet build Dpb2Supervisor\Dpb2Supervisor.App\Dpb2Supervisor.App.csproj -c Release
       - name: Run Dpb2Supervisor Unit Tests

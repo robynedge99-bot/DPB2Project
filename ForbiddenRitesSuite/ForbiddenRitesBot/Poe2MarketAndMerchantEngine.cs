@@ -2735,8 +2735,14 @@ namespace ForbiddenRitesSuite.Bot
                 handler.CookieContainer.Add(new Uri("https://www.pathofexile.com"), new Cookie("POESESSID", sessId.Trim()));
 
                 using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
-                client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+                client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
                 client.DefaultRequestHeaders.Add("X-Requested-With", "XMLHttpRequest");
+                client.DefaultRequestHeaders.Referrer = new Uri("https://www.pathofexile.com/trade2/search/poe2/");
+                string cfClearance = Environment.GetEnvironmentVariable("POE2_CF_CLEARANCE");
+                if (!string.IsNullOrWhiteSpace(cfClearance))
+                {
+                    handler.CookieContainer.Add(new Uri("https://www.pathofexile.com"), new Cookie("cf_clearance", cfClearance.Trim()));
+                }
 
                 string payload = JsonConvert.SerializeObject(new { token = hideoutToken });
                 using var content = new StringContent(payload, Encoding.UTF8, "application/json");

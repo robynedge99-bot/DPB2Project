@@ -13,7 +13,7 @@
 | `LokiPoe.ObjectManager` | `ObjectManager` | Entity table access (`Objects`, `GetObjectsByType<T>()`, `GetObjectById(int)`, `GetObjectsByName(string)`). |
 | `LokiPoe.InGameState` | `InGameState` | Root wrapper for all `191` in-game HUD and UI panels (`SkillBarHud`, `InventoryUi`, `StashUi`, `GuildStashUi`, `AtlasUi`, `CurrencyExchangeUi`, `WorldUi`, `ChatPanel`, etc.). |
 | `LokiPoe.ProcessHookManager` | `ProcessHookManager` | Input session manager (`Enable()`, `Disable()`, `IsEnabled`). Required before sending skill/movement/mouse/key inputs. |
-| `LokiPoe.Input` | `Input` | Low-level input state (`ReleaseAllKeys()`, `SimulateKeyEvent(...)`). |
+| `LokiPoe.Input` | `Input` | Low-level input state (`SimulateKeyEvent(...)`; for cleanup call `LokiPoe.ProcessHookManager.ClearAllKeyStates()`). |
 
 ---
 

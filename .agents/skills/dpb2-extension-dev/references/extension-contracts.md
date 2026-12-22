@@ -74,7 +74,7 @@ namespace MyDpb2Extensions
             try { loop?.Dispose(); }
             finally
             {
-                LokiPoe.Input.ReleaseAllKeys();
+                LokiPoe.ProcessHookManager.ClearAllKeyStates();
                 LokiPoe.ProcessHookManager.Disable();
                 foreach (var plugin in PluginManager.EnabledPlugins)
                     (plugin as IStartStopEvents)?.Stop();

@@ -93,11 +93,9 @@ foreach ($proj in $projects) {
         if (-not (Test-Path $builtDll)) {
             $builtDll = Join-Path $projDir "bin\$projName.dll"
         }
-        $legacyExtractedPlugins = "$ScriptRepoRoot\extracted\DPB2_0.4.5.104\Plugins"
         $destBases = @()
         if (Test-Path $LivePluginsDirectory) { $destBases += $LivePluginsDirectory }
         if ((Test-Path $ExtractedPluginsDirectory) -and ($destBases -notcontains $ExtractedPluginsDirectory)) { $destBases += $ExtractedPluginsDirectory }
-        if ((Test-Path $legacyExtractedPlugins) -and ($destBases -notcontains $legacyExtractedPlugins)) { $destBases += $legacyExtractedPlugins }
 
         if ((Test-Path $builtDll) -and ($destBases.Count -gt 0)) {
             foreach ($destBase in $destBases) {
@@ -138,11 +136,9 @@ foreach ($proj in $projects) {
         }
         Write-Host "   -> $outDll" -ForegroundColor Green
 
-        $legacyExtractedPlugins = "$ScriptRepoRoot\extracted\DPB2_0.4.5.104\Plugins"
         $destBases = @()
         if (Test-Path $LivePluginsDirectory) { $destBases += $LivePluginsDirectory }
         if ((Test-Path $ExtractedPluginsDirectory) -and ($destBases -notcontains $ExtractedPluginsDirectory)) { $destBases += $ExtractedPluginsDirectory }
-        if ((Test-Path $legacyExtractedPlugins) -and ($destBases -notcontains $legacyExtractedPlugins)) { $destBases += $legacyExtractedPlugins }
         if ((Test-Path $outDll) -and ($destBases.Count -gt 0)) {
             foreach ($destBase in $destBases) {
                 $targetDest = Join-Path $destBase $projName

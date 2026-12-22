@@ -262,7 +262,12 @@ Invoke-Gate "Test ForbiddenRitesMarketApp.Tests (xUnit Release)" {
     if (-not (Test-Path $mktTestProj -PathType Leaf)) {
         throw "Missing xUnit test project: $mktTestProj"
     }
-    & dotnet test $mktTestProj -c Release
+    $mktArgs = @("test", $mktTestProj, "-c", "Release")
+    if ($NoDeploy -and -not [string]::IsNullOrWhiteSpace($noDeployStageRoot)) {
+        $mktOutDir = Join-Path $noDeployStageRoot "ForbiddenRitesMarketApp.Tests\"
+        $mktArgs += "-p:OutDir=$mktOutDir"
+    }
+    & dotnet @mktArgs
 }
 
 # Gate 6: EmpiricalTests

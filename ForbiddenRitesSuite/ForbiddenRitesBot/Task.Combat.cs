@@ -33,10 +33,12 @@ using ForbiddenRitesSuite.Routine;
 
 namespace ForbiddenRitesSuite.Bot
 {
-    internal static class BlockedDoorTracker
+    public static class BlockedDoorTracker
     {
         private static readonly object SyncRoot = new object();
         private static readonly HashSet<int> BlockedIds = new HashSet<int>();
+        private static readonly Dictionary<int, (Stopwatch Sw, long CooldownMs)> CooledDownIds =
+            new Dictionary<int, (Stopwatch Sw, long CooldownMs)>();
         private static uint _lastAreaHash;
 
         public static void SyncAreaHash(uint areaHash)
@@ -47,6 +49,7 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     _lastAreaHash = areaHash;
                     BlockedIds.Clear();
+                    CooledDownIds.Clear();
                 }
             }
         }
@@ -55,27 +58,72 @@ namespace ForbiddenRitesSuite.Bot
         {
             if (doorId <= 0) return;
             lock (SyncRoot)
+            {
+                CooledDownIds.Remove(doorId);
                 BlockedIds.Add(doorId);
+            }
+        }
+
+        public static void MarkBlockedWithCooldown(int doorId, long cooldownMs)
+        {
+            if (doorId <= 0 || cooldownMs <= 0) return;
+            lock (SyncRoot)
+            {
+                if (BlockedIds.Contains(doorId))
+                    return;
+                CooledDownIds[doorId] = (Stopwatch.StartNew(), cooldownMs);
+            }
         }
 
         public static void MarkUnblocked(int doorId)
         {
             if (doorId <= 0) return;
             lock (SyncRoot)
+            {
                 BlockedIds.Remove(doorId);
+                CooledDownIds.Remove(doorId);
+            }
         }
 
         public static bool Contains(int doorId)
         {
             if (doorId <= 0) return false;
             lock (SyncRoot)
-                return BlockedIds.Contains(doorId);
+            {
+                if (BlockedIds.Contains(doorId))
+                    return true;
+                if (CooledDownIds.TryGetValue(doorId, out var entry))
+                {
+                    if (entry.Sw != null && entry.Sw.ElapsedMilliseconds < entry.CooldownMs)
+                        return true;
+                    CooledDownIds.Remove(doorId);
+                }
+                return false;
+            }
         }
 
         public static void Clear()
         {
             lock (SyncRoot)
+            {
                 BlockedIds.Clear();
+                CooledDownIds.Clear();
+            }
+        }
+
+        public static bool IsDoorOrGateLike(string name, string metadata)
+        {
+            string n = name ?? string.Empty;
+            string m = metadata ?? string.Empty;
+            return n.Contains("Door", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("Door", StringComparison.OrdinalIgnoreCase) ||
+                   n.Contains("Gate", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("Gate", StringComparison.OrdinalIgnoreCase) ||
+                   n.Contains("Memorial Gate", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("MemorialGate", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("GraveyardArenaDoor", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("BeastArenaDoor", StringComparison.OrdinalIgnoreCase) ||
+                   n.Contains("Loose Membrane", StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -118,6 +166,8 @@ namespace ForbiddenRitesSuite.Bot
             "ForceField",
             "MemorialGate",
             "Memorial Gate",
+            "GraveyardArenaDoor",
+            "GraveyardArenaDoorBlocker",
             "StageBlocking",
             "CryptSecretDoor",
             "LockedDoor",

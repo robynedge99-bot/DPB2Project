@@ -7,10 +7,14 @@ param(
     [switch]$CheckUpstreamRepos,
     [string]$ValidateCli,
     [switch]$AuditKnowledgebaseUrls,
-    [string]$KnowledgebasePath = "<WORKSPACE_ROOT>\knowledgebase\04-dpb2-poe2-tools-and-ecosystem.md"
+    [string]$KnowledgebasePath = ""
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($KnowledgebasePath)) {
+    $ScriptRepoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)))
+    $KnowledgebasePath = Join-Path $ScriptRepoRoot "knowledgebase\04-dpb2-poe2-tools-and-ecosystem.md"
+}
 
 # Complete 27 official CLI arguments from Help/CommandLineArguments.txt
 $ValidCliSpecs = @{
@@ -46,7 +50,6 @@ $ValidCliSpecs = @{
 $TrackedGitHubRepos = @(
     @{ Repo = "rushtothesun/DPBMcpEval";          Role = "DPB2 In-Process MCP JSON-RPC Bridge" },
     @{ Repo = "yuridevx/csharp-dll-mcp";          Role = ".NET Assembly Metadata MCP Server" },
-    @{ Repo = "MMMJR/MP2-Bot-DPB-POE2-";          Role = "Open-Source DPB2 Modular Bot" },
     @{ Repo = "Sikaka/POE2Radar";                 Role = "PoE2 Read-Only Direct2D Radar & Offset Probe Suite" },
     @{ Repo = "Gordin/GameHelper2";               Role = "PoE2 Out-of-Process ImGui Overlay" },
     @{ Repo = "jchantrell/exiledb";               Role = "PoE2 GGPK / .datc64 to SQLite Extractor" },

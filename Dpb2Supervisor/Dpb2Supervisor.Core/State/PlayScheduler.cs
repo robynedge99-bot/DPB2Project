@@ -194,6 +194,41 @@ public sealed class PlayScheduler
         if (break2End <= break2Start) break2End = break2Start.AddMinutes(40);
         if (sleep <= break2End.AddMinutes(30)) sleep = break2End.AddMinutes(_random.Next(120, 180));
 
+        // Enforce optional daily active Playing cap by expanding break windows evenly,
+        // preserving wake time, sleep time (including extended post-midnight end), and non-:00 seconds.
+        if (_config.MaxDailyPlayHours > 0)
+        {
+            var maxPlay = TimeSpan.FromHours(Math.Min(24.0, _config.MaxDailyPlayHours));
+            var totalPlay = (break1Start - wake) + (break2Start - break1End) + (sleep - break2End);
+            if (totalPlay > maxPlay)
+            {
+                var excess = totalPlay - maxPlay;
+                var extraPerBreak = TimeSpan.FromTicks(excess.Ticks / 2);
+                var halfPlayShift = TimeSpan.FromTicks(extraPerBreak.Ticks / 2);
+
+                var newBreak1Start = break1Start - halfPlayShift;
+                var newBreak1End = newBreak1Start + (break1End - break1Start) + extraPerBreak;
+                var newBreak2Start = break2Start - halfPlayShift;
+                var newBreak2End = newBreak2Start + (break2End - break2Start) + (excess - extraPerBreak);
+
+                // Keep seconds non-:00 after integer division
+                if (newBreak1Start.Second == 0) newBreak1Start = newBreak1Start.AddSeconds(17);
+                if (newBreak1End.Second == 0) newBreak1End = newBreak1End.AddSeconds(23);
+                if (newBreak2Start.Second == 0) newBreak2Start = newBreak2Start.AddSeconds(19);
+                if (newBreak2End.Second == 0) newBreak2End = newBreak2End.AddSeconds(29);
+
+                // Guard against degenerate overlap when cap is very small
+                if (newBreak1Start > wake && newBreak1End > newBreak1Start &&
+                    newBreak2Start > newBreak1End && newBreak2End > newBreak2Start && sleep > newBreak2End)
+                {
+                    break1Start = newBreak1Start;
+                    break1End = newBreak1End;
+                    break2Start = newBreak2Start;
+                    break2End = newBreak2End;
+                }
+            }
+        }
+
         var schedule = new List<(PlayScheduleState State, DateTimeOffset Start, DateTimeOffset End)>
         {
             (PlayScheduleState.Playing, wake, break1Start),

@@ -44,11 +44,16 @@ namespace ForbiddenRitesMarketApp.Services
             "Ritual",
             "Delirium",
             "Breach",
-            "Essences"
+            "Essences",
+            "Abyss",
+            "Expedition",
+            "UncutGems",
+            "Idols"
         };
 
         private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(12) };
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, FlipTarget> _baselines = new(StringComparer.OrdinalIgnoreCase);
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _lastEtags = new(StringComparer.OrdinalIgnoreCase);
 
         public IReadOnlyDictionary<string, FlipTarget> Baselines => _baselines;
         public DateTime LastBaselineRefreshUtc { get; private set; } = DateTime.MinValue;
@@ -91,9 +96,7 @@ namespace ForbiddenRitesMarketApp.Services
             string encodedLeague = Uri.EscapeDataString(league);
             string[] candidateUrls =
             {
-                $"https://poe2scout.com/api/poe2/uniques?league={encodedLeague}",
-                $"https://api.poe2scout.com/api/poe2/uniques?league={encodedLeague}",
-                $"https://api.poe2scout.com/items/unique/accessory?page=1&perPage=50&league={encodedLeague}"
+                $"https://api.poe2scout.com/poe2/Leagues/{encodedLeague}/Items"
             };
 
             foreach (string url in candidateUrls)
@@ -102,8 +105,13 @@ namespace ForbiddenRitesMarketApp.Services
                 {
                     using var req = new HttpRequestMessage(HttpMethod.Get, url);
                     req.Headers.UserAgent.ParseAdd("ForbiddenRitesMarketApp/1.0");
+                    if (_lastEtags.TryGetValue(url, out string etag) && !string.IsNullOrWhiteSpace(etag))
+                        req.Headers.TryAddWithoutValidation("If-None-Match", etag);
                     using var resp = await _http.SendAsync(req, ct);
+                    if (resp.StatusCode == System.Net.HttpStatusCode.NotModified) break;
                     if (!resp.IsSuccessStatusCode) continue;
+                    if (resp.Headers.ETag != null)
+                        _lastEtags[url] = resp.Headers.ETag.ToString();
 
                     string body = await resp.Content.ReadAsStringAsync(ct);
                     if (string.IsNullOrWhiteSpace(body) || body.TrimStart().StartsWith("<")) continue;
@@ -232,8 +240,13 @@ namespace ForbiddenRitesMarketApp.Services
                     string url = $"https://poe.ninja/poe2/api/economy/exchange/current/overview?league={encodedLeague}&type={cat}";
                     using var req = new HttpRequestMessage(HttpMethod.Get, url);
                     req.Headers.UserAgent.ParseAdd("ForbiddenRitesMarketApp/1.0");
+                    if (_lastEtags.TryGetValue(url, out string etag) && !string.IsNullOrWhiteSpace(etag))
+                        req.Headers.TryAddWithoutValidation("If-None-Match", etag);
                     using var resp = await _http.SendAsync(req, ct);
+                    if (resp.StatusCode == System.Net.HttpStatusCode.NotModified) break;
                     if (!resp.IsSuccessStatusCode) continue;
+                    if (resp.Headers.ETag != null)
+                        _lastEtags[url] = resp.Headers.ETag.ToString();
 
                     string body = await resp.Content.ReadAsStringAsync(ct);
                     var root = JObject.Parse(body);

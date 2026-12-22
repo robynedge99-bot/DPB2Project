@@ -164,24 +164,51 @@ namespace ForbiddenRitesSuite.Bot
             AddTimed(new ResurrectionTask());
             AddTimed(new FlaskAndDefenseTask());
             AddTimed(new TradeSellerTask());
-            AddTimed(new AutoAllocatePassivesTask());
-            AddTimed(new AutoBindSkillBarTask());
-            AddTimed(new EngraveUncutGemTask());
-            AddTimed(new NpcDialogTask());
-            AddTimed(new AutoIdentifyAndEquipTask());
-            AddTimed(new TownVendorAndStashTask());
-            AddTimed(new TownQuestTask());
-            AddTimed(new VaalTempleTask());
-            AddTimed(new EndgameHubUnlockTask());
-            AddTimed(new ConquerorsStrongholdTask());
-            AddTimed(new CombatTask());
-            AddTimed(new MapDeviceTask());
-            AddTimed(new EndgameMapTask());
-            AddTimed(new TrialOfChaosTask());
-            AddTimed(new SekhemasTrialTask());
-            AddTimed(new ExpeditionRuneshapeTask());
-            AddTimed(new LootAndInteractTask());
-            AddTimed(new ZoneExplorerTask());
+            var opMode = ForbiddenRitesSettings.Instance.BotOperatingMode;
+            if (opMode == BotOperatingMode.HideoutTradeOnly)
+            {
+                AddTimed(new TownVendorAndStashTask());
+                Log.Info("[ForbiddenRitesBot] OperatingMode=HideoutTradeOnly (mapping/campaign/combat tasks bypassed).");
+            }
+            else if (opMode == BotOperatingMode.PartyFollowLeader)
+            {
+                AddTimed(new AutoAllocatePassivesTask());
+                AddTimed(new AutoBindSkillBarTask());
+                AddTimed(new EngraveUncutGemTask());
+                AddTimed(new NpcDialogTask());
+                AddTimed(new AutoIdentifyAndEquipTask());
+                AddTimed(new PartyFollowTask());
+                if (ForbiddenRitesSettings.Instance.EnableCombat)
+                    AddTimed(new CombatTask());
+                if (ForbiddenRitesSettings.Instance.FollowLootEnabled)
+                    AddTimed(new LootAndInteractTask());
+                Log.InfoFormat("[ForbiddenRitesBot] OperatingMode=PartyFollowLeader (Leader='{0}', FollowDist={1}, Combat={2}, Loot={3}, Upgrades=True, Quests=True, TownTasks=Off).",
+                    ForbiddenRitesSettings.Instance.PartyLeaderCharacterName,
+                    ForbiddenRitesSettings.Instance.FollowDistance,
+                    ForbiddenRitesSettings.Instance.EnableCombat,
+                    ForbiddenRitesSettings.Instance.FollowLootEnabled);
+            }
+            else
+            {
+                AddTimed(new AutoAllocatePassivesTask());
+                AddTimed(new AutoBindSkillBarTask());
+                AddTimed(new EngraveUncutGemTask());
+                AddTimed(new NpcDialogTask());
+                AddTimed(new AutoIdentifyAndEquipTask());
+                AddTimed(new TownVendorAndStashTask());
+                AddTimed(new TownQuestTask());
+                AddTimed(new VaalTempleTask());
+                AddTimed(new EndgameHubUnlockTask());
+                AddTimed(new ConquerorsStrongholdTask());
+                AddTimed(new CombatTask());
+                AddTimed(new MapDeviceTask());
+                AddTimed(new EndgameMapTask());
+                AddTimed(new TrialOfChaosTask());
+                AddTimed(new SekhemasTrialTask());
+                AddTimed(new ExpeditionRuneshapeTask());
+                AddTimed(new LootAndInteractTask());
+                AddTimed(new ZoneExplorerTask());
+            }
             _taskManager.Freeze();
 
             BotManager.MsBetweenTicks = 30;
@@ -227,7 +254,8 @@ namespace ForbiddenRitesSuite.Bot
             TownVendorAndStashTask.ClearPendingVendorDialog();
             Poe2CampaignSpeedrunRouter.Reset();
             try { Poe2BuildProfileEngine.GetActiveProfile(ForbiddenRitesSettings.Instance); } catch { }
-            MarketBridgeService.Start();
+            if (ForbiddenRitesSettings.Instance.MarketBridgePort > 0)
+                MarketBridgeService.Start(ForbiddenRitesSettings.Instance.MarketBridgePort);
             foreach (IPlugin plugin in PluginManager.EnabledPlugins)
                 (plugin as IStartStopEvents)?.Start();
             RoutineManager.Current?.Start();
@@ -513,12 +541,91 @@ namespace ForbiddenRitesSuite.Bot
 
                     if (LoopWatchdog.ConsumePendingCheckpointRespawn() && LokiPoe.ProcessHookManager.IsEnabled)
                     {
-                        LokiPoe.ProcessHookManager.ClearAllKeyStates();
-                        UiEscapeGuard.SuppressDismissForSeconds(3.0);
-                        var res = LokiPoe.EscapeState.RespawnAtCheckpoint(250);
-                        Log.WarnFormat("[ForbiddenRitesBot] Executed queued Escape -> RespawnAtCheckpoint(250) -> {0}.", res);
-                        await Coroutine.Sleep(1500);
-                        continue;
+                        if (ForbiddenRitesSettings.Instance.BotOperatingMode == BotOperatingMode.PartyFollowLeader &&
+                            PartyFollowTask.IsWaitingForLeaderOrInvite)
+                        {
+                            Log.Debug("[ForbiddenRitesBot] Suppressed LoopWatchdog checkpoint respawn while PartyFollowTask is waiting for leader/invite.");
+                        }
+                        else
+                        {
+                            var prePos = LokiPoe.Me != null ? LokiPoe.Me.Position : Vector2i.Zero;
+                            uint preHash = 0;
+                            try { preHash = LokiPoe.LocalData.AreaHash; } catch { }
+                            LokiPoe.ProcessHookManager.ClearAllKeyStates();
+                            UiEscapeGuard.SuppressDismissForSeconds(3.0);
+                            var res = LokiPoe.EscapeState.RespawnAtCheckpoint(250);
+                            Log.WarnFormat("[ForbiddenRitesBot] Executed queued Escape -> RespawnAtCheckpoint(250) -> {0} (prePos={1}).", res, prePos);
+                            await Coroutine.Sleep(1500);
+
+                            var postPos = LokiPoe.Me != null ? LokiPoe.Me.Position : prePos;
+                            uint postHash = preHash;
+                            try { postHash = LokiPoe.LocalData.AreaHash; } catch { }
+                            bool postWalkable = true;
+                            try { postWalkable = ExilePather.IsWalkable(postPos); } catch { }
+                            var curArea = LokiPoe.CurrentWorldArea;
+                            bool inEndgameMap = curArea != null && !curArea.IsTown && !curArea.IsHideoutArea && curArea.IsMap;
+                            if (LoopWatchdog.ShouldEscalateStallAfterCheckpointRespawn(prePos, postPos, preHash, postHash, postWalkable, inEndgameMap))
+                            {
+                                string curAreaId = curArea?.Id ?? string.Empty;
+                                string exitTown = curAreaId.StartsWith("G6_", StringComparison.OrdinalIgnoreCase) ? "G6_town"
+                                    : curAreaId.StartsWith("G5_", StringComparison.OrdinalIgnoreCase) ? "G5_town"
+                                    : curAreaId.StartsWith("G4_", StringComparison.OrdinalIgnoreCase) ? "G4_town"
+                                    : curAreaId.StartsWith("G3_", StringComparison.OrdinalIgnoreCase) ? "G3_town"
+                                    : curAreaId.StartsWith("G2_", StringComparison.OrdinalIgnoreCase) ? "G2_town"
+                                    : curAreaId.StartsWith("P3_", StringComparison.OrdinalIgnoreCase) ? "P3_Town"
+                                    : curAreaId.StartsWith("P2_", StringComparison.OrdinalIgnoreCase) ? "P2_Town"
+                                    : curAreaId.StartsWith("P1_", StringComparison.OrdinalIgnoreCase) ? "P1_Town"
+                                    : "G1_town";
+                                Log.WarnFormat("[ForbiddenRitesBot] RespawnAtCheckpoint(250) was a no-op / still unwalkable (pos={0}->{1}, walkable={2}, area={3}). Trying explicit multi-monitor Game Menu RESPAWN AT CHECKPOINT click...",
+                                    prePos, postPos, postWalkable, curAreaId);
+
+                                try
+                                {
+                                    LokiPoe.ProcessHookManager.ClearAllKeyStates();
+                                    UiEscapeGuard.SuppressDismissForSeconds(3.0);
+                                    if (LokiPoe.EscapeState.ActivateEscapeState())
+                                    {
+                                        await Coroutine.Sleep(350);
+                                        var cr = LokiPoe.ClientWindowInfo.Client;
+                                        int cw = cr.Right - cr.Left;
+                                        int ch = cr.Bottom - cr.Top;
+                                        // DPB2 MouseManager operates in client-relative coords (0..cw, 0..ch) even on secondary monitors.
+                                        int cx = cw / 2;
+                                        int cy = (int)(ch * 0.384f);
+                                        MouseManager.SetMousePosition(new Vector2i(cx, cy), false);
+                                        await Coroutine.Sleep(60);
+                                        MouseManager.ClickLMB(cx, cy);
+                                        Log.WarnFormat("[ForbiddenRitesBot] Clicked Game Menu RESPAWN AT CHECKPOINT at client-relative ({0}, {1}) [size={2}x{3}].",
+                                            cx, cy, cw, ch);
+                                        await Coroutine.Sleep(1500);
+                                    }
+                                }
+                                catch (Exception escEx)
+                                {
+                                    Log.DebugFormat("[ForbiddenRitesBot] Explicit RespawnAtCheckpoint click exception: {0}", escEx.Message);
+                                }
+
+                                var afterExplicitPos = LokiPoe.Me != null ? LokiPoe.Me.Position : postPos;
+                                uint afterExplicitHash = postHash;
+                                try { afterExplicitHash = LokiPoe.LocalData.AreaHash; } catch { }
+                                bool afterExplicitWalkable = true;
+                                try { afterExplicitWalkable = ExilePather.IsWalkable(afterExplicitPos); } catch { }
+
+                                if (LoopWatchdog.ShouldEscalateStallAfterCheckpointRespawn(prePos, afterExplicitPos, preHash, afterExplicitHash, afterExplicitWalkable, inEndgameMap))
+                                {
+                                    Log.WarnFormat("[ForbiddenRitesBot] Explicit RespawnAtCheckpoint click still did not free {0}->{1} (walkable={2}); escalating to LogoutToCharacterSelection(250) with ForceTownOnNextCharSelect=True.",
+                                        prePos, afterExplicitPos, afterExplicitWalkable);
+                                    LokiPoe.ProcessHookManager.ClearAllKeyStates();
+                                    UiEscapeGuard.SuppressDismissForSeconds(3.0);
+                                    Poe2CampaignSpeedrunRouter.ForceTownOnNextCharSelect = true;
+                                    var logoutRes = LokiPoe.EscapeState.LogoutToCharacterSelection(250);
+                                    Log.WarnFormat("[ForbiddenRitesBot] Unwalkable stall escape LogoutToCharacterSelection(250) -> {0} (ForceTownOnNextCharSelect=True, exitTown={1}).",
+                                        logoutRes, exitTown);
+                                    await Coroutine.Sleep(1500);
+                                }
+                            }
+                            continue;
+                        }
                     }
 
                     if (runRes != RunTasksResult.TasksRan)

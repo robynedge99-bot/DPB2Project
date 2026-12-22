@@ -827,7 +827,8 @@ namespace ForbiddenRitesSuite.Bot
             int maxMoveFails = 3,
             long stallTimeoutMs = 4000,
             int sleepMs = 40,
-            bool forceDirectWhenClose = false)
+            bool forceDirectWhenClose = false,
+            string objectMetadata = null)
         {
             if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
                 return ApproachStatus.UnreachableOrStalled;
@@ -879,6 +880,8 @@ namespace ForbiddenRitesSuite.Bot
                     else
                     {
                         _tempUnreachableUntilMs[objectId] = _reachabilityEpochSw.ElapsedMilliseconds + 45000;
+                        if (BlockedDoorTracker.IsDoorOrGateLike(objectName, objectMetadata))
+                            BlockedDoorTracker.MarkBlockedWithCooldown(objectId, 45000);
                         Log.WarnFormat("[LootAndInteractTask] Cooling down unreachable {0} '{1}' (Id={2}) at {3} for 45s after {4} MoveTowards failures.",
                             tag, objectName, objectId, moveDest, fails);
                     }
@@ -901,6 +904,8 @@ namespace ForbiddenRitesSuite.Bot
                 else
                 {
                     _tempUnreachableUntilMs[objectId] = _reachabilityEpochSw.ElapsedMilliseconds + 45000;
+                    if (BlockedDoorTracker.IsDoorOrGateLike(objectName, objectMetadata))
+                        BlockedDoorTracker.MarkBlockedWithCooldown(objectId, 45000);
                     Log.WarnFormat("[LootAndInteractTask] Cooling down stalled/wall-blocked {0} '{1}' (Id={2}) at {3} for 45s after {4}ms without progress (dist={5:F1}).",
                         tag, objectName, objectId, moveDest, _approachProgressSw.ElapsedMilliseconds, currentDistance);
                 }
@@ -1961,7 +1966,8 @@ namespace ForbiddenRitesSuite.Bot
                                 qDist,
                                 qIsMarker ? "EncounterMarker" : (qFloatingIcon ? "InZoneNpc" : "QuestMechanism"),
                                 permanentZoneBlacklist: false,
-                                stallTimeoutMs: 4500);
+                                stallTimeoutMs: 4500,
+                                objectMetadata: qMeta);
                             return approach != ApproachStatus.UnreachableOrStalled;
                         }
 
@@ -2099,6 +2105,7 @@ namespace ForbiddenRitesSuite.Bot
                                 _blacklistedIds.Add(qId);
                                 _permanentlyActivatedCheckpoints.Add(qId);
                                 _attemptCounts.Remove(qId);
+                                BlockedDoorTracker.MarkUnblocked(qId);
                                 if (isTerrainLever || isKeyPedestal)
                                 {
                                     await Coroutine.Sleep(isBossPlatformLever ? 4500 : (isKeyPedestal ? 800 : 2500));
@@ -2113,6 +2120,8 @@ namespace ForbiddenRitesSuite.Bot
                             else if (tries >= 2)
                             {
                                 _tempUnreachableUntilMs[qId] = _reachabilityEpochSw.ElapsedMilliseconds + 45000;
+                                if (BlockedDoorTracker.IsDoorOrGateLike(qName, qMeta))
+                                    BlockedDoorTracker.MarkBlockedWithCooldown(qId, 45000);
                                 _attemptCounts.Remove(qId);
                                 Log.InfoFormat("[LootAndInteractTask] Quest mechanism '{0}' (Id={1}, KeyPedestal={2}) did not activate after 2 clicks; cooling down 45s instead of permanent blacklist.",
                                     qName, qId, isKeyPedestal);
@@ -3219,6 +3228,7 @@ namespace ForbiddenRitesSuite.Bot
                                     (o.Name ?? string.Empty).Contains("Precursor Relay", StringComparison.OrdinalIgnoreCase))) &&
                                 !_exhaustedRelayIds.Contains(o.Id) &&
                                 !IsTemporarilyUnreachable(o.Id) &&
+                                !BlockedDoorTracker.Contains(o.Id) &&
                                 !_permanentlyActivatedCheckpoints.Contains(o.Id) &&
                                 !(curAreaWpUnlocked &&
                                   ((o.Metadata ?? string.Empty).Contains("Waypoint", StringComparison.OrdinalIgnoreCase) ||
@@ -3319,7 +3329,8 @@ namespace ForbiddenRitesSuite.Bot
                             permanentZoneBlacklist: false,
                             maxMoveFails: isBreachPriority ? 6 : 3,
                             stallTimeoutMs: isBreachPriority ? 6500 : 4500,
-                            forceDirectWhenClose: isBreachPriority);
+                            forceDirectWhenClose: isBreachPriority,
+                            objectMetadata: objMeta);
                         return approach != ApproachStatus.UnreachableOrStalled;
                     }
 
@@ -4651,6 +4662,9 @@ namespace ForbiddenRitesSuite.Bot
             if (IsStateMachineActivated(obj))
                 return false;
 
+            if (IsMemorialGateLockedNow(name, meta))
+                return false;
+
             return IsAct6DreamCocoon(LokiPoe.CurrentWorldArea?.Id, name, meta) ||
                    name.Contains("Stone Altar", StringComparison.OrdinalIgnoreCase) ||
                    meta.Contains("KeyPedestal", StringComparison.OrdinalIgnoreCase) ||
@@ -4738,7 +4752,8 @@ namespace ForbiddenRitesSuite.Bot
                         continue;
 
                     int id = o.Id;
-                    if (_blacklistedIds.Contains(id) || IsTemporarilyUnreachable(id) || _permanentlyActivatedCheckpoints.Contains(id))
+                    if (_blacklistedIds.Contains(id) || IsTemporarilyUnreachable(id) ||
+                        _permanentlyActivatedCheckpoints.Contains(id) || BlockedDoorTracker.Contains(id))
                         continue;
 
                     float dist = o.Distance;
@@ -4895,7 +4910,59 @@ namespace ForbiddenRitesSuite.Bot
             string meta = obj.Metadata ?? string.Empty;
             string name = obj.Name ?? string.Empty;
 
+            if (IsMemorialGateLockedNow(name, meta))
+                return false;
+
             return IsPriorityInteractiveMetadataOrName(name, meta);
+        }
+
+        public static bool IsLockedMemorialGateForCemeteryStage(
+            string areaId,
+            string areaName,
+            string objName,
+            string objMeta,
+            bool readyForMemorialGate)
+        {
+            if (readyForMemorialGate)
+                return false;
+
+            string aid = areaId ?? string.Empty;
+            string aname = areaName ?? string.Empty;
+            bool inCemetery = aid.Contains("g1_7", StringComparison.OrdinalIgnoreCase) ||
+                              aname.Contains("cemetery", StringComparison.OrdinalIgnoreCase);
+            if (!inCemetery)
+                return false;
+
+            string n = objName ?? string.Empty;
+            string m = objMeta ?? string.Empty;
+            return n.Contains("Memorial Gate", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("MemorialGate", StringComparison.OrdinalIgnoreCase) ||
+                   m.Contains("GraveyardArenaDoor", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsMemorialGateLockedNow(string objName, string objMeta)
+        {
+            string n = objName ?? string.Empty;
+            string m = objMeta ?? string.Empty;
+            if (!n.Contains("Memorial Gate", StringComparison.OrdinalIgnoreCase) &&
+                !m.Contains("MemorialGate", StringComparison.OrdinalIgnoreCase) &&
+                !m.Contains("GraveyardArenaDoor", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            try
+            {
+                string areaId = LokiPoe.CurrentWorldArea?.Id ?? string.Empty;
+                string areaName = LokiPoe.CurrentWorldArea?.Name ?? string.Empty;
+                Poe2CampaignSpeedrunRouter.GetCemeteryProgressionStage(
+                    out bool _, out bool _, out bool readyForMemorialGate);
+                return IsLockedMemorialGateForCemeteryStage(areaId, areaName, n, m, readyForMemorialGate);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static bool IsPriorityInteractiveMetadataOrName(string name, string meta)

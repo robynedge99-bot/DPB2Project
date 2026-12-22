@@ -62,6 +62,7 @@ namespace ForbiddenRitesSuite.Bot
         public static void ClearNpcNoPendingCooldownsForTests()
         {
             _npcNoPendingCooldowns.Clear();
+            _npcCircuitBreakerUntilMs.Clear();
         }
 
         public static void NotifyNpcHadNoPendingTopics(string npcName, string questSignature = "", long? nowMsOverride = null)
@@ -73,6 +74,21 @@ namespace ForbiddenRitesSuite.Bot
             _npcNoPendingCooldowns[key] = (questSignature ?? string.Empty, nowMs + 600_000L);
         }
 
+        /// <summary>
+        /// Forces a hard per-NPC cooldown that blocks re-interaction even when the NPC still shows a
+        /// stale floating quest icon or the quest tracker text changes during the backoff window.
+        /// </summary>
+        public static void NotifyNpcCircuitBreakerCooldown(string npcName, long? nowMsOverride = null, long durationMs = 60_000L)
+        {
+            string key = NormalizeNpcKey(npcName);
+            if (string.IsNullOrEmpty(key))
+                return;
+            long nowMs = nowMsOverride ?? _npcNoPendingSw.ElapsedMilliseconds;
+            long untilMs = nowMs + Math.Max(1_000L, durationMs);
+            if (!_npcCircuitBreakerUntilMs.TryGetValue(key, out long existing) || untilMs > existing)
+                _npcCircuitBreakerUntilMs[key] = untilMs;
+        }
+
         public static bool IsNpcOnNoPendingTopicsCooldown(
             string npcName,
             bool hasFloatingIcon,
@@ -82,9 +98,15 @@ namespace ForbiddenRitesSuite.Bot
             string key = NormalizeNpcKey(npcName);
             if (string.IsNullOrEmpty(key))
                 return false;
+            long nowMs = nowMsOverride ?? _npcNoPendingSw.ElapsedMilliseconds;
+            if (_npcCircuitBreakerUntilMs.TryGetValue(key, out long cbUntilMs))
+            {
+                if (nowMs < cbUntilMs)
+                    return true;
+                _npcCircuitBreakerUntilMs.Remove(key);
+            }
             if (!_npcNoPendingCooldowns.TryGetValue(key, out var entry))
                 return false;
-            long nowMs = nowMsOverride ?? _npcNoPendingSw.ElapsedMilliseconds;
             if (nowMs >= entry.UntilMs)
             {
                 _npcNoPendingCooldowns.Remove(key);
@@ -101,6 +123,19 @@ namespace ForbiddenRitesSuite.Bot
             bool hasActiveUncompletedPortal)
         {
             return isEndgameHub && (isMapOpenedAndUnfinished || hasActiveUncompletedPortal);
+        }
+
+        /// <summary>
+        /// Returns true for the optional Conquerors of Wraeclast league town NPC (Varric / Varek).
+        /// In campaign towns his floating icon and "A Call to Arms" quest tracker line
+        /// ("Speak to Varric to travel to the Forest Outpost") must be ignored so the bot does not
+        /// repeatedly open his dialog and bounce off "Mission Map" / lore topics.
+        /// </summary>
+        public static bool IsOptionalConquerorsTownNpc(string npcName, string npcMetadata)
+        {
+            return (npcName ?? string.Empty).Contains("Varric", StringComparison.OrdinalIgnoreCase) ||
+                   (npcName ?? string.Empty).Contains("Varek", StringComparison.OrdinalIgnoreCase) ||
+                   (npcMetadata ?? string.Empty).Contains("VarekTown", StringComparison.OrdinalIgnoreCase);
         }
 
         // Verified live in Clearfell Encampment (G1_town):

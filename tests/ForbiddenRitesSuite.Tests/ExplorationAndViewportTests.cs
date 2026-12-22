@@ -547,6 +547,28 @@ namespace ForbiddenRitesSuite.Tests
                 isVisitedTransition: true,
                 nearSecretRoomIcon: false));
 
+            // G1_11 (Hunting Grounds) The Crowbell walk-through 'Arena' return transition reports IsTargetable=false
+            Assert.True(ZoneExplorerTask.IsEligibleLocalSubIslandReturn(
+                isTargetable: false,
+                transitionName: "Arena",
+                isLocalTransitionType: true,
+                destinationId: "NULL",
+                currentAreaId: "G1_11",
+                currentAreaName: "Hunting Grounds",
+                isVisitedTransition: false,
+                nearSecretRoomIcon: false));
+
+            // Untargetable 'Arena' outside G1_11 remains excluded
+            Assert.False(ZoneExplorerTask.IsEligibleLocalSubIslandReturn(
+                isTargetable: false,
+                transitionName: "Arena",
+                isLocalTransitionType: true,
+                destinationId: "NULL",
+                currentAreaId: "G5_16",
+                currentAreaName: "Square of the Saviour",
+                isVisitedTransition: false,
+                nearSecretRoomIcon: false));
+
             // Same-zone stairs remain eligible even without visited flag
             Assert.True(ZoneExplorerTask.IsEligibleLocalSubIslandReturn(
                 isTargetable: true,
@@ -586,6 +608,104 @@ namespace ForbiddenRitesSuite.Tests
             Assert.Equal(new Vector2i(334, 859), TownQuestTask.GetTownExitWalkHint("G6_town", null));
             Assert.Null(TownQuestTask.GetTownExitWalkHint("G6_town", "G5_16"));
             Assert.Null(TownQuestTask.GetTownExitWalkHint("G4_town", "G4_1"));
+        }
+
+        [Fact]
+        public void TownQuest_IsOptionalConquerorsTownNpc_MatchesVarricAndVarekRegardlessOfQuestText()
+        {
+            Assert.True(TownQuestTask.IsOptionalConquerorsTownNpc("Varric", "Metadata/NPC/League/Conquerors/VarekTown"));
+            Assert.True(TownQuestTask.IsOptionalConquerorsTownNpc("Varek", null));
+            Assert.True(TownQuestTask.IsOptionalConquerorsTownNpc("", "Metadata/NPC/League/Conquerors/VarekTown"));
+            Assert.True(TownQuestTask.IsOptionalConquerorsTownNpc("varric, the vanguard", string.Empty));
+            Assert.False(TownQuestTask.IsOptionalConquerorsTownNpc("Renly", "Metadata/NPC/Act1/Renly"));
+            Assert.False(TownQuestTask.IsOptionalConquerorsTownNpc("Una", "Metadata/NPC/Act1/Una"));
+            Assert.False(TownQuestTask.IsOptionalConquerorsTownNpc("The Hooded One", null));
+            Assert.False(TownQuestTask.IsOptionalConquerorsTownNpc(null, null));
+
+            string root = SuiteTestHelpers.ResolveRepoRoot();
+            string townQuestSrc = File.ReadAllText(Path.Combine(root, "ForbiddenRitesSuite", "ForbiddenRitesBot", "Task.TownQuest.cs"));
+            Assert.Contains("if (!area.IsHideoutArea && IsOptionalConquerorsTownNpc(nName, npc.Metadata))", townQuestSrc);
+            Assert.Contains("!IsOptionalConquerorsTownNpc(n.Name, n.Metadata)", townQuestSrc);
+            Assert.Contains("!_interactedFloatingNpcIdsThisVisit.Contains(n.Id)", townQuestSrc);
+        }
+
+        [Fact]
+        public void ZoneExplorer_ShouldHonorPendingFastExitWorldUi_PreventsRedValeEscapeLoop()
+        {
+            const uint redValeHash = 0x18ED5DEE;
+
+            Assert.True(ZoneExplorerTask.ShouldHonorPendingFastExitWorldUi(
+                "G1_4", redValeHash, 350, redValeHash, "G1_5", inEndgameMapZone: false, isFarmModeActive: false));
+            Assert.False(ZoneExplorerTask.ShouldHonorPendingFastExitWorldUi(
+                null, redValeHash, 350, redValeHash, "G1_5", inEndgameMapZone: false, isFarmModeActive: false));
+            Assert.False(ZoneExplorerTask.ShouldHonorPendingFastExitWorldUi(
+                "G1_4", redValeHash, 350, redValeHash + 1, "G1_5", inEndgameMapZone: false, isFarmModeActive: false));
+            Assert.False(ZoneExplorerTask.ShouldHonorPendingFastExitWorldUi(
+                "G1_4", redValeHash, 15001, redValeHash, "G1_5", inEndgameMapZone: false, isFarmModeActive: false));
+            Assert.False(ZoneExplorerTask.ShouldHonorPendingFastExitWorldUi(
+                "G1_4", redValeHash, -1, redValeHash, "G1_5", inEndgameMapZone: false, isFarmModeActive: false));
+            Assert.False(ZoneExplorerTask.ShouldHonorPendingFastExitWorldUi(
+                "G1_5", redValeHash, 350, redValeHash, "G1_5", inEndgameMapZone: false, isFarmModeActive: false));
+            Assert.False(ZoneExplorerTask.ShouldHonorPendingFastExitWorldUi(
+                "G1_4", redValeHash, 350, redValeHash, "G1_5", inEndgameMapZone: true, isFarmModeActive: false));
+            Assert.False(ZoneExplorerTask.ShouldHonorPendingFastExitWorldUi(
+                "G1_4", redValeHash, 350, redValeHash, "G1_5", inEndgameMapZone: false, isFarmModeActive: true));
+            Assert.False(ZoneExplorerTask.ShouldHonorPendingFastExitWorldUi(
+                "G1_4", 0, 350, 0, "G1_5", inEndgameMapZone: false, isFarmModeActive: false));
+
+            var now = new DateTime(2026, 12, 22, 16, 20, 0, DateTimeKind.Utc);
+            Assert.True(ZoneExplorerTask.ShouldSkipLocalWaypointFastExit(
+                "G1_4", redValeHash, "G1_4", redValeHash, now.AddSeconds(20), now));
+            Assert.False(ZoneExplorerTask.ShouldSkipLocalWaypointFastExit(
+                "G1_4", redValeHash, "G1_4", redValeHash, now.AddSeconds(-1), now));
+            Assert.False(ZoneExplorerTask.ShouldSkipLocalWaypointFastExit(
+                "G1_4", redValeHash + 1, "G1_4", redValeHash, now.AddSeconds(20), now));
+            Assert.False(ZoneExplorerTask.ShouldSkipLocalWaypointFastExit(
+                "G1_2", redValeHash, "G1_4", redValeHash, now.AddSeconds(20), now));
+            Assert.False(ZoneExplorerTask.ShouldSkipLocalWaypointFastExit(
+                "G1_4", redValeHash, null, redValeHash, now.AddSeconds(20), now));
+
+            string root = SuiteTestHelpers.ResolveRepoRoot();
+            string zeSrc = File.ReadAllText(Path.Combine(root, "ForbiddenRitesSuite", "ForbiddenRitesBot", "Task.ZoneExplorer.cs"));
+            Assert.Contains("ShouldHonorPendingFastExitWorldUi(", zeSrc);
+            Assert.Contains("RecordFailedLocalWaypointFastExit(pendingWp, currentHash);", zeSrc);
+            int pendingIdx = zeSrc.IndexOf("ShouldHonorPendingFastExitWorldUi(", zeSrc.IndexOf("WorldUi.IsOpened", StringComparison.Ordinal), StringComparison.Ordinal);
+            int closeIdx = zeSrc.IndexOf("Closing WorldUi via Escape.", StringComparison.Ordinal);
+            Assert.True(pendingIdx > 0 && pendingIdx < closeIdx);
+
+            string transSrc = File.ReadAllText(Path.Combine(root, "ForbiddenRitesSuite", "ForbiddenRitesBot", "Task.ZoneExplorer.TransitionsAndCampaign.cs"));
+            Assert.Contains("_pendingFastExitTargetWpId = targetWpAreaId;", transSrc);
+            Assert.Contains("ShouldSkipLocalWaypointFastExit(", transSrc);
+            Assert.Contains("RecordFailedLocalWaypointFastExit(targetWpAreaId, currentHash);", transSrc);
+
+            string npcDialogSrc = File.ReadAllText(Path.Combine(root, "ForbiddenRitesSuite", "ForbiddenRitesBot", "Task.NpcDialog.cs"));
+            Assert.Contains("t.Equals(\"Mission Map\", StringComparison.OrdinalIgnoreCase) ||", npcDialogSrc);
+        }
+
+        [Fact]
+        public void SpeedrunRouter_ShouldRetryWaypointOnControlNotVisible_RetriesOnceBeforeFailure()
+        {
+            const uint areaHash = 0x18ED5DEE;
+
+            Assert.True(Poe2CampaignSpeedrunRouter.ShouldRetryWaypointOnControlNotVisible(
+                "WaypointControlNotVisible", worldUiOpen: true, areaHash, areaHash));
+            Assert.False(Poe2CampaignSpeedrunRouter.ShouldRetryWaypointOnControlNotVisible(
+                "None", worldUiOpen: true, areaHash, areaHash));
+            Assert.False(Poe2CampaignSpeedrunRouter.ShouldRetryWaypointOnControlNotVisible(
+                "AreaNotFound", worldUiOpen: true, areaHash, areaHash));
+            Assert.False(Poe2CampaignSpeedrunRouter.ShouldRetryWaypointOnControlNotVisible(
+                "WaypointControlNotVisible", worldUiOpen: false, areaHash, areaHash));
+            Assert.False(Poe2CampaignSpeedrunRouter.ShouldRetryWaypointOnControlNotVisible(
+                "WaypointControlNotVisible", worldUiOpen: true, areaHash, areaHash + 1));
+            Assert.False(Poe2CampaignSpeedrunRouter.ShouldRetryWaypointOnControlNotVisible(
+                "WaypointControlNotVisible", worldUiOpen: true, 0, 0));
+
+            string root = SuiteTestHelpers.ResolveRepoRoot();
+            string routerSrc = File.ReadAllText(Path.Combine(root, "ForbiddenRitesSuite", "ForbiddenRitesBot", "Poe2CampaignSpeedrunRouter.cs"));
+            int retryIdx = routerSrc.IndexOf("if (ShouldRetryWaypointOnControlNotVisible(", StringComparison.Ordinal);
+            int areaNotFoundIdx = routerSrc.IndexOf("if (result.ToString().Equals(\"AreaNotFound\"", StringComparison.Ordinal);
+            Assert.True(retryIdx > 0 && areaNotFoundIdx > retryIdx);
+            Assert.Contains("await Coroutine.Sleep(result.ToString().Equals(\"None\", StringComparison.OrdinalIgnoreCase) ? 1000 : 250);", routerSrc);
         }
 
         [Fact]
@@ -902,6 +1022,140 @@ namespace ForbiddenRitesSuite.Tests
                 isOpened: false,
                 isTargetable: false,
                 hasAdjacentLockedTransition: true));
+        }
+
+        [Fact]
+        public void ResurrectionTask_ShouldAttemptCoopAllyRevive_GuardsSafetyAndCombat()
+        {
+            Assert.True(ResurrectionTask.ShouldAttemptCoopAllyRevive(
+                inCombatZone: true, inParty: true, hasDownedAlly: true, closeHostilesCount: 0, myHpPercent: 85f, uiBlocking: false));
+            Assert.False(ResurrectionTask.ShouldAttemptCoopAllyRevive(
+                inCombatZone: false, inParty: true, hasDownedAlly: true, closeHostilesCount: 0, myHpPercent: 100f, uiBlocking: false));
+            Assert.False(ResurrectionTask.ShouldAttemptCoopAllyRevive(
+                inCombatZone: true, inParty: false, hasDownedAlly: true, closeHostilesCount: 0, myHpPercent: 100f, uiBlocking: false));
+            Assert.False(ResurrectionTask.ShouldAttemptCoopAllyRevive(
+                inCombatZone: true, inParty: true, hasDownedAlly: false, closeHostilesCount: 0, myHpPercent: 100f, uiBlocking: false));
+            Assert.False(ResurrectionTask.ShouldAttemptCoopAllyRevive(
+                inCombatZone: true, inParty: true, hasDownedAlly: true, closeHostilesCount: 1, myHpPercent: 100f, uiBlocking: false));
+            Assert.False(ResurrectionTask.ShouldAttemptCoopAllyRevive(
+                inCombatZone: true, inParty: true, hasDownedAlly: true, closeHostilesCount: 0, myHpPercent: 40f, uiBlocking: false));
+            Assert.False(ResurrectionTask.ShouldAttemptCoopAllyRevive(
+                inCombatZone: true, inParty: true, hasDownedAlly: true, closeHostilesCount: 0, myHpPercent: 100f, uiBlocking: true));
+        }
+
+        [Fact]
+        public void MemorialGateAndBlockedDoorCooldown_PreventsLockedGateLoopAndCoolsClosedDoors()
+        {
+            Assert.True(LootAndInteractTask.IsLockedMemorialGateForCemeteryStage(
+                "G1_7",
+                "Cemetery of the Eternals",
+                "Memorial Gate",
+                "Metadata/Terrain/Gallows/Act1/1_7/Objects/GraveyardArenaDoor",
+                readyForMemorialGate: false));
+            Assert.True(LootAndInteractTask.IsLockedMemorialGateForCemeteryStage(
+                "g1_7",
+                "Cemetery of the Eternals",
+                "",
+                "Metadata/Terrain/Gallows/Act1/1_7/Objects/MemorialGate",
+                readyForMemorialGate: false));
+            Assert.False(LootAndInteractTask.IsLockedMemorialGateForCemeteryStage(
+                "G1_7",
+                "Cemetery of the Eternals",
+                "Memorial Gate",
+                "Metadata/Terrain/Gallows/Act1/1_7/Objects/GraveyardArenaDoor",
+                readyForMemorialGate: true));
+            Assert.False(LootAndInteractTask.IsLockedMemorialGateForCemeteryStage(
+                "G1_8",
+                "Mausoleum of the Praetor",
+                "Memorial Gate",
+                "Metadata/Terrain/Gallows/Act1/1_7/Objects/GraveyardArenaDoor",
+                readyForMemorialGate: false));
+            Assert.False(LootAndInteractTask.IsLockedMemorialGateForCemeteryStage(
+                "G1_7",
+                "Cemetery of the Eternals",
+                "Lever",
+                "Metadata/Terrain/Gallows/Act1/1_7/Objects/GenericLever",
+                readyForMemorialGate: false));
+
+            Assert.True(BlockedDoorTracker.IsDoorOrGateLike("Memorial Gate", "Metadata/Terrain/Gallows/Act1/1_7/Objects/GraveyardArenaDoor"));
+            Assert.True(BlockedDoorTracker.IsDoorOrGateLike("Wooden Door", "Metadata/Terrain/DoorAuto"));
+            Assert.False(BlockedDoorTracker.IsDoorOrGateLike("Urn", "Metadata/Chests/FlameUrn01"));
+
+            BlockedDoorTracker.Clear();
+            BlockedDoorTracker.SyncAreaHash(1144146455u);
+            BlockedDoorTracker.MarkBlockedWithCooldown(464, 45000);
+            Assert.True(BlockedDoorTracker.Contains(464));
+            BlockedDoorTracker.MarkUnblocked(464);
+            Assert.False(BlockedDoorTracker.Contains(464));
+            BlockedDoorTracker.MarkBlockedWithCooldown(465, 45000);
+            Assert.True(BlockedDoorTracker.Contains(465));
+            BlockedDoorTracker.SyncAreaHash(999999u);
+            Assert.False(BlockedDoorTracker.Contains(465));
+            BlockedDoorTracker.MarkBlockedWithCooldown(466, 20);
+            Assert.True(BlockedDoorTracker.Contains(466));
+            System.Threading.Thread.Sleep(45);
+            Assert.False(BlockedDoorTracker.Contains(466));
+            BlockedDoorTracker.Clear();
+
+            string root = SuiteTestHelpers.ResolveRepoRoot();
+            string lootSrc = File.ReadAllText(Path.Combine(root, "ForbiddenRitesSuite", "ForbiddenRitesBot", "Task.LootAndInteract.cs"));
+            Assert.Contains("!BlockedDoorTracker.Contains(o.Id) &&", lootSrc);
+            Assert.Contains("objectMetadata: objMeta);", lootSrc);
+        }
+
+        [Fact]
+        public void ForbiddenRitesMover_TryChooseUnwalkableOriginEscapeTarget_EscapesAlongWalkableDirection()
+        {
+            var myPos = new DreamPoeBot.Common.Vector2i(1163, 1029);
+            var nearestWalkable = new DreamPoeBot.Common.Vector2i(1163, 1032);
+            Assert.True(ForbiddenRitesSuite.Mover.ForbiddenRitesMover.TryChooseUnwalkableOriginEscapeTarget(
+                myPos, nearestWalkable, 18, out var escapeTarget));
+            Assert.Equal(1163, escapeTarget.X);
+            Assert.Equal(1047, escapeTarget.Y);
+
+            Assert.False(ForbiddenRitesSuite.Mover.ForbiddenRitesMover.TryChooseUnwalkableOriginEscapeTarget(
+                myPos, DreamPoeBot.Common.Vector2i.Zero, 18, out _));
+            Assert.False(ForbiddenRitesSuite.Mover.ForbiddenRitesMover.TryChooseUnwalkableOriginEscapeTarget(
+                myPos, myPos, 18, out _));
+        }
+
+        [Fact]
+        public void LoopWatchdog_ShouldEscalateStallAfterCheckpointRespawn_DetectsNoOpAndUnwalkableCorner()
+        {
+            var stuck = new Vector2i(1162, 1029);
+            // Exact live wedge: RespawnAtCheckpoint returned None without moving, still unwalkable -> MUST escalate!
+            Assert.True(LoopWatchdog.ShouldEscalateStallAfterCheckpointRespawn(
+                stuck, stuck, preAreaHash: 1144146455, postAreaHash: 1144146455, postIsWalkable: false, inEndgameMap: false));
+            // Moved slightly (<12f) onto walkable tile -> still treat as failed checkpoint respawn
+            Assert.True(LoopWatchdog.ShouldEscalateStallAfterCheckpointRespawn(
+                stuck, new Vector2i(1164, 1032), preAreaHash: 1144146455, postAreaHash: 1144146455, postIsWalkable: true, inEndgameMap: false));
+            // Moved far (>=12f) but still unwalkable -> escalate
+            Assert.True(LoopWatchdog.ShouldEscalateStallAfterCheckpointRespawn(
+                stuck, new Vector2i(1180, 1050), preAreaHash: 1144146455, postAreaHash: 1144146455, postIsWalkable: false, inEndgameMap: false));
+            // Relocated cleanly onto walkable tile >= 12f away -> success, do not escalate
+            Assert.False(LoopWatchdog.ShouldEscalateStallAfterCheckpointRespawn(
+                stuck, new Vector2i(1162, 1060), preAreaHash: 1144146455, postAreaHash: 1144146455, postIsWalkable: true, inEndgameMap: false));
+            // Area changed (checkpoint reloaded into another instance/zone) -> do not escalate
+            Assert.False(LoopWatchdog.ShouldEscalateStallAfterCheckpointRespawn(
+                stuck, stuck, preAreaHash: 1144146455, postAreaHash: 999999, postIsWalkable: false, inEndgameMap: false));
+            // Endgame map zero-revive guard -> do not auto-logout/portal out of map
+            Assert.False(LoopWatchdog.ShouldEscalateStallAfterCheckpointRespawn(
+                stuck, stuck, preAreaHash: 1144146455, postAreaHash: 1144146455, postIsWalkable: false, inEndgameMap: true));
+        }
+
+        [Fact]
+        public void PartyFollow_ComputeEffectiveFollowDistance_TightensOnLeaderDanger()
+        {
+            // Healthy leader, no rare/unique nearby -> use configured wide XP leash (75)
+            Assert.Equal(75, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 100f, 100f, false));
+            // Leader HP below 75% -> snap to 22
+            Assert.Equal(22, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 74f, 74f, false));
+            // Leader actively taking damage (>1.5% drop) even above 75% HP -> snap to 22
+            Assert.Equal(22, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 92f, 98f, false));
+            // Rare/Unique monster near healthy leader -> snap to 22
+            Assert.Equal(22, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 100f, 100f, true));
+            // Tiny noise (<=1.5% HP fluctuation) does not trigger false snap
+            Assert.Equal(75, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 99f, 100f, false));
         }
     }
 }

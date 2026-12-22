@@ -198,12 +198,12 @@ app.MapPost("/api/session/reset", async (HttpRequest req, SupervisorHostedServic
     await sup.ResetSessionAsync(ct);
     return Results.Ok(new { message = "Session tracker reset." });
 });
-app.MapGet("/api/learner", async (IHttpClientFactory httpFactory, CancellationToken ct) =>
+app.MapGet("/api/learner", async (IHttpClientFactory httpFactory, SupervisorHostedService sup, CancellationToken ct) =>
 {
     try
     {
         var client = httpFactory.CreateClient("bridge");
-        var json = await client.GetStringAsync("http://127.0.0.1:17889/api/learner-stats", ct);
+        var json = await client.GetStringAsync($"{sup.MarketBridgeBaseUrl}/api/learner-stats", ct);
         return Results.Content(json, "application/json");
     }
     catch
@@ -212,14 +212,14 @@ app.MapGet("/api/learner", async (IHttpClientFactory httpFactory, CancellationTo
     }
 });
 
-app.MapGet("/api/radar/static", async (IHttpClientFactory httpFactory, CancellationToken ct) =>
+app.MapGet("/api/radar/static", async (IHttpClientFactory httpFactory, SupervisorHostedService sup, CancellationToken ct) =>
 {
     try
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
         var client = httpFactory.CreateClient("bridge");
-        var json = await client.GetStringAsync("http://127.0.0.1:17889/radar/static", timeoutCts.Token).ConfigureAwait(false);
+        var json = await client.GetStringAsync($"{sup.MarketBridgeBaseUrl}/radar/static", timeoutCts.Token).ConfigureAwait(false);
         return Results.Content(json, "application/json");
     }
     catch
@@ -227,14 +227,14 @@ app.MapGet("/api/radar/static", async (IHttpClientFactory httpFactory, Cancellat
         return Results.Ok(new { available = false, inGame = false });
     }
 });
-app.MapGet("/api/radar/live", async (IHttpClientFactory httpFactory, CancellationToken ct) =>
+app.MapGet("/api/radar/live", async (IHttpClientFactory httpFactory, SupervisorHostedService sup, CancellationToken ct) =>
 {
     try
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
         var client = httpFactory.CreateClient("bridge");
-        var json = await client.GetStringAsync("http://127.0.0.1:17889/radar/live", timeoutCts.Token).ConfigureAwait(false);
+        var json = await client.GetStringAsync($"{sup.MarketBridgeBaseUrl}/radar/live", timeoutCts.Token).ConfigureAwait(false);
         return Results.Content(json, "application/json");
     }
     catch
@@ -459,7 +459,7 @@ app.MapPost("/api/config", (HttpRequest httpReq, SupervisorConfigUpdateRequest r
     return Results.Ok(new { persisted, config = sanitized });
 });
 
-app.MapGet("/api/market-summary", async (IHttpClientFactory httpFactory, CancellationToken ct) =>
+app.MapGet("/api/market-summary", async (IHttpClientFactory httpFactory, SupervisorHostedService sup, CancellationToken ct) =>
 {
     static async Task<JsonNode?> FetchJsonAsync(HttpClient client, string url, CancellationToken token)
     {
@@ -505,9 +505,10 @@ app.MapGet("/api/market-summary", async (IHttpClientFactory httpFactory, Cancell
     timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(1200));
 
     var client = httpFactory.CreateClient("bridge");
-    var ratiosTask = FetchJsonAsync(client, "http://127.0.0.1:17889/api/live-market-ratios", timeoutCts.Token);
-    var ordersTask = FetchJsonAsync(client, "http://127.0.0.1:17889/api/arbitrage-orders", timeoutCts.Token);
-    var ledgerTask = FetchJsonAsync(client, "http://127.0.0.1:17889/api/profit-ledger", timeoutCts.Token);
+    var baseUrl = sup.MarketBridgeBaseUrl;
+    var ratiosTask = FetchJsonAsync(client, $"{baseUrl}/api/live-market-ratios", timeoutCts.Token);
+    var ordersTask = FetchJsonAsync(client, $"{baseUrl}/api/arbitrage-orders", timeoutCts.Token);
+    var ledgerTask = FetchJsonAsync(client, $"{baseUrl}/api/profit-ledger", timeoutCts.Token);
     await Task.WhenAll(ratiosTask, ordersTask, ledgerTask).ConfigureAwait(false);
 
     var ratiosNode = await ratiosTask;
@@ -575,6 +576,56 @@ app.MapGet("/api/market-summary", async (IHttpClientFactory httpFactory, Cancell
         ratios = normalizedRatios,
         orders = normalizedOrders
     });
+});
+
+app.MapGet("/api/multiabf", async (IHttpClientFactory httpFactory, CancellationToken ct) =>
+{
+    try
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string tokenPath = Path.Combine(localAppData, "MultiABF", "data", "api.token");
+        if (!File.Exists(tokenPath))
+            return Results.Ok(new { available = false, reason = "api.token not found" });
+
+        string token = (await File.ReadAllTextAsync(tokenPath, ct).ConfigureAwait(false)).Trim();
+        if (string.IsNullOrWhiteSpace(token))
+            return Results.Ok(new { available = false, reason = "empty token" });
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(1200));
+        var client = httpFactory.CreateClient("bridge");
+
+        async Task<JsonNode?> FetchMultiAbfAsync(string path)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:17841{path}");
+                req.Headers.TryAddWithoutValidation("X-MultiClient-Token", token);
+                using var resp = await client.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) return null;
+                var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+                return JsonNode.Parse(body);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        var metricsTask = FetchMultiAbfAsync("/api/v1/metrics/current");
+        var instancesTask = FetchMultiAbfAsync("/api/v1/instances");
+        await Task.WhenAll(metricsTask, instancesTask).ConfigureAwait(false);
+        var metrics = await metricsTask;
+        var instances = await instancesTask;
+        if (metrics is null && instances is null)
+            return Results.Ok(new { available = false });
+
+        return Results.Ok(new { available = true, metrics, instances });
+    }
+    catch
+    {
+        return Results.Ok(new { available = false });
+    }
 });
 
 static void EnsureProcessRunning(string processName, string exePath)

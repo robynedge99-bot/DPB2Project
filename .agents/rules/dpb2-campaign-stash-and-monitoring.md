@@ -42,4 +42,4 @@ description: PoE2 campaign questing (RewardUi, SkillGemcuttingUi, Farrow/Expedit
 
 ## 2. Reverse Engineering & Patch-Diffing Discipline
 
-For SHA-256 / REA `INVESTIGATION_LEDGER.md` discipline, local `knowledgebase/` + `evidence/` lookup order, and `Sync-Dpb2WebPortal.ps1` release diffing, load [`.agents/rules/rea-project-protocol.md`]().
+For SHA-256 / REA `INVESTIGATION_LEDGER.md` discipline, local `knowledgebase/` + `evidence/` lookup order, and `Sync-Dpb2WebPortal.ps1` release diffing, load `.agents/rules/rea-project-protocol.md`.

@@ -39,9 +39,62 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly Dictionary<string, int> _yellowTopicClicks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, int> _subTopicClicks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private static readonly HashSet<string> _loreSkippedTopicsInArea = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, List<long>> _noPendingGoodbyeTimestamps = new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, long> _lastNoPendingGoodbyeLogMs = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Stopwatch _goodbyeLoopSw = Stopwatch.StartNew();
         private static string _lastClickedNonYellowTopicKey = string.Empty;
         private bool _wasDialogOpen;
         private uint _lastAreaHash;
+
+        public const long NoPendingGoodbyeWindowMs = 20_000L;
+        public const int NoPendingGoodbyeCircuitBreakerThreshold = 2;
+
+        public static void ClearNoPendingGoodbyeHistoryForTests()
+        {
+            _noPendingGoodbyeTimestamps.Clear();
+            _lastNoPendingGoodbyeLogMs.Clear();
+        }
+
+        private static string NormalizeDialogNpcKey(string npcTitle)
+        {
+            if (string.IsNullOrWhiteSpace(npcTitle))
+                return "npc";
+            int commaIdx = npcTitle.IndexOf(',');
+            string trimmed = commaIdx > 0 ? npcTitle.Substring(0, commaIdx) : npcTitle;
+            return trimmed.Trim();
+        }
+
+        /// <summary>
+        /// Tracks repeated "No pending quests or topics" Goodbye closes per NPC within a sliding window.
+        /// Trips the circuit breaker when the same NPC closes with no pending topics >= threshold times.
+        /// </summary>
+        public static bool RecordNoPendingGoodbye(
+            string npcTitle,
+            out int countInWindow,
+            out bool shouldLog,
+            long? nowMsOverride = null,
+            long windowMs = NoPendingGoodbyeWindowMs,
+            int threshold = NoPendingGoodbyeCircuitBreakerThreshold)
+        {
+            string key = NormalizeDialogNpcKey(npcTitle);
+            long nowMs = nowMsOverride ?? _goodbyeLoopSw.ElapsedMilliseconds;
+            if (!_noPendingGoodbyeTimestamps.TryGetValue(key, out var list))
+            {
+                list = new List<long>();
+                _noPendingGoodbyeTimestamps[key] = list;
+            }
+            list.RemoveAll(t => (nowMs - t) > windowMs);
+            list.Add(nowMs);
+            countInWindow = list.Count;
+
+            shouldLog = true;
+            if (_lastNoPendingGoodbyeLogMs.TryGetValue(key, out long lastLogMs) && (nowMs - lastLogMs) < 3_000L && countInWindow > threshold)
+                shouldLog = false;
+            else
+                _lastNoPendingGoodbyeLogMs[key] = nowMs;
+
+            return countInWindow >= threshold;
+        }
 
         internal static bool HasPendingQuestOrRewardDialog()
         {
@@ -425,11 +478,29 @@ namespace ForbiddenRitesSuite.Bot
                     return false;
                 }
 
-                Log.InfoFormat("[NpcDialogTask] No pending quests or topics in '{0}'. Closing dialog via Goodbye.", npcTitle);
-                TownQuestTask.NotifyNpcHadNoPendingTopics(npcTitle, TownQuestTask.GetCurrentQuestTrackerSignature());
+                bool trippedGoodbyeBreaker = RecordNoPendingGoodbye(npcTitle, out int goodbyeCount, out bool shouldLogGoodbye);
+                string questSig = TownQuestTask.GetCurrentQuestTrackerSignature();
+                TownQuestTask.NotifyNpcHadNoPendingTopics(npcTitle, questSig);
+                if (trippedGoodbyeBreaker)
+                {
+                    TownQuestTask.NotifyNpcCircuitBreakerCooldown(npcTitle, durationMs: 60_000L);
+                    if (shouldLogGoodbye)
+                    {
+                        Log.WarnFormat("[NpcDialogTask] Circuit-breaking repeated no-pending Goodbye loop on '{0}' ({1}x in 20s); forcing 60s NPC cooldown and escalating Escape close.",
+                            npcTitle, goodbyeCount);
+                    }
+                }
+                else if (shouldLogGoodbye)
+                {
+                    Log.InfoFormat("[NpcDialogTask] No pending quests or topics in '{0}'. Closing dialog via Goodbye.", npcTitle);
+                }
                 LokiPoe.InGameState.NpcDialogUi.Goodbye();
-                await Coroutine.Sleep(150);
-                await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.NpcDialogUi.IsOpened, 150, 1, "NpcDialogTask.GoodbyeFallback");
+                await Coroutine.Sleep(trippedGoodbyeBreaker ? 200 : 150);
+                await UiEscapeGuard.SafeCloseUiAsync(
+                    () => LokiPoe.InGameState.NpcDialogUi.IsOpened,
+                    trippedGoodbyeBreaker ? 200 : 150,
+                    trippedGoodbyeBreaker ? 3 : 2,
+                    trippedGoodbyeBreaker ? "NpcDialogTask.GoodbyeCircuitBreaker" : "NpcDialogTask.GoodbyeFallback");
                 return true;
             }
 
@@ -652,7 +723,7 @@ namespace ForbiddenRitesSuite.Bot
                 t.Contains("Reforge", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("Manage", StringComparison.OrdinalIgnoreCase) ||
                 (!IsQuestDialogColor(e.Color) && t.Equals("Limited Supply", StringComparison.OrdinalIgnoreCase)) ||
-                (t.Equals("Mission Map", StringComparison.OrdinalIgnoreCase) && !IsQuestDialogColor(e.Color)) ||
+                t.Equals("Mission Map", StringComparison.OrdinalIgnoreCase) ||
                 (!IsQuestDialogColor(e.Color) && IsPureLoreFlavorTopic(t)))
             {
                 return -1000;
@@ -812,7 +883,8 @@ namespace ForbiddenRitesSuite.Bot
                 "The Miller", "The Devourer", "Agnar", "Secrets in the Dark",
                 "Gather the Runes", "Gather more Runes", "The Count", "The Woods",
                 "The Mire", "The King", "The Beast", "The Traitor", "The River",
-                "The Caravan", "The Bell", "The Hunt", "The Tree", "Our Next Move"
+                "The Caravan", "The Bell", "The Hunt", "The Tree", "Our Next Move",
+                "The Vanguard", "The Count's Messenger", "The Count\u2019s Messenger", "Mission Map"
             };
 
             for (int i = 0; i < flavorLore.Length; i++)

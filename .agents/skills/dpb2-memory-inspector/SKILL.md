@@ -16,7 +16,7 @@ Use this skill when working with Path of Exile 2 C++ memory layouts, `.dat64` fi
 ## 1. Quick Reference Files
 
 1. **[`references/softmagic-and-dls2-spec.md`](./references/softmagic-and-dls2-spec.md)** — Complete specification of `SoftMagic.dll`'s 13 exports, OLLVM constant-unfolding formula, the `'SMB2'` (`0x32424d53`) Named Pipe RSA-3072 lease handshake, the `'DLS2'` (`0x32534c44`) shared-memory seqlock header at `[base + 0x6c0]`, and the 7 dynamic patch offsets at `0x18020d240`.
-2. **[`knowledgebase/poe2-memory-offsets-cheatsheet.md`]()** — Fast lookup tables for `StructPoe2ServerData`, `StructPoe2LocalPlayerData`, `StructPoe2LocalPlayerDataExtra`, `StructElement2`, `POE2MainFileTable`, `POE2SmallFileTable`, `NativeVector`, `NativeHashMap`, and 31 ECS Components.
+2. **`knowledgebase/poe2-memory-offsets-cheatsheet.md`** — Fast lookup tables for `StructPoe2ServerData`, `StructPoe2LocalPlayerData`, `StructPoe2LocalPlayerDataExtra`, `StructElement2`, `POE2MainFileTable`, `POE2SmallFileTable`, `NativeVector`, `NativeHashMap`, and 31 ECS Components.
 3. **`evidence/poe2-explicit-field-offsets.json`** — All `334` `ClassLayout` rows and `626` explicit `[FieldOffset]` entries in JSON format.
 
 ## 2. Resolving OLLVM Indirect Call Trampolines in `SoftMagic.dll`

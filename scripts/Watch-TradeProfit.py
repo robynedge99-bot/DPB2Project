@@ -49,8 +49,39 @@ def check_faustus_spreads(league: str, min_margin_pct: float, min_vol_ex: float)
 
     leagues = data.get("leagues", {})
     l_data = leagues.get(league) or leagues.get(league.lower()) or {}
-    pairs = l_data.get("pairs", []) if isinstance(l_data, dict) else []
     alerts = []
+    if isinstance(l_data, dict) and isinstance(l_data.get("c"), list) and isinstance(l_data.get("r"), list):
+        currencies = l_data["c"]
+        for row in l_data["r"]:
+            try:
+                if not isinstance(row, list) or len(row) < 10:
+                    continue
+                h_idx, w_idx = int(row[0]), int(row[1])
+                buy_h, buy_w = float(row[4] or 0), float(row[5] or 0)
+                sell_h, sell_w = float(row[6] or 0), float(row[7] or 0)
+                vol = float(row[8] or 0) + float(row[9] or 0)
+                if buy_w <= 0 or buy_h <= 0 or sell_h <= 0 or sell_w <= 0 or vol < min_vol_ex:
+                    continue
+                bid = buy_h / buy_w
+                ask = sell_h / sell_w
+                if ask <= bid:
+                    continue
+                spread_pct = ((ask - bid) / bid) * 100.0
+                if spread_pct >= min_margin_pct:
+                    have = currencies[h_idx] if 0 <= h_idx < len(currencies) else str(h_idx)
+                    want = currencies[w_idx] if 0 <= w_idx < len(currencies) else str(w_idx)
+                    alerts.append({
+                        "type": "FaustusMakerSpread",
+                        "pair": f"{want} <-> {have}",
+                        "spread_pct": round(spread_pct, 1),
+                        "hourly_vol": round(vol, 1),
+                    })
+            except Exception:
+                continue
+        alerts.sort(key=lambda x: x["spread_pct"], reverse=True)
+        return alerts[:3]
+
+    pairs = l_data.get("pairs", []) if isinstance(l_data, dict) else []
     for p in pairs:
         try:
             buy_w = float(p.get("buyW") or 0)

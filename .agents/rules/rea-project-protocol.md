@@ -27,14 +27,14 @@ Before running domain-specific analysis, consult the master playbooks in the cen
      - **`.pdata` Patch-Diff Fast-Path**: When diffing minor updates of large native C++ binaries (`>=5 MB`), extract PE `.pdata` `RUNTIME_FUNCTION` `(BeginAddress, EndAddress - BeginAddress)` tuples and diff function sizes with `difflib.SequenceMatcher` before disassembling only the changed VA ranges with `rizin -q -c "s <va>; pd <n>"`.
 2. **Use Local Knowledgebase & Evidence First**:
    - Before running expensive decompilation passes, consult:
-     - [`knowledgebase/README.md`]() (Master index of SDK APIs, PoE2 memory offsets, and UI views)
-     - [`knowledgebase/04-dpb2-poe2-tools-and-ecosystem.md`]() and `reports/04-dpb2-poe2-external-ecosystem-and-tools.md` (33 verified PoE2 tools, 27 CLI flags, 12 exit codes, MCP bridges, and anti-cheat opsec)
-     - [`knowledgebase/05-poe2-item-filters-and-weighted-evaluation.md`](), [`knowledgebase/06-poe2-data-portals-crafting-and-economy-tools.md`](), and [`knowledgebase/12-poe2-currency-marketplaces-price-check.md`]()
-     - [`knowledgebase/07-poe2db-complete-encyclopedia-deep-dive.md`]() and `evidence/poe2db-complete-catalog.json`
-     - [`knowledgebase/dpb2-0.4.5.103-whats-new-and-ecosystem.md`](), [`knowledgebase/dpb2-web-api-catalog-1052.md`](), and [`knowledgebase/dpb2-official-guides.md`]()
+     - `knowledgebase/README.md` (Master index of SDK APIs, PoE2 memory offsets, and UI views)
+     - `knowledgebase/04-dpb2-poe2-tools-and-ecosystem.md` and `reports/04-dpb2-poe2-external-ecosystem-and-tools.md` (33 verified PoE2 tools, 27 CLI flags, 12 exit codes, MCP bridges, and anti-cheat opsec)
+     - `knowledgebase/05-poe2-item-filters-and-weighted-evaluation.md`, `knowledgebase/06-poe2-data-portals-crafting-and-economy-tools.md`, and `knowledgebase/12-poe2-currency-marketplaces-price-check.md`
+     - `knowledgebase/07-poe2db-complete-encyclopedia-deep-dive.md` and `evidence/poe2db-complete-catalog.json`
+     - `knowledgebase/dpb2-0.4.5.103-whats-new-and-ecosystem.md`, `knowledgebase/dpb2-web-api-catalog-1052.md`, and `knowledgebase/dpb2-official-guides.md`
      - `evidence/poe2-explicit-field-offsets.json` (`334` `ClassLayout` rows and `626` explicit `[FieldOffset]` C++ offsets) and `evidence/excore2`
      - `reports/01-dpb2-architecture-teardown.md`, `reports/02-softmagic-and-reactor-internals.md`, and `reports/03-poe2-memory-offsets-and-sdk.md`.
 3. **Keep Live Web API & Release Docs Synchronized**:
-   - To check if a newer DPB2 release or API update has been published on `dreampoebot.com/developers` (even before a new `.zip` binary is placed in `inputs/`), run [`.agents/skills/dpb2-patch-differ/scripts/Sync-Dpb2WebPortal.ps1`]().
-   - To check for PoE2 game updates, patch notes, upcoming features, and confirmed game bugs, consult the official GGG PoE2 forums: [`view-forum/2211`](https://www.pathofexile.com/forum/view-forum/2211) (*Early Access Announcements*), [`view-forum/2212`](https://www.pathofexile.com/forum/view-forum/2212) (*Early Access Patch Notes*), [`view-forum/poe2-press`](https://www.pathofexile.com/forum/view-forum/poe2-press), and [`view-thread/3594260`](https://www.pathofexile.com/forum/view-thread/3594260) (*Known Issues*), cataloged in [`knowledgebase/19-poe2-official-forum-directory-and-update-sources.md`]().
+   - To check if a newer DPB2 release or API update has been published on `dreampoebot.com/developers` (even before a new `.zip` binary is placed in `inputs/`), run `.agents/skills/dpb2-patch-differ/scripts/Sync-Dpb2WebPortal.ps1`.
+   - To check for PoE2 game updates, patch notes, upcoming features, and confirmed game bugs, consult the official GGG PoE2 forums: [`view-forum/2211`](https://www.pathofexile.com/forum/view-forum/2211) (*Early Access Announcements*), [`view-forum/2212`](https://www.pathofexile.com/forum/view-forum/2212) (*Early Access Patch Notes*), [`view-forum/poe2-press`](https://www.pathofexile.com/forum/view-forum/poe2-press), and [`view-thread/3594260`](https://www.pathofexile.com/forum/view-thread/3594260) (*Known Issues*), cataloged in `knowledgebase/19-poe2-official-forum-directory-and-update-sources.md`.
    - Keep general RE methodology in `<RE_PLAYBOOKS_ROOT>\` and PoE2/DPB2-specific artifacts in `POE2`.

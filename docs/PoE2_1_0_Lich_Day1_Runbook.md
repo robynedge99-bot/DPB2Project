@@ -3,7 +3,7 @@
 **Target Build (Locked):** Witch (`Lich`) — `Essence Drain` + `Contagion` + `Soul Extraction` / **`Soulrend` (`Rending Staff`)** + `Dark Effigy` (1 totem) [`Full Life` + `Eternal Life` + `Atziri's Disdain` + `Darkness Enthroned` + `9–10k+` ES]  
 **Target Challenge League:** `Conquerors of Wraeclast` (`HC Conquerors of Wraeclast`, `Standard`, `Hardcore`)  
 **Active Build Profile:** `BuildProfiles/Witch_ED_Contagion_Lich_1_0.json` (`ActiveBuildProfileName: "Witch_ED_Contagion_Lich_1_0"`)  
-**Workspace Root:** `c:\Users\robyn\Documents\POE Antigravity\POE2`  
+**Workspace Root:** `<WORKSPACE_ROOT>`  
 **DPB2 Live Root:** `DPB2_Live\` (`.NET 10` `x64` Release plugins against `DPB2_Live\DreamPoeBot.dll`)
 
 ---

@@ -1720,6 +1720,29 @@ namespace ForbiddenRitesSuite.Mover
             catch { }
         }
 
+        public static bool TryChooseUnwalkableOriginEscapeTarget(
+            Vector2i myPosition,
+            Vector2i nearestWalkable,
+            int rollDistance,
+            out Vector2i escapeTarget)
+        {
+            escapeTarget = Vector2i.Zero;
+            if (nearestWalkable == Vector2i.Zero || nearestWalkable == myPosition)
+                return false;
+
+            int dx = nearestWalkable.X - myPosition.X;
+            int dy = nearestWalkable.Y - myPosition.Y;
+            double len = Math.Sqrt((double)dx * dx + (double)dy * dy);
+            if (len < 0.1)
+                return false;
+
+            int dist = Math.Max(rollDistance, (int)Math.Ceiling(len));
+            escapeTarget = new Vector2i(
+                myPosition.X + (int)Math.Round((dx / len) * dist),
+                myPosition.Y + (int)Math.Round((dy / len) * dist));
+            return escapeTarget != myPosition;
+        }
+
         private static bool TryFindEscapeProbe(Vector2i myPosition, Vector2i destination, out Vector2i bestProbe)
         {
             bestProbe = Vector2i.Zero;
@@ -1887,7 +1910,28 @@ namespace ForbiddenRitesSuite.Mover
             int hopRadius = 18 + Math.Min(3, _repeatRecoveryCount) * 8;
             int sign = (effectiveStage % 2 == 0) ? 1 : -1;
 
-            if (effectiveStage >= 3)
+            bool originWalkable = true;
+            try { originWalkable = ExilePather.IsWalkable(myPosition); } catch { }
+            bool usedUnwalkableEscape = false;
+
+            if (!originWalkable)
+            {
+                // When standing in an unwalkable/desynced cell (e.g. a wall corner pocket), Raycast fails in all 8 directions.
+                // Escape directly toward/past the nearest walkable tile instead of rolling blindly into walls.
+                try
+                {
+                    Vector2i nearestWalkable = ExilePather.FastWalkablePositionFor(myPosition, 24, true);
+                    if (TryChooseUnwalkableOriginEscapeTarget(myPosition, nearestWalkable, hopRadius, out hop))
+                        usedUnwalkableEscape = true;
+                }
+                catch { }
+            }
+
+            if (usedUnwalkableEscape)
+            {
+                // hop is already aimed directly toward/past the nearest walkable tile.
+            }
+            else if (effectiveStage >= 3)
             {
                 // Stage 2+: Prefer 8-direction LoS EscapeProbe (POEFixer/FollowBot), falling back to reverse-diagonal retreat hop
                 if (!TryFindEscapeProbe(myPosition, destination, out hop))
@@ -1915,9 +1959,12 @@ namespace ForbiddenRitesSuite.Mover
                 }
             }
 
-            Vector2i walkableHop = ExilePather.FastWalkablePositionFor(hop, 16, true);
-            if (walkableHop != Vector2i.Zero)
-                hop = walkableHop;
+            if (!usedUnwalkableEscape)
+            {
+                Vector2i walkableHop = ExilePather.FastWalkablePositionFor(hop, 16, true);
+                if (walkableHop != Vector2i.Zero)
+                    hop = walkableHop;
+            }
 
             try
             {

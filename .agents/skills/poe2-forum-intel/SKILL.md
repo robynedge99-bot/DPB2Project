@@ -1,10 +1,9 @@
 ---
 name: poe2-forum-intel
 description: >-
-  Monitor, scrape, and triage official Path of Exile 2 (PoE2) GGG forums
-  (view-forum/2211 Early Access Announcements, 2212 Patch Notes, poe2-press,
-  2214/3594260 Known Issues, and 2216 PoE2 Builds) and map findings to
-  DPB2 offsets, loot filters, GGPK sync, and ForbiddenRitesSuite impacts.
+  Monitor, scrape, and triage official Path of Exile 2 (PoE2) community channels
+  (pathofexile2.com/community/{patch-notes/new,announcement,feedback,post/11087,post/1758})
+  and map findings to DPB2 offsets, loot filters, GGPK sync, and ForbiddenRitesSuite impacts.
   Use whenever checking for upcoming PoE2 updates, patch notes, hotfixes,
   item filter changes, or confirmed game bugs.
 ---
@@ -17,15 +16,15 @@ Use this skill whenever checking for upcoming **Path of Exile 2** announcements,
 
 ## 1. Authoritative PoE2 Forum Channels
 
-Full directory & historical snapshot: [`knowledgebase/19-poe2-official-forum-directory-and-update-sources.md`]().
+Full directory & historical snapshot: `knowledgebase/19-poe2-official-forum-directory-and-update-sources.md`.
 
 | Channel | URL | Primary Signal |
 | :--- | :--- | :--- |
-| **Early Access Announcements** | `https://www.pathofexile.com/forum/view-forum/2211` | Feature spotlights, upcoming league/`1.0` mechanics, **Item Filter Information** (new classes/base types). |
-| **Early Access Patch Notes** | `https://www.pathofexile.com/forum/view-forum/2212` | Exact patch notes (`0.5.5h`, `1.0`, etc.), hotfixes, restarts, and server maintenance windows. |
-| **PoE2 Press Releases** | `https://www.pathofexile.com/forum/view-forum/poe2-press` | Consolidated expansion overviews and release dates. |
-| **Known Issues (Sticky)** | `https://www.pathofexile.com/forum/view-thread/3594260` | Confirmed active GGG game bugs (in `view-forum/2214`). Check before blaming DPB2/bot code for softlocks. |
-| **PoE2 Builds** | `https://www.pathofexile.com/forum/view-forum/2216` | Mechanics testing & build threads (`?tag=Sorceress`, `Warrior`, `Ranger`, `Witch`, `Mercenary`, `Monk`). |
+| **Patch Notes (1.0+)** | `https://pathofexile2.com/community/patch-notes/new` | Exact patch notes (`1.0.0c`, hotfixes, restarts, and server maintenance windows). |
+| **Announcements (1.0+)** | `https://pathofexile2.com/community/announcement` | Feature spotlights, league/`1.0` mechanics, **Item Filter Information**. |
+| **Feedback & Bug Reports** | `https://pathofexile2.com/community/feedback` | Active community bug reports and GGG triage. |
+| **Known Issues / Tracker** | `https://pathofexile2.com/community/post/11087` & `https://pathofexile2.com/community/post/1758` | Confirmed active GGG game bugs (check before blaming DPB2/bot code for softlocks). |
+| **Legacy EA Forums (Locked 2026-12-13)** | `https://www.pathofexile.com/forum/view-forum/{2211,2212,2214}` | Read-only historical archive only — do **not** poll for new patches. |
 
 ---
 
@@ -55,5 +54,5 @@ Whenever a new announcement, patch, or hotfix is found, map it to the affected w
 
 ## 4. Knowledgebase Sync & Verification
 
-1. Record significant new announcements, patch notes, and dates in [`knowledgebase/19-poe2-official-forum-directory-and-update-sources.md`]().
+1. Record significant new announcements, patch notes, and dates in `knowledgebase/19-poe2-official-forum-directory-and-update-sources.md`.
 2. On Windows PowerShell, use `Select-String` (not `rg`) when searching local knowledgebase/codebase files.

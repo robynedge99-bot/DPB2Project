@@ -1,8 +1,8 @@
 # ==============================================================================
 # Path of Exile 2 (1.0.0) — Witch_ED_Lich_1_0_Endgame_CI.filter
-# Stage: Endgame CI 10,000+ ES Strict (Lv 73-100, T15-T16 & Pinnacle Bosses)
+# Stage: Endgame 10,000+ ES Strict (Lv 73-100, T15-T16 & Pinnacle Bosses; non-CI Eternal Life)
 # Build: Witch (Lich) — Essence Drain + Contagion + Soul Extraction (Decay) + Dark Effigy
-# Targets: Chaos Inoculation + Eternal Life + Atziri's Disdain (Gold Circlet),
+# Targets: Soulless Form + Eternal Life + Rupture the Soul + Atziri's Disdain (Gold Circlet; no CI),
 #          Windscream (Feathered Sandals), Enfolding Dawn (Pilgrim Vestments),
 #          800+ ES Body Armour (Vile Robe / Sacramental Robe / Feathered Raiment),
 #          250+ ES Focus (Tasalian / Sacred / Leyline Focus), +3/+4 Spell Wands,
@@ -112,7 +112,7 @@ Show
 
 Show
     Class "Stackable Currency"
-    BaseType "Forgemark" "Bloodvial" "Mark of Silas" "Preserved Vertebrae" "Preserved Rib" "Distilled" "Exotic Coinage" "Black Scythe" "Broken Circle" "Order Artifact" "Sun Artifact"
+    BaseType "Bloodvial" "Mark of Silas" "Preserved Vertebrae" "Preserved Rib" "Liquid" "Exotic Coinage" "Black Scythe" "Broken Circle" "Order Artifact" "Sun Artifact"
     SetFontSize 35
     SetTextColor 255 210 90 255
     SetBorderColor 255 170 0 255

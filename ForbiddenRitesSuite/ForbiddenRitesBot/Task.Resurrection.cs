@@ -81,6 +81,186 @@ namespace ForbiddenRitesSuite.Bot
         private static uint _pinnacleNoReviveHandledHash;
         private static int _deathsInCurrentMap;
         private static Dictionary<StatTypeGGG, int> _pendingDeathMapMods;
+        private static readonly Stopwatch _coopReviveAttemptSw = new Stopwatch();
+        private static readonly Stopwatch _coopReviveLogSw = new Stopwatch();
+        public static bool IsRevivingAlly { get; private set; }
+
+        /// <summary>
+        /// Pure safety gate for team-wide PoE2 co-op ally resurrection.
+        /// Any alive teammate (Leader or Follower) yields to CombatTask until nearby threats are cleared
+        /// and avoids reviving while critically injured or inside blocking UI panels.
+        /// </summary>
+        public static bool ShouldAttemptCoopAllyRevive(
+            bool inCombatZone,
+            bool inParty,
+            bool hasDownedAlly,
+            int closeHostilesCount,
+            float myHpPercent,
+            bool uiBlocking)
+        {
+            if (!inCombatZone || !inParty || !hasDownedAlly)
+                return false;
+            if (uiBlocking)
+                return false;
+            if (closeHostilesCount > 0)
+                return false;
+            if (myHpPercent < 45f)
+                return false;
+            return true;
+        }
+
+        private static async Task<bool> TryReviveDownedPartyMemberAsync()
+        {
+            IsRevivingAlly = false;
+            if (!LokiPoe.ProcessHookManager.IsEnabled)
+                return false;
+
+            var area = LokiPoe.CurrentWorldArea;
+            bool inCombatZone = area != null && !area.IsTown && !area.IsHideoutArea;
+            if (!inCombatZone)
+                return false;
+
+            int partyCount = 0;
+            try { partyCount = LokiPoe.InstanceInfo.PartyMembers?.Count ?? 0; } catch { }
+            if (partyCount < 2)
+                return false;
+
+            bool uiBlocking =
+                LokiPoe.InGameState.NpcDialogUi.IsOpened ||
+                LokiPoe.InGameState.StashUi.IsOpened ||
+                LokiPoe.InGameState.RewardUi.IsOpened ||
+                LokiPoe.InGameState.InventoryUi.IsOpened ||
+                LokiPoe.InGameState.SkillGemPanelUi.IsOpened;
+            if (uiBlocking)
+                return false;
+
+            string myName = LokiPoe.Me?.Name ?? string.Empty;
+            Player downedAlly = null;
+            try
+            {
+                downedAlly = LokiPoe.ObjectManager.GetObjectsByType<Player>()
+                    .Where(p => p != null && p.IsValid && p.IsDead && p.IsTargetable &&
+                                !string.Equals(p.Name, myName, StringComparison.OrdinalIgnoreCase) &&
+                                LokiPoe.InGameState.PartyHud.IsInSameZone(p.Name))
+                    .OrderBy(p => p.Distance)
+                    .FirstOrDefault();
+            }
+            catch { }
+
+            if (downedAlly == null)
+                return false;
+
+            int closeHostiles = 0;
+            try
+            {
+                closeHostiles = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                    .Count(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable &&
+                                (m.Distance <= 32f || m.Position.Distance(downedAlly.Position) <= 28f));
+            }
+            catch { }
+
+            if (!ShouldAttemptCoopAllyRevive(inCombatZone, partyCount >= 2, true, closeHostiles, LokiPoe.Me.HealthPercent, uiBlocking))
+                return false;
+
+            IsRevivingAlly = true;
+            if (downedAlly.Distance > 22f && PlayerMoverManager.Current != null)
+            {
+                PlayerMoverManager.Current.MoveTowards(downedAlly.Position);
+                if (!_coopReviveLogSw.IsRunning || _coopReviveLogSw.ElapsedMilliseconds >= 3000)
+                {
+                    _coopReviveLogSw.Restart();
+                    Log.InfoFormat("[ResurrectionTask] Moving into revive range for downed teammate '{0}' (dist={1:F1}).", downedAlly.Name, downedAlly.Distance);
+                }
+                await Coroutine.Sleep(120);
+                return true;
+            }
+
+            // Verified live PoE2 co-op revive protocol:
+            // From within <= 25f, hold LMB directly on the downed ally's InteractCenterWorld (~5.5s channel).
+            // Release immediately if revived, interrupted by damage/hostiles, or bot stops.
+            if (!_coopReviveAttemptSw.IsRunning || _coopReviveAttemptSw.ElapsedMilliseconds >= 1200)
+            {
+                _coopReviveAttemptSw.Restart();
+                LokiPoe.ProcessHookManager.ClearAllKeyStates();
+
+                var icw = downedAlly.InteractCenterWorld;
+                int clickX, clickY;
+                if (icw.X == 0 && icw.Y == 0 && icw.Z == 0)
+                {
+                    float wx = downedAlly.Position.X * 10.869565f;
+                    float wy = downedAlly.Position.Y * 10.869565f;
+                    float wz = LokiPoe.ClientFunctions.GetHeightAt(downedAlly.Position.X, downedAlly.Position.Y) + 40f;
+                    LokiPoe.ClientFunctions.WorldToScreen(wx, wy, wz, out clickX, out clickY);
+                }
+                else
+                {
+                    LokiPoe.ClientFunctions.WorldToScreen(icw.X, icw.Y, icw.Z, out clickX, out clickY);
+                }
+
+                if (clickX <= 0 || clickY <= 0)
+                {
+                    Log.WarnFormat("[ResurrectionTask] Could not project downed teammate '{0}' to screen; retrying.", downedAlly.Name);
+                    await Coroutine.Sleep(250);
+                    return true;
+                }
+
+                (clickX, clickY) = global::ForbiddenRitesBot.Humanizer.NormalizeWorldToScreenForClient(clickX, clickY, coordinateIsViewportRelative: false);
+                string allyName = downedAlly.Name;
+                var allyPos = downedAlly.Position;
+                Log.InfoFormat("[ResurrectionTask] Holding LMB at ({0}, {1}) to revive downed teammate '{2}' (dist={3:F1}).",
+                    clickX, clickY, allyName, downedAlly.Distance);
+
+                var holdSw = Stopwatch.StartNew();
+                bool lmbPressed = false;
+                try
+                {
+                    MouseManager.SetMousePosition(new Vector2i(clickX, clickY), false);
+                    await Coroutine.Sleep(80);
+                    MouseManager.PressLMB(clickX, clickY);
+                    lmbPressed = true;
+
+                    while (holdSw.ElapsedMilliseconds < 7500)
+                    {
+                        await Coroutine.Sleep(150);
+                        if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+                            break;
+                        if (LokiPoe.Me.HealthPercent < 45f)
+                            break;
+
+                        var liveAlly = LokiPoe.ObjectManager.GetObjectsByType<Player>()
+                            .FirstOrDefault(p => p != null && p.IsValid && string.Equals(p.Name, allyName, StringComparison.OrdinalIgnoreCase));
+                        if (liveAlly == null || !liveAlly.IsDead)
+                        {
+                            Log.InfoFormat("[ResurrectionTask] Successfully revived teammate '{0}' in {1}ms!", allyName, holdSw.ElapsedMilliseconds);
+                            IsRevivingAlly = false;
+                            return true;
+                        }
+
+                        bool danger = false;
+                        try
+                        {
+                            danger = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                                .Any(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable &&
+                                          (m.Distance <= 32f || m.Position.Distance(allyPos) <= 28f));
+                        }
+                        catch { }
+                        if (danger)
+                        {
+                            Log.InfoFormat("[ResurrectionTask] Interrupting revive of '{0}' to clear nearby hostile.", allyName);
+                            break;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (lmbPressed)
+                    {
+                        try { MouseManager.ReleaseLMB(clickX, clickY); } catch { }
+                    }
+                }
+            }
+            return true;
+        }
 
         public static int DeathsInCurrentMap => _deathsInCurrentMap;
         public static DeathSummarySnapshot LastDeathSummary { get; private set; }
@@ -452,6 +632,8 @@ namespace ForbiddenRitesSuite.Bot
                     _pinnacleNoReviveHandledHash = 0;
                     ZoneExplorerTask.OnPlayerRespawnedAtCheckpoint(_lastDeathPos);
                 }
+                if (await TryReviveDownedPartyMemberAsync())
+                    return true;
                 return false;
             }
 
@@ -519,12 +701,15 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         var pos = rezBtn.CenterClickLocation();
                         var cr = LokiPoe.ClientWindowInfo.Client;
-                        bool inClientBounds = pos.X > cr.Left + 20 && pos.X < cr.Right - 20 &&
-                                              pos.Y > cr.Top + 20 && pos.Y < cr.Bottom - 20;
-                        if (inClientBounds)
+                        int cw = cr.Right - cr.Left;
+                        int ch = cr.Bottom - cr.Top;
+                        // DPB2 MouseManager operates in CLIENT-RELATIVE coords (0..cw, 0..ch) even on secondary monitors.
+                        // Never add cr.Left/cr.Top (doing so clamps to the right window edge on multi-monitor setups).
+                        bool inClientRelativeBounds = pos.X > 20 && pos.X < cw - 20 &&
+                                                      pos.Y > 20 && pos.Y < ch - 20;
+                        if (inClientRelativeBounds)
                         {
-                            // 2D Element.CenterClickLocation() already returns full client window coordinates; do not double-translate.
-                            Log.WarnFormat("[ResurrectionTask] Found visible Resurrect button element at {0}. Clicking...", pos);
+                            Log.WarnFormat("[ResurrectionTask] Found visible Resurrect button element at client-relative {0}. Clicking...", pos);
                             MouseManager.SetMousePosition(pos, false);
                             await Coroutine.Sleep(60);
                             MouseManager.ClickLMB(pos.X, pos.Y);
@@ -560,10 +745,10 @@ namespace ForbiddenRitesSuite.Bot
                 var clientRect = LokiPoe.ClientWindowInfo.Client;
                 int width = clientRect.Right - clientRect.Left;
                 int height = clientRect.Bottom - clientRect.Top;
-                int clickX = clientRect.Left + (width / 2);
-                int clickY = clientRect.Top + (int)(height * 0.735185f);
-                Log.WarnFormat("[ResurrectionTask] Clicking screen center resurrect coordinate ({0}, {1}) with cx/cy dispatch...", clickX, clickY);
-                MouseManager.SetMousePosition(new Vector2i(clickX, clickY));
+                int clickX = (int)(width * 0.58f);
+                int clickY = (int)(height * 0.735185f);
+                Log.WarnFormat("[ResurrectionTask] Clicking client-relative resurrect coordinate ({0}, {1}) [size={2}x{3}]...", clickX, clickY, width, height);
+                MouseManager.SetMousePosition(new Vector2i(clickX, clickY), false);
                 await Coroutine.Sleep(60);
                 MouseManager.ClickLMB(clickX, clickY);
                 await Coroutine.Sleep(1200);

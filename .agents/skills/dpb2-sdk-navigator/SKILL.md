@@ -29,8 +29,8 @@ powershell -ExecutionPolicy Bypass -File "<WORKSPACE_ROOT>\.agents\skills\dpb2-s
 ## 2. Static Reference Files
 
 1. **[`references/lokipoe-api-cheatsheet.md`](./references/lokipoe-api-cheatsheet.md)** — Curated API reference for `LokiPoe`, `LokiPoe.InGameState`, `LokiPoe.ObjectManager`, `LokiPoe.LocalData`, `LokiPoe.InstanceInfo`, `SkillBarHud`, `ExilePather`, `MouseManager`, and `KeyManager`.
-2. **[`knowledgebase/dpb2-0.4.5.103-whats-new-and-ecosystem.md`]()** — Exact `0.4.5.94 -> 0.4.5.103` API delta (7 new types: `StashUi.RelicTab`, `GuildStashUi.RelicTab`, `RelicStashCategoryInfo`, `RelicStashCategory`, `UltimatumKey`, `UltimatumTrialHint`, `NavDataOperation`), FAQ ultrawide window click limitation, and third-party DPB2 ecosystem directory.
-3. **[`knowledgebase/dpb2-web-api-catalog-1052.md`]()** — Complete categorized catalog of all `1,052` developer-facing types in `DPB2 0.4.5.103` (`586` hand-curated summaries).
-4. **[`knowledgebase/dpb2-official-guides.md`]()** — Complete offline archive of all 17 official DPB2 developer guides (`/developers/learn/*?product=dpb2`).
-5. **[`knowledgebase/sdk-public-api.md`]()** — Complete categorized catalog of all `219` public types and `2,102` documented members from `DreamPoeBot.xml`.
+2. **`knowledgebase/dpb2-0.4.5.103-whats-new-and-ecosystem.md`** — Exact `0.4.5.94 -> 0.4.5.103` API delta (7 new types: `StashUi.RelicTab`, `GuildStashUi.RelicTab`, `RelicStashCategoryInfo`, `RelicStashCategory`, `UltimatumKey`, `UltimatumTrialHint`, `NavDataOperation`), FAQ ultrawide window click limitation, and third-party DPB2 ecosystem directory.
+3. **`knowledgebase/dpb2-web-api-catalog-1052.md`** — Complete categorized catalog of all `1,052` developer-facing types in `DPB2 0.4.5.103` (`586` hand-curated summaries).
+4. **`knowledgebase/dpb2-official-guides.md`** — Complete offline archive of all 17 official DPB2 developer guides (`/developers/learn/*?product=dpb2`).
+5. **`knowledgebase/sdk-public-api.md`** — Complete categorized catalog of all `219` public types and `2,102` documented members from `DreamPoeBot.xml`.
 6. **`reports/03-poe2-memory-offsets-and-sdk.md`** — Namespace taxonomy and underlying C++ struct definitions.

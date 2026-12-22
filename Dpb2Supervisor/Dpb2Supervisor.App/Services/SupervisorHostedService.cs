@@ -146,12 +146,14 @@ public sealed class SupervisorHostedService : BackgroundService
         _lastSnapshot,
         _sessionTracker.GetSnapshot());
 
+    public string MarketBridgeBaseUrl => _config.MarketBridgeBaseUrl.TrimEnd('/');
+
     public async Task ResetSessionAsync(CancellationToken ct = default)
     {
         _sessionTracker.Reset();
         try
         {
-            await BridgeHttp.PostAsync("http://127.0.0.1:17889/api/session-stats/reset", null, ct).ConfigureAwait(false);
+            await BridgeHttp.PostAsync($"{_config.MarketBridgeBaseUrl.TrimEnd('/')}/api/session-stats/reset", null, ct).ConfigureAwait(false);
         }
         catch
         {
@@ -541,7 +543,7 @@ public sealed class SupervisorHostedService : BackgroundService
         {
             try
             {
-                botStats = await BridgeHttp.GetFromJsonAsync<BotSessionStatsDto>("http://127.0.0.1:17889/api/session-stats", ct).ConfigureAwait(false);
+                botStats = await BridgeHttp.GetFromJsonAsync<BotSessionStatsDto>($"{_config.MarketBridgeBaseUrl.TrimEnd('/')}/api/session-stats", ct).ConfigureAwait(false);
             }
             catch
             {

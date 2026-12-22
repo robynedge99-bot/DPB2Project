@@ -26,10 +26,15 @@ public sealed class ProcessLifecycleManager
         _mcp = mcp ?? throw new ArgumentNullException(nameof(mcp));
     }
 
-    public bool IsPoeRunning() => _processes.IsRunning(_config.Poe2ProcessName);
+    private string GetDpb2ExePath() =>
+        string.IsNullOrWhiteSpace(_config.Dpb2Dir) || string.IsNullOrWhiteSpace(_config.Dpb2ExeName)
+            ? string.Empty
+            : Path.Combine(_config.Dpb2Dir, _config.Dpb2ExeName);
+
+    public bool IsPoeRunning() => _processes.IsRunning(_config.Poe2ProcessName, _config.Poe2ExePath);
 
     public bool IsDpbRunning() =>
-        _processes.IsRunning(Path.GetFileNameWithoutExtension(_config.Dpb2ExeName));
+        _processes.IsRunning(Path.GetFileNameWithoutExtension(_config.Dpb2ExeName), GetDpb2ExePath());
 
     public bool IsPobReduxRunning() => _processes.IsRunning("pob-redux");
 
@@ -38,7 +43,7 @@ public sealed class ProcessLifecycleManager
         string procName = !string.IsNullOrWhiteSpace(_config.MarketAppExePath)
             ? Path.GetFileNameWithoutExtension(_config.MarketAppExePath)
             : "ForbiddenRitesMarketApp";
-        return _processes.IsRunning(procName);
+        return _processes.IsRunning(procName, _config.MarketAppExePath);
     }
 
     public bool IsConflictingExternalCrafterRunning() =>
@@ -116,15 +121,15 @@ public sealed class ProcessLifecycleManager
     {
         EnsureNoConflictingExternalCrafter();
         string dpbProcName = Path.GetFileNameWithoutExtension(_config.Dpb2ExeName);
-        if (_processes.IsRunning(dpbProcName))
+        string dpbExePath = GetDpb2ExePath();
+        if (_processes.IsRunning(dpbProcName, dpbExePath))
         {
             await _mcp.StopBotAsync(ct).ConfigureAwait(false);
-            await _processes.StopOrKillAsync(dpbProcName, 5000, ct).ConfigureAwait(false);
+            await _processes.StopOrKillAsync(dpbProcName, dpbExePath, 5000, ct).ConfigureAwait(false);
             await Task.Delay(1000, ct).ConfigureAwait(false);
         }
 
         await WaitForDreamUpdateMaintenanceLockClearAsync(ct).ConfigureAwait(false);
-        string dpbExePath = Path.Combine(_config.Dpb2Dir, _config.Dpb2ExeName);
         _processes.Start(dpbExePath, _config.Dpb2Dir, _config.Dpb2CliArguments);
 
         EnsureMarketAppRunning();
@@ -148,15 +153,16 @@ public sealed class ProcessLifecycleManager
     {
         EnsureNoConflictingExternalCrafter();
         string dpbProcName = Path.GetFileNameWithoutExtension(_config.Dpb2ExeName);
-        if (_processes.IsRunning(dpbProcName))
+        string dpbExePath = GetDpb2ExePath();
+        if (_processes.IsRunning(dpbProcName, dpbExePath))
         {
             await _mcp.StopBotAsync(ct).ConfigureAwait(false);
-            await _processes.StopOrKillAsync(dpbProcName, 5000, ct).ConfigureAwait(false);
+            await _processes.StopOrKillAsync(dpbProcName, dpbExePath, 5000, ct).ConfigureAwait(false);
         }
 
-        if (_processes.IsRunning(_config.Poe2ProcessName))
+        if (_processes.IsRunning(_config.Poe2ProcessName, _config.Poe2ExePath))
         {
-            await _processes.StopOrKillAsync(_config.Poe2ProcessName, 5000, ct).ConfigureAwait(false);
+            await _processes.StopOrKillAsync(_config.Poe2ProcessName, _config.Poe2ExePath, 5000, ct).ConfigureAwait(false);
             await Task.Delay(2000, ct).ConfigureAwait(false);
         }
 
@@ -164,10 +170,13 @@ public sealed class ProcessLifecycleManager
         _processes.Start(_config.Poe2ExePath, poeDir, string.Empty);
 
         // Give PathOfExile.exe time to initialize its window before DPB2 attaches.
-        await Task.Delay(12000, ct).ConfigureAwait(false);
+        int attachDelaySec = Math.Clamp(_config.Poe2ToDpb2AttachDelaySeconds, 0, 120);
+        if (attachDelaySec > 0)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(attachDelaySec), ct).ConfigureAwait(false);
+        }
 
         await WaitForDreamUpdateMaintenanceLockClearAsync(ct).ConfigureAwait(false);
-        string dpbExePath = Path.Combine(_config.Dpb2Dir, _config.Dpb2ExeName);
         _processes.Start(dpbExePath, _config.Dpb2Dir, _config.Dpb2CliArguments);
 
         EnsureMarketAppRunning();
@@ -186,7 +195,7 @@ public sealed class ProcessLifecycleManager
         }
 
         string procName = Path.GetFileNameWithoutExtension(_config.MarketAppExePath);
-        if (_processes.IsRunning(procName))
+        if (_processes.IsRunning(procName, _config.MarketAppExePath))
         {
             return;
         }
@@ -198,15 +207,16 @@ public sealed class ProcessLifecycleManager
     public async Task StopAllAsync(CancellationToken ct = default)
     {
         string dpbProcName = Path.GetFileNameWithoutExtension(_config.Dpb2ExeName);
-        if (_processes.IsRunning(dpbProcName))
+        string dpbExePath = GetDpb2ExePath();
+        if (_processes.IsRunning(dpbProcName, dpbExePath))
         {
             await _mcp.StopBotAsync(ct).ConfigureAwait(false);
-            await _processes.StopOrKillAsync(dpbProcName, 5000, ct).ConfigureAwait(false);
+            await _processes.StopOrKillAsync(dpbProcName, dpbExePath, 5000, ct).ConfigureAwait(false);
         }
 
-        if (_processes.IsRunning(_config.Poe2ProcessName))
+        if (_processes.IsRunning(_config.Poe2ProcessName, _config.Poe2ExePath))
         {
-            await _processes.StopOrKillAsync(_config.Poe2ProcessName, 5000, ct).ConfigureAwait(false);
+            await _processes.StopOrKillAsync(_config.Poe2ProcessName, _config.Poe2ExePath, 5000, ct).ConfigureAwait(false);
         }
     }
 }

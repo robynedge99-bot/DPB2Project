@@ -28,4 +28,10 @@ public sealed class PlayScheduleConfig
 
     /// <summary>Maximum random jitter in minutes applied to each boundary.</summary>
     public int MaxJitterMinutes { get; set; } = 45;
+
+    /// <summary>
+    /// Maximum total daily active Playing hours (0 disables the cap).
+    /// Values > 12h increase ban risk telemetry; defaults to 12.0h.
+    /// </summary>
+    public double MaxDailyPlayHours { get; set; } = 12.0;
 }

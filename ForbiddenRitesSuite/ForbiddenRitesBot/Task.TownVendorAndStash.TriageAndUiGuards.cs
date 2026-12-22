@@ -202,6 +202,52 @@ namespace ForbiddenRitesSuite.Bot
                      (allowMarketUis && (ui.MerchantOpen || ui.CurrencyExchangeOpen))));
         }
 
+        private static readonly Dictionary<string, List<long>> _blockingUiCloseTimestamps = new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, long> _lastBlockingUiCloseLogMs = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Stopwatch _blockingUiCloseSw = Stopwatch.StartNew();
+
+        public const long BlockingUiCloseWindowMs = 10_000L;
+        public const int BlockingUiCloseCircuitBreakerThreshold = 3;
+
+        public static void ClearBlockingUiCloseHistoryForTests()
+        {
+            _blockingUiCloseTimestamps.Clear();
+            _lastBlockingUiCloseLogMs.Clear();
+        }
+
+        /// <summary>
+        /// Tracks repeated closes of the same blocking town UI (e.g. StashUi re-clicked during movement)
+        /// within a sliding window. Trips the circuit breaker at >= threshold closes to escalate Escape
+        /// attempts, apply backoff, and rate-limit repeated log spam.
+        /// </summary>
+        public static bool RecordBlockingUiClose(
+            string blockingUiKey,
+            out int countInWindow,
+            out bool shouldLog,
+            long? nowMsOverride = null,
+            long windowMs = BlockingUiCloseWindowMs,
+            int threshold = BlockingUiCloseCircuitBreakerThreshold)
+        {
+            string key = string.IsNullOrWhiteSpace(blockingUiKey) ? "unknown" : blockingUiKey.Trim();
+            long nowMs = nowMsOverride ?? _blockingUiCloseSw.ElapsedMilliseconds;
+            if (!_blockingUiCloseTimestamps.TryGetValue(key, out var list))
+            {
+                list = new List<long>();
+                _blockingUiCloseTimestamps[key] = list;
+            }
+            list.RemoveAll(t => (nowMs - t) > windowMs);
+            list.Add(nowMs);
+            countInWindow = list.Count;
+
+            shouldLog = true;
+            if (_lastBlockingUiCloseLogMs.TryGetValue(key, out long lastLogMs) && (nowMs - lastLogMs) < 3_000L && countInWindow > threshold)
+                shouldLog = false;
+            else
+                _lastBlockingUiCloseLogMs[key] = nowMs;
+
+            return countInWindow >= threshold;
+        }
+
         private static async Task<bool> CloseBlockingTownUisAsync(
             TownInteractionContext context,
             string reason,
@@ -232,8 +278,21 @@ namespace ForbiddenRitesSuite.Bot
 
             if (blocking.Count > 0)
             {
-                Log.InfoFormat("[TownVendorAndStashTask] Closing blocking UI(s) [{0}] ({1}).",
-                    string.Join(", ", blocking), reason);
+                string blockingKey = string.Join(",", blocking);
+                bool trippedBreaker = RecordBlockingUiClose(blockingKey, out int closeCount, out bool shouldLog);
+                if (trippedBreaker)
+                {
+                    if (shouldLog)
+                    {
+                        Log.WarnFormat("[TownVendorAndStashTask] Circuit-breaking repeated blocking UI close loop [{0}] ({1}x in 10s, reason={2}); escalating Escape close and backing off.",
+                            blockingKey, closeCount, reason);
+                    }
+                }
+                else if (shouldLog)
+                {
+                    Log.InfoFormat("[TownVendorAndStashTask] Closing blocking UI(s) [{0}] ({1}).",
+                        blockingKey, reason);
+                }
                 await UiEscapeGuard.SafeCloseUiAsync(
                     () => GetBlockingUiNamesForContext(
                         CaptureBlockingTownUiState(),
@@ -245,8 +304,10 @@ namespace ForbiddenRitesSuite.Bot
                         allowVendorInGeneral,
                         allowReforgeInGeneral).Count > 0,
                     250,
-                    2,
-                    reason);
+                    trippedBreaker ? 3 : 2,
+                    trippedBreaker ? $"{reason}.CircuitBreaker" : reason);
+                if (trippedBreaker)
+                    await Coroutine.Sleep(350);
             }
 
             ui = CaptureBlockingTownUiState();
