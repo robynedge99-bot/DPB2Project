@@ -1807,7 +1807,8 @@ namespace ForbiddenRitesSuite.Bot
                 cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Shield", StringComparison.OrdinalIgnoreCase))
+                cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Targe", StringComparison.OrdinalIgnoreCase))
             {
                 if (!Poe2LootTriageEngine.IsUnidentifiedArmourAttributeCompatible(item))
                 {
@@ -1843,6 +1844,7 @@ namespace ForbiddenRitesSuite.Bot
                 cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Targe", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Belt", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Amulet", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Ring", StringComparison.OrdinalIgnoreCase))
@@ -1971,6 +1973,7 @@ namespace ForbiddenRitesSuite.Bot
             }
             if (cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Targe", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Quiver", StringComparison.OrdinalIgnoreCase))
             {
                 slotName = "PrimaryOffHand";

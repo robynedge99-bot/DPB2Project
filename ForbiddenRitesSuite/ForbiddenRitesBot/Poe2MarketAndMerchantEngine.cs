@@ -911,7 +911,8 @@ namespace ForbiddenRitesSuite.Bot
             if (c.Contains("Bow", StringComparison.OrdinalIgnoreCase) && !c.Contains("Crossbow", StringComparison.OrdinalIgnoreCase)) return "weapon.bow";
             if (c.Contains("Crossbow", StringComparison.OrdinalIgnoreCase)) return "weapon.crossbow";
             if (c.Contains("Focus", StringComparison.OrdinalIgnoreCase)) return "armour.focus";
-            if (c.Contains("Shield", StringComparison.OrdinalIgnoreCase)) return "armour.shield";
+            if (c.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                c.Contains("Targe", StringComparison.OrdinalIgnoreCase)) return "armour.shield";
             if (c.Contains("Quiver", StringComparison.OrdinalIgnoreCase)) return "armour.quiver";
             if (c.Contains("Helmet", StringComparison.OrdinalIgnoreCase)) return "armour.helmet";
             if (c.Contains("Body Armour", StringComparison.OrdinalIgnoreCase)) return "armour.chest";
@@ -2407,6 +2408,7 @@ namespace ForbiddenRitesSuite.Bot
                 if (itemClass.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
                     itemClass.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
                     itemClass.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                    itemClass.Contains("Targe", StringComparison.OrdinalIgnoreCase) ||
                     itemClass.Contains("Quiver", StringComparison.OrdinalIgnoreCase))
                 {
                     slotName = "PrimaryOffHand";

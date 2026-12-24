@@ -292,7 +292,8 @@ namespace ForbiddenRitesSuite.Bot
 
             if (compact.Contains("Quiver", StringComparison.OrdinalIgnoreCase)) return "armour.quiver";
             if (compact.Contains("Focus", StringComparison.OrdinalIgnoreCase)) return "armour.focus";
-            if (compact.Contains("Shield", StringComparison.OrdinalIgnoreCase)) return "armour.shield";
+            if (compact.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                compact.Contains("Targe", StringComparison.OrdinalIgnoreCase)) return "armour.shield";
             if (compact.Contains("BodyArmour", StringComparison.OrdinalIgnoreCase) ||
                 compact.Equals("Chest", StringComparison.OrdinalIgnoreCase)) return "armour.chest";
             if (compact.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
@@ -992,7 +993,8 @@ namespace ForbiddenRitesSuite.Bot
                     if (stage.SlotMinGates.TryGetValue("Axe", out var ag)) return ag;
                     return null;
                 }
-                if (cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) && stage.SlotMinGates.TryGetValue("Shield", out var shg))
+                if ((cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                     cls.Contains("Targe", StringComparison.OrdinalIgnoreCase)) && stage.SlotMinGates.TryGetValue("Shield", out var shg))
                     return shg;
             }
 

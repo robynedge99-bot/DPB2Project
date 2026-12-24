@@ -1639,7 +1639,7 @@ namespace ForbiddenRitesSuite.Bot
 
                     string nodeName = node.Area?.Name ?? "AtlasNode";
                     Log.InfoFormat("[ZoneExplorerTask] Selecting playable Endgame Atlas node '{0}'...", nodeName);
-                    LokiPoe.InGameState.AtlasUi.MoveToNode(node, 20);
+                    LokiPoe.InGameState.AtlasUi.MoveToNode(node, 2500);
                     await Coroutine.Sleep(300);
                     LokiPoe.InGameState.AtlasUi.OpenNodeInventory(node);
                     await Coroutine.Sleep(400);

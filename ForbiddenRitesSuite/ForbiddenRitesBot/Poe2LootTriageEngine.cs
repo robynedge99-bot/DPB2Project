@@ -723,6 +723,7 @@ namespace ForbiddenRitesSuite.Bot
                 !c.Contains("Boots", StringComparison.OrdinalIgnoreCase) &&
                 !c.Contains("Gloves", StringComparison.OrdinalIgnoreCase) &&
                 !c.Contains("Shield", StringComparison.OrdinalIgnoreCase) &&
+                !c.Contains("Targe", StringComparison.OrdinalIgnoreCase) &&
                 !c.Contains("Focus", StringComparison.OrdinalIgnoreCase) &&
                 !c.Contains("Staff", StringComparison.OrdinalIgnoreCase) &&
                 !c.Contains("Wand", StringComparison.OrdinalIgnoreCase) &&
@@ -1081,6 +1082,7 @@ namespace ForbiddenRitesSuite.Bot
                 compact.Contains("Sceptre", StringComparison.OrdinalIgnoreCase) ||
                 compact.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
                 compact.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                compact.Contains("Targe", StringComparison.OrdinalIgnoreCase) ||
                 compact.Contains("Quiver", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
@@ -1181,9 +1183,12 @@ namespace ForbiddenRitesSuite.Bot
             if (playerLevel <= 6) return true;
 
             string cls = item.Class ?? string.Empty;
-            if (cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) &&
+            if ((cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                 cls.Contains("Targe", StringComparison.OrdinalIgnoreCase)) &&
                 activeStage?.PreferredWeaponClasses != null &&
-                activeStage.PreferredWeaponClasses.Any(wc => wc.Contains("Shield", StringComparison.OrdinalIgnoreCase)))
+                activeStage.PreferredWeaponClasses.Any(wc =>
+                    wc.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                    wc.Contains("Targe", StringComparison.OrdinalIgnoreCase)))
             {
                 return true;
             }
@@ -1312,7 +1317,8 @@ namespace ForbiddenRitesSuite.Bot
                     cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
                     cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
                     cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
-                    cls.Contains("Shield", StringComparison.OrdinalIgnoreCase))
+                    cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Contains("Targe", StringComparison.OrdinalIgnoreCase))
                 {
                     int lvl = 0;
                     try { lvl = LokiPoe.Me?.Level ?? 0; } catch { }
@@ -1334,7 +1340,8 @@ namespace ForbiddenRitesSuite.Bot
                 cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("Shield", StringComparison.OrdinalIgnoreCase))
+                cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Targe", StringComparison.OrdinalIgnoreCase))
             {
                 // After Level 6, ignore pure Armour/Evasion bases (e.g. Rogue Armour, Ringmail Gauntlets)
                 int lvl = 0;
@@ -1672,6 +1679,7 @@ namespace ForbiddenRitesSuite.Bot
                 cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Targe", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Armour", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Armor", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
@@ -2456,7 +2464,8 @@ namespace ForbiddenRitesSuite.Bot
                    cls.Contains("Body Armour", StringComparison.OrdinalIgnoreCase) ||
                    cls.Contains("Helmet", StringComparison.OrdinalIgnoreCase) ||
                    cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
-                   cls.Contains("Shield", StringComparison.OrdinalIgnoreCase);
+                   cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Contains("Targe", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>

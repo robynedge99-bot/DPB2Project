@@ -1831,7 +1831,8 @@ namespace ForbiddenRitesSuite.Bot
                 return totalRes >= 100 ? 22.0 : 6.0;
             }
 
-            if (cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) &&
+            if ((cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                 cls.Contains("Targe", StringComparison.OrdinalIgnoreCase)) &&
                 (baseArmour >= 500 || baseEvasion >= 450 || baseEnergyShield >= 180) && totalRes >= 50)
             {
                 archetypeReason = $"Strong Defense Shield (Res={totalRes}%)";
@@ -2613,7 +2614,10 @@ namespace ForbiddenRitesSuite.Bot
                 var goRes = LokiPoe.InGameState.WorldUi.GoToWellOfSoul();
                 Log.InfoFormat("[Poe2AutoCraftingEngine] Traveling to Well of Souls for batched unveiling -> {0}.", goRes);
                 await Coroutine.Sleep(1200);
-                if (goRes != LokiPoe.InGameState.TakeWaypointResult.None)
+                bool acceptedOrPending =
+                    goRes == LokiPoe.InGameState.TakeWaypointResult.None ||
+                    goRes == LokiPoe.InGameState.TakeWaypointResult.Pending;
+                if (!acceptedOrPending)
                 {
                     _wellOfSoulsTripInProgress = false;
                     lock (StateLock)
@@ -2622,7 +2626,7 @@ namespace ForbiddenRitesSuite.Bot
                         _hasGuaranteedDesecratedSlotUpgrade = false;
                     }
                 }
-                return goRes == LokiPoe.InGameState.TakeWaypointResult.None;
+                return acceptedOrPending;
             }
 
             return false;
@@ -3050,6 +3054,7 @@ namespace ForbiddenRitesSuite.Bot
                                       cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
                                       cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
                                       cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                                      cls.Contains("Targe", StringComparison.OrdinalIgnoreCase) ||
                                       cls.Contains("Focus", StringComparison.OrdinalIgnoreCase) ||
                                       cls.Contains("Wand", StringComparison.OrdinalIgnoreCase) ||
                                       cls.Contains("Staff", StringComparison.OrdinalIgnoreCase) ||
@@ -3097,6 +3102,7 @@ namespace ForbiddenRitesSuite.Bot
                 cls.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Shield", StringComparison.OrdinalIgnoreCase) ||
+                cls.Contains("Targe", StringComparison.OrdinalIgnoreCase) ||
                 cls.Contains("Focus", StringComparison.OrdinalIgnoreCase))
                 return "Armourer's Scrap";
             return null;

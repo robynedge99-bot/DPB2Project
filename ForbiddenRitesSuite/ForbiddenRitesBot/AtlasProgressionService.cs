@@ -1966,8 +1966,21 @@ namespace ForbiddenRitesSuite.Bot
                 {
                     foreach (var cn in n.ConnectedNodes)
                     {
-                        if (cn == null || !cn.IsUnlocked)
+                        if (cn == null)
+                        {
                             count++;
+                        }
+                        else if (cn.Address == 0)
+                        {
+                            // DPB2 0.4.6.20+: ConnectedNodes includes unloaded neighbors with Address == 0
+                            // where only Coordinate is valid.
+                            if (!atlasByCoord.TryGetValue(cn.Coordinate, out var neighbor) || neighbor == null || !neighbor.IsUnlocked)
+                                count++;
+                        }
+                        else if (!cn.IsUnlocked)
+                        {
+                            count++;
+                        }
                     }
                 }
             }

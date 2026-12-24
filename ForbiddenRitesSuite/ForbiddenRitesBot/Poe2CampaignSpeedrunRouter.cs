@@ -4760,12 +4760,12 @@ namespace ForbiddenRitesSuite.Bot
 
             if (isEndgameRefugeTarget)
             {
-                Log.InfoFormat("[Poe2CampaignSpeedrunRouter] WorldUi open in '{0}' — switching to Endgame tab (act=6) and teleporting to The Ziggurat Refuge (G_Endgame_Town)...",
+                Log.InfoFormat("[Poe2CampaignSpeedrunRouter] WorldUi open in '{0}' — switching to Endgame tab (act=7) and teleporting to The Ziggurat Refuge (G_Endgame_Town)...",
                     curAreaId);
 
-                // Always ensure act=6 / Endgame tab is selected (AtlasUi.IsOpened alone can be true before the Endgame tab/buttons are active in 0.4.5.106).
-                var swRes = LokiPoe.InGameState.WorldUi.SwitchToActMouse(6, 5000);
-                Log.InfoFormat("[Poe2CampaignSpeedrunRouter] WorldUi.SwitchToActMouse(6) -> {0}", swRes);
+                // DPB2 0.4.6.19+: On the 7-tab World Map, SwitchToActMouse(6) selects Act 6 and SwitchToActMouse(7) selects Endgame.
+                var swRes = LokiPoe.InGameState.WorldUi.SwitchToActMouse(7, 5000);
+                Log.InfoFormat("[Poe2CampaignSpeedrunRouter] WorldUi.SwitchToActMouse(7) -> {0}", swRes);
                 for (int w = 0; w < 6 && !LokiPoe.InGameState.AtlasUi.IsOpened; w++)
                     await Coroutine.Sleep(120);
 

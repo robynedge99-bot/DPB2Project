@@ -4,7 +4,7 @@
 > **Primary PoE2 Update Feed**: [`https://www.pathofexile.com/forum/view-forum/2211`](https://www.pathofexile.com/forum/view-forum/2211) (*Early Access Announcements*)  
 > **PoE2 Community Portal**: [`https://pathofexile2.com/community`](https://pathofexile2.com/community)  
 > **Community Wiki & Subreddits**: [`PoE2 Wiki`](https://www.poe2wiki.net/wiki/Path_of_Exile_2_Wiki) · [`r/PathOfExile2`](https://www.reddit.com/r/PathOfExile2/) · [`r/pathofexile2builds`](https://www.reddit.com/r/pathofexile2builds/)  
-> **Last Verified**: `2026-12-09`
+> **Last Verified**: `2026-12-24`
 
 ---
 
@@ -24,6 +24,16 @@
 ---
 
 ## 2. Recent Posts in `view-forum/2211` (Early Access Announcements)
+
+### Latest `1.0.1` Patch Notes & Hotfixes (`pathofexile2.com/community/patch-notes/new` — Dec 23–24, 2026)
+
+| Patch | Link | Key Highlights & Bot/Workspace Impact |
+| :--- | :--- | :--- |
+| **1.0.1 Hotfix 4** | [`post/25389`](https://pathofexile2.com/community/post/25389) | Fixed removing assigned Waystones from maps a Commander couldn't run; fixed 2 client crashes. |
+| **1.0.1 Hotfix 3** | [`post/25208`](https://pathofexile2.com/community/post/25208) | Reverted Tornado Shot/Blazing Vortex/Tempest chaining copy bug; fixed Squire weapon unequipping on zone change, Commander full-queue UI, Castle attack bug, Mastered Domain Tablets dropping identified, Infusion counter, and Runeforging duplicating granted skills. Lythara/Morwyn/Queen in the Mists/Vasya no longer spawn Immortal Primates. |
+| **1.0.1 Hotfix 2** | [`post/24659`](https://pathofexile2.com/community/post/24659) | Fixed 1 client crash and 1 instance crash. |
+| **1.0.1 Hotfix 1** | [`post/24401`](https://pathofexile2.com/community/post/24401) | Fixed Pale Sovereign's stats not applying in all weapon sets. |
+| **1.0.1 Patch Notes** | [`post/24252`](https://pathofexile2.com/community/post/24252) | **New items/bases**: Support gems (`Toxic Residue`, `Scattered Fragments`), Uniques (`Goldshaper` mace, `Gatecrasher` crossbow, `Zalatl's Ire` talisman), Amulets (`Enriched Crimson`, `Enriched Bloodstone`), Essences (`Essence of the Sanguar`, `Bloodbound Essence`), `Bat Idol`. **Conquerors**: Crimson Wildwood & Sanguar Essences/Exiles/Summoning Circles overhauled; Sevira now has 50% more Life, Corrupted Blood, unlimited revives, no pause, and proper Pinnacle loot; Castle throne minimap icon; Commanders auto-resume queue; Warlords T15+ only; Reattempt Battle button; `100` castles & Rathmire scaling fixed. **Skills/Ascendancy**: Crossbow mana costs reduced 10–62% + passive reload visual; `Contagion` & `Herald of Plague` spread Poison to 3–5 targets; Traps reworked (base limit 7, single cooldown); **Stormweaver** merged `Shaper of Storms` + `Shaper of Winter` (respec required); `Entwined Realities` radius Very Large. **Items/Atlas/UI**: Ring elem/chaos dmg & Amulet spell dmg buffed; `Currency Stash Tab` art updated; `Expedition` detonator button hides when complete; `Mausoleum` Map skips Blighted Core; `Supplies` objective no longer completes on first chest; public/legacy stash tab formatting fixes; 7 client crashes fixed. |
 
 Snapshot as of **2026-12-03** ahead of the **Path of Exile 2 1.0 Full Release on December 11, 2026 (PST)**:
 

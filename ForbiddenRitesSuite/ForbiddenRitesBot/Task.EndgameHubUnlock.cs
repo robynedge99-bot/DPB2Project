@@ -97,9 +97,11 @@ namespace ForbiddenRitesSuite.Bot
                 Log.InfoFormat("[EndgameHubUnlockTask] AtlasUi.TakeWaypoint({0}) for quest '{1}' -> {2}.",
                     targetHub, questName, res);
                 await Coroutine.Sleep(900);
-                if (res == LokiPoe.InGameState.TakeWaypointResult.None)
+                if (res == LokiPoe.InGameState.TakeWaypointResult.None ||
+                    res == LokiPoe.InGameState.TakeWaypointResult.Pending)
                 {
-                    _attemptedHubs.Add(targetHub);
+                    if (res == LokiPoe.InGameState.TakeWaypointResult.None)
+                        _attemptedHubs.Add(targetHub);
                     return true;
                 }
                 _noHideoutTooltipAtMapCount[targetHub] = AtlasProgressionService.CompletedMapsSessionCount;
@@ -119,9 +121,11 @@ namespace ForbiddenRitesSuite.Bot
                     var res = LokiPoe.InGameState.WorldUi.GoToWellOfSoul();
                     Log.InfoFormat("[EndgameHubUnlockTask] WorldUi.GoToWellOfSoul() for quest '{0}' -> {1}.", questName, res);
                     await Coroutine.Sleep(900);
-                    if (res == LokiPoe.InGameState.TakeWaypointResult.None)
+                    if (res == LokiPoe.InGameState.TakeWaypointResult.None ||
+                        res == LokiPoe.InGameState.TakeWaypointResult.Pending)
                     {
-                        _attemptedHubs.Add(targetHub);
+                        if (res == LokiPoe.InGameState.TakeWaypointResult.None)
+                            _attemptedHubs.Add(targetHub);
                         return true;
                     }
                     _noHideoutTooltipAtMapCount[targetHub] = AtlasProgressionService.CompletedMapsSessionCount;
@@ -273,7 +277,8 @@ namespace ForbiddenRitesSuite.Bot
                 var goHideout = LokiPoe.InGameState.WorldUi.GoToHideout(false);
                 Log.InfoFormat("[EndgameHubUnlockTask] Hub '{0}' complete; returning to Hideout -> {1}.", areaName, goHideout);
                 await Coroutine.Sleep(900);
-                if (goHideout == LokiPoe.InGameState.TakeWaypointResult.None)
+                if (goHideout == LokiPoe.InGameState.TakeWaypointResult.None ||
+                    goHideout == LokiPoe.InGameState.TakeWaypointResult.Pending)
                     return true;
 
                 await UiEscapeGuard.SafeCloseUiAsync(() => LokiPoe.InGameState.WorldUi.IsOpened, 250, 2, "EndgameHubUnlockTask.HideoutFallbackClose");
