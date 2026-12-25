@@ -314,10 +314,17 @@ namespace ForbiddenRitesSuite.Bot
         public string Author => "Antigravity";
         public string Version => "1.1.0";
 
+        public static bool IsCampaignSpeedrunRushForMode(bool rushObjectives, BotOperatingMode operatingMode)
+        {
+            return rushObjectives && operatingMode != BotOperatingMode.PartyFollowLeader;
+        }
+
         internal static bool IsCampaignSpeedrunRush()
         {
             var area = LokiPoe.CurrentWorldArea;
-            return ForbiddenRitesSettings.Instance.RushObjectives &&
+            return IsCampaignSpeedrunRushForMode(
+                       ForbiddenRitesSettings.Instance.RushObjectives,
+                       ForbiddenRitesSettings.Instance.BotOperatingMode) &&
                    area != null &&
                    !area.IsMap &&
                    !AtlasProgressionService.IsEndgameLeagueSubArea(area) &&
@@ -742,8 +749,10 @@ namespace ForbiddenRitesSuite.Bot
                 }
             }
 
+            bool isPartyBodyguard = ForbiddenRitesSettings.Instance.BotOperatingMode == BotOperatingMode.PartyFollowLeader;
             bool inEndgameMap = LokiPoe.CurrentWorldArea?.IsMap == true;
-            bool inCampaignTransit = !inEndgameMap &&
+            bool inCampaignTransit = !isPartyBodyguard &&
+                !inEndgameMap &&
                 !inFarmZone &&
                 !AtlasProgressionService.IsEndgameLeagueSubArea(LokiPoe.CurrentWorldArea) &&
                 !closedBossSpikeGate &&
@@ -890,7 +899,22 @@ namespace ForbiddenRitesSuite.Bot
                 }
                 else
                 {
-                    bool rush = ForbiddenRitesSettings.Instance.RushObjectives;
+                    bool rush = ForbiddenRitesSettings.Instance.RushObjectives && !isPartyBodyguard;
+                    Player partyLeaderObj = null;
+                    if (isPartyBodyguard)
+                    {
+                        string leaderName = ForbiddenRitesSettings.Instance.PartyLeaderCharacterName?.Trim() ?? string.Empty;
+                        if (!string.IsNullOrEmpty(leaderName))
+                        {
+                            try
+                            {
+                                partyLeaderObj = LokiPoe.ObjectManager.GetObjectsByType<Player>()
+                                    .FirstOrDefault(p => p != null && p.IsValid &&
+                                                         string.Equals(p.Name?.Trim(), leaderName, StringComparison.OrdinalIgnoreCase));
+                            }
+                            catch { }
+                        }
+                    }
                     int bestTier = -1;
                     float bestDist = float.MaxValue;
                     for (int i = 0; i < eligiblePullPool.Count; i++)
@@ -899,31 +923,47 @@ namespace ForbiddenRitesSuite.Bot
                         bool nearActiveWisp = wispTetherActive && entry.Position.Distance(wispPos) <= 40f;
                         bool isRogueExile = entry.Monster != null &&
                                             (entry.Monster.Metadata ?? string.Empty).Contains("Exile", StringComparison.OrdinalIgnoreCase);
-                        bool eligible = isDeliriumFogSprint
-                            ? IsDeliriumFogSprintPullEligible(entry.Rarity, entry.Distance, isRogueExile)
-                            : (entry.Rarity == Rarity.Unique ||
-                               entry.Rarity == Rarity.Rare ||
-                               (entry.Rarity == Rarity.Magic && (!inEndgameMap || entry.Distance <= 45f)) ||
-                               nearActiveWisp ||
-                               ForbiddenRitesRoutine.IsMonsterSpiritTouched(entry.Monster));
-                        if (!eligible && !isDeliriumFogSprint)
+                        bool eligible;
+                        bool threatensPartyLeader = false;
+                        if (isPartyBodyguard)
                         {
-                            int clusterCount = 0;
-                            for (int j = 0; j < eligiblePullPool.Count; j++)
+                            // Bodyguard carry mode: actively step into LoS/range for EVERY hostile (including 1-2 Normal mobs)
+                            // within 95f of the leader (or anywhere in our combat bubble if leader is dead/out of bubble).
+                            float distToLeader = (partyLeaderObj != null && !partyLeaderObj.IsDead)
+                                ? partyLeaderObj.Position.Distance(entry.Position)
+                                : 0f;
+                            threatensPartyLeader = partyLeaderObj != null && !partyLeaderObj.IsDead && distToLeader <= 45f;
+                            eligible = partyLeaderObj == null || partyLeaderObj.IsDead || distToLeader <= 95f || entry.Distance <= 40f;
+                        }
+                        else
+                        {
+                            eligible = isDeliriumFogSprint
+                                ? IsDeliriumFogSprintPullEligible(entry.Rarity, entry.Distance, isRogueExile)
+                                : (entry.Rarity == Rarity.Unique ||
+                                   entry.Rarity == Rarity.Rare ||
+                                   (entry.Rarity == Rarity.Magic && (!inEndgameMap || entry.Distance <= 45f)) ||
+                                   nearActiveWisp ||
+                                   ForbiddenRitesRoutine.IsMonsterSpiritTouched(entry.Monster));
+                            if (!eligible && !isDeliriumFogSprint)
                             {
-                                if (eligiblePullPool[j].Position.Distance(entry.Position) <= 25f)
-                                    clusterCount++;
+                                int clusterCount = 0;
+                                for (int j = 0; j < eligiblePullPool.Count; j++)
+                                {
+                                    if (eligiblePullPool[j].Position.Distance(entry.Position) <= 25f)
+                                        clusterCount++;
+                                }
+                                float normalEngageRadius = inEndgameMap ? 18f : 28f;
+                                int minCluster = inEndgameMap ? 4 : 3;
+                                eligible = hasNearbyRitualBlocker || inActiveAbyss || ZoneExplorerTask.IsActiveRitualArena(myPos) ||
+                                           (clusterCount >= minCluster && (!inEndgameMap || entry.Distance <= 65f)) ||
+                                           ((!rush || inEndgameMap) && entry.Distance <= normalEngageRadius);
                             }
-                            float normalEngageRadius = inEndgameMap ? 18f : 28f;
-                            int minCluster = inEndgameMap ? 4 : 3;
-                            eligible = hasNearbyRitualBlocker || inActiveAbyss || ZoneExplorerTask.IsActiveRitualArena(myPos) ||
-                                       (clusterCount >= minCluster && (!inEndgameMap || entry.Distance <= 65f)) ||
-                                       ((!rush || inEndgameMap) && entry.Distance <= normalEngageRadius);
                         }
                         if (!eligible)
                             continue;
 
-                        int tier = entry.Rarity >= Rarity.Rare ? 2 : (entry.Rarity == Rarity.Magic ? 1 : 0);
+                        int tier = (entry.Rarity >= Rarity.Rare ? 2 : (entry.Rarity == Rarity.Magic ? 1 : 0)) +
+                                   (threatensPartyLeader ? 1 : 0);
                         if (tier < bestTier || (tier == bestTier && entry.Distance >= bestDist))
                             continue;
 

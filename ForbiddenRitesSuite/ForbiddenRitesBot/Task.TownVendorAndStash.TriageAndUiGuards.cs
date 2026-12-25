@@ -407,9 +407,9 @@ namespace ForbiddenRitesSuite.Bot
                 }
 
                 bool isPreferredBuildGem =
-                    EngraveUncutGemTask.CoreLichActiveSkills.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase)) ||
-                    EngraveUncutGemTask.PreferredSpiritSkills.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase)) ||
-                    EngraveUncutGemTask.PreferredSupportSkills.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase));
+                    EngraveUncutGemTask.GetActivePreferredActiveSkills().Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase)) ||
+                    EngraveUncutGemTask.GetActivePreferredSpiritSkills().Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase)) ||
+                    EngraveUncutGemTask.GetActivePreferredSupportSkills().Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase));
 
                 if (!isPreferredBuildGem)
                     return true;

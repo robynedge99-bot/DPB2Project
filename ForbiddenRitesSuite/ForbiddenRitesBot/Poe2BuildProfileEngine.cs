@@ -90,6 +90,59 @@ namespace ForbiddenRitesSuite.Bot
         private static BuildProfileDocument _loadedProfile;
 
         public static BuildProfileDocument GetActiveBuildProfile() => _loadedProfile;
+
+        public static bool IsWitchBuildProfileName(string profileName, string profileClass = null)
+        {
+            if (!string.IsNullOrWhiteSpace(profileClass))
+                return string.Equals(profileClass.Trim(), "Witch", StringComparison.OrdinalIgnoreCase);
+
+            if (string.IsNullOrWhiteSpace(profileName))
+                return true;
+
+            return profileName.Contains("Witch", StringComparison.OrdinalIgnoreCase) ||
+                   profileName.Contains("ED_Contagion", StringComparison.OrdinalIgnoreCase) ||
+                   profileName.Contains("Lich", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsWitchBuildProfile(ForbiddenRitesSettings settings = null)
+        {
+            var doc = _testingProfileOverride ?? _loadedProfile ?? (settings != null ? GetActiveProfile(settings) : null);
+            if (doc != null && !string.IsNullOrWhiteSpace(doc.Class))
+                return IsWitchBuildProfileName(doc.ProfileName, doc.Class);
+
+            string profileName = settings != null
+                ? settings.ActiveBuildProfileName
+                : (AppDomain.CurrentDomain.GetData("ForbiddenRites_ActiveBuildProfileName") as string);
+            if (string.IsNullOrWhiteSpace(profileName))
+                profileName = ForbiddenRitesSettings.Instance?.ActiveBuildProfileName;
+            if (string.IsNullOrWhiteSpace(profileName))
+                profileName = AppDomain.CurrentDomain.GetData("ForbiddenRites_ActiveBuildProfileName") as string;
+
+            if (!string.IsNullOrWhiteSpace(profileName) && !IsWitchBuildProfileName(profileName, doc?.Class))
+                return false;
+
+            // Live safety net: if no profile document is loaded yet, never treat a live non-Witch class as Witch.
+            if (doc == null && settings == null)
+            {
+                try
+                {
+                    if (LokiPoe.IsInGame && LokiPoe.Me != null)
+                    {
+                        string cls = LokiPoe.Me.Class.ToString();
+                        if (!string.IsNullOrWhiteSpace(cls) &&
+                            !string.Equals(cls, "Witch", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(cls, "None", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return false;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return IsWitchBuildProfileName(profileName, doc?.Class);
+        }
+
         private static DateTime _lastLoadAttemptUtc = DateTime.MinValue;
 
         private static BuildProfileDocument _testingProfileOverride;

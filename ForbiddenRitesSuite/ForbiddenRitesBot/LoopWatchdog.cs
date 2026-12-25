@@ -265,6 +265,28 @@ namespace ForbiddenRitesSuite.Bot
             return new LoopWatchdogEvalResult(false, string.Empty, string.Empty);
         }
 
+        public static bool ShouldSuppressStationaryStall(
+            bool isEndgameLeagueSubArea,
+            bool isEndgameExemptSpecialArea,
+            bool isPartyFollowMode,
+            bool isWaitingForLeaderOrInvite,
+            bool isTaxiActive,
+            bool isRevivingAlly = false)
+        {
+            if (isEndgameLeagueSubArea || isEndgameExemptSpecialArea || isRevivingAlly)
+                return true;
+
+            if (isPartyFollowMode && (isWaitingForLeaderOrInvite || isTaxiActive))
+                return true;
+
+            return false;
+        }
+
+        public static bool ShouldSuppressZonePingPong(bool isPartyFollowMode, bool isTaxiActive)
+        {
+            return isPartyFollowMode && !isTaxiActive;
+        }
+
         public static LoopWatchdogEvalResult EvaluateStationaryStall(
             double stationarySeconds,
             Vector2i anchorPos,
@@ -321,6 +343,11 @@ namespace ForbiddenRitesSuite.Bot
             _firstTimeoutPos = Vector2i.Zero;
 
             AreaHistory.RemoveAll(v => now - v.TimeSec > 45.0);
+
+            bool isPartyFollow = ForbiddenRitesSettings.Instance != null &&
+                                 ForbiddenRitesSettings.Instance.BotOperatingMode == BotOperatingMode.PartyFollowLeader;
+            if (ShouldSuppressZonePingPong(isPartyFollow, WaypointTaxiTask.IsTaxiActive))
+                return;
 
             var eval = EvaluateZoneHistory(AreaHistory, now);
             if (eval.ShouldTrip)
@@ -479,12 +506,29 @@ namespace ForbiddenRitesSuite.Bot
                     _checkpointRespawnAttemptsInZone = 0;
                 }
 
+                var currentArea = LokiPoe.CurrentWorldArea;
+                bool isEndgameLeagueSubArea = AtlasProgressionService.IsEndgameLeagueSubArea(currentArea);
+                bool isEndgameExemptSpecialArea = AtlasProgressionService.IsEndgameExemptSpecialArea(currentArea);
+                bool isPartyFollowMode = ForbiddenRitesSettings.Instance != null &&
+                                         ForbiddenRitesSettings.Instance.BotOperatingMode == BotOperatingMode.PartyFollowLeader;
+                if (ShouldSuppressStationaryStall(
+                        isEndgameLeagueSubArea,
+                        isEndgameExemptSpecialArea,
+                        isPartyFollowMode,
+                        PartyFollowTask.IsWaitingForLeaderOrInvite,
+                        WaypointTaxiTask.IsTaxiActive,
+                        ResurrectionTask.IsRevivingAlly))
+                {
+                    StationarySw.Restart();
+                    return;
+                }
+
                 bool canTryCheckpointRespawn =
-                    LokiPoe.CurrentWorldArea != null &&
-                    !LokiPoe.CurrentWorldArea.IsTown &&
-                    !LokiPoe.CurrentWorldArea.IsHideoutArea &&
-                    !LokiPoe.CurrentWorldArea.IsMap &&
-                    !AtlasProgressionService.IsEndgameLeagueSubArea(LokiPoe.CurrentWorldArea) &&
+                    currentArea != null &&
+                    !currentArea.IsTown &&
+                    !currentArea.IsHideoutArea &&
+                    !currentArea.IsMap &&
+                    !isEndgameLeagueSubArea &&
                     !LokiPoe.Me.IsDead &&
                     LokiPoe.ProcessHookManager.IsEnabled &&
                     _checkpointRespawnAttemptsInZone < 2 &&

@@ -113,6 +113,16 @@ namespace ForbiddenRitesSuite.Bot
         private bool _followLootEnabled = false;
         private int _marketBridgePort = 17889;
 
+        // Team-chat Campaign Waypoint Taxi Settings (Phase 1 MVP)
+        private bool _enableWaypointTaxi = false;
+        private int _waypointTaxiWaitTimeoutSeconds = 90;
+        private bool _waypointTaxiReplyInPartyChat = true;
+
+        // Silent Bot-to-Bot Team IPC Settings (Loopback /api/team/*)
+        private bool _enableTeamIpc = false;
+        private string _teamPeerBridgeUrl = string.Empty;
+        private string _teamAuthToken = string.Empty;
+
         [DefaultValue(true)]
         public bool AutoExploreZone
         {
@@ -950,6 +960,93 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        [DefaultValue(false)]
+        public bool EnableWaypointTaxi
+        {
+            get => _enableWaypointTaxi;
+            set
+            {
+                if (_enableWaypointTaxi != value)
+                {
+                    _enableWaypointTaxi = value;
+                    NotifyPropertyChanged(() => EnableWaypointTaxi);
+                }
+            }
+        }
+
+        [DefaultValue(90)]
+        public int WaypointTaxiWaitTimeoutSeconds
+        {
+            get => _waypointTaxiWaitTimeoutSeconds;
+            set
+            {
+                int c = Math.Clamp(value, 15, 300);
+                if (_waypointTaxiWaitTimeoutSeconds != c)
+                {
+                    _waypointTaxiWaitTimeoutSeconds = c;
+                    NotifyPropertyChanged(() => WaypointTaxiWaitTimeoutSeconds);
+                }
+            }
+        }
+
+        [DefaultValue(true)]
+        public bool WaypointTaxiReplyInPartyChat
+        {
+            get => _waypointTaxiReplyInPartyChat;
+            set
+            {
+                if (_waypointTaxiReplyInPartyChat != value)
+                {
+                    _waypointTaxiReplyInPartyChat = value;
+                    NotifyPropertyChanged(() => WaypointTaxiReplyInPartyChat);
+                }
+            }
+        }
+
+        [DefaultValue(false)]
+        public bool EnableTeamIpc
+        {
+            get => _enableTeamIpc;
+            set
+            {
+                if (_enableTeamIpc != value)
+                {
+                    _enableTeamIpc = value;
+                    NotifyPropertyChanged(() => EnableTeamIpc);
+                }
+            }
+        }
+
+        [DefaultValue("")]
+        public string TeamPeerBridgeUrl
+        {
+            get => _teamPeerBridgeUrl;
+            set
+            {
+                string norm = value?.Trim() ?? string.Empty;
+                if (!string.Equals(_teamPeerBridgeUrl, norm, StringComparison.Ordinal))
+                {
+                    _teamPeerBridgeUrl = norm;
+                    NotifyPropertyChanged(() => TeamPeerBridgeUrl);
+                }
+            }
+        }
+
+        [DefaultValue("")]
+        public string TeamAuthToken
+        {
+            get => _teamAuthToken;
+            set
+            {
+                string norm = value?.Trim() ?? string.Empty;
+                if (!string.Equals(_teamAuthToken, norm, StringComparison.Ordinal))
+                {
+                    _teamAuthToken = norm;
+                    NotifyPropertyChanged(() => TeamAuthToken);
+                }
+            }
+        }
+
         private static bool IsValidAtlasStrategyProfile(string profile)
         {
             return string.Equals(profile, "AutoFromFlags", StringComparison.OrdinalIgnoreCase) ||
@@ -1011,6 +1108,7 @@ namespace ForbiddenRitesSuite.Bot
             CheckIntRange(nameof(TradeSellerBuyerTimeoutSeconds), TradeSellerBuyerTimeoutSeconds, 10, 300);
             CheckIntRange(nameof(FollowDistance), FollowDistance, 10, 80);
             CheckIntRange(nameof(FollowMinDistance), FollowMinDistance, 5, 45);
+            CheckIntRange(nameof(WaypointTaxiWaitTimeoutSeconds), WaypointTaxiWaitTimeoutSeconds, 15, 300);
 
             if (ListInChaosThreshold < 1)
                 err.Add($"ListInChaosThreshold ({ListInChaosThreshold}) must be >= 1.");

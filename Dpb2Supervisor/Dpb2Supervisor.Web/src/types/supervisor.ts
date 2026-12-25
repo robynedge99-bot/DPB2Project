@@ -1,5 +1,6 @@
 export type PageId =
   | "overview"
+  | "orchestrator"
   | "radar"
   | "schedule"
   | "performance"

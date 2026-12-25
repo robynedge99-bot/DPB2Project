@@ -48,6 +48,37 @@ namespace ForbiddenRitesSuite.Bot
         public MessageResult Message(Message message) => MessageResult.Unprocessed;
         public async Task<LogicResult> Logic(Logic logic) => LogicResult.Unprovided;
 
+        public static bool IsResurrectButtonClickable(
+            bool elementVisible,
+            bool elementEnabled,
+            bool parentEnabled,
+            bool isWaitForPartyRezVisible)
+        {
+            if (!elementVisible || !elementEnabled || !parentEnabled)
+                return false;
+            return true;
+        }
+
+        public static bool IsReviveActionActive(string skillName)
+        {
+            return string.Equals(skillName, "RevivePlayer", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsActiveBossBlockingRevive(
+            bool isAliveHostile,
+            bool isTargetable,
+            bool isUniqueBoss,
+            float distanceToSelf,
+            float distanceToAlly,
+            float bossArenaRange = 150f,
+            bool isHiddenOrImmune = false)
+        {
+            if (!isAliveHostile || !isTargetable || !isUniqueBoss || isHiddenOrImmune)
+                return false;
+
+            return distanceToSelf <= bossArenaRange || distanceToAlly <= bossArenaRange;
+        }
+
         private static Element FindResurrectButton(Element root)
         {
             if (root == null || !root.IsVisible) return null;
@@ -57,6 +88,12 @@ namespace ForbiddenRitesSuite.Bot
                 if (!string.IsNullOrEmpty(text) &&
                     text.Contains("Resurrect", StringComparison.OrdinalIgnoreCase))
                 {
+                    bool parentEnabled = true;
+                    try { if (root.Parent != null) parentEnabled = root.Parent.IsEnable; } catch { }
+                    bool selfEnabled = true;
+                    try { selfEnabled = root.IsEnable; } catch { }
+                    if (!IsResurrectButtonClickable(root.IsVisible, selfEnabled, parentEnabled, isWaitForPartyRezVisible: false))
+                        return null;
                     return root;
                 }
             }
@@ -75,6 +112,111 @@ namespace ForbiddenRitesSuite.Bot
             return null;
         }
 
+        public static bool IsCheckpointConfirmModalText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            return text.Contains("respawn at", StringComparison.OrdinalIgnoreCase) &&
+                   text.Contains("checkpoint", StringComparison.OrdinalIgnoreCase) &&
+                   (text.Contains("Are you sure", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("Area progress will be reset", StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static bool IsConfirmButtonText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            return string.Equals(text.Trim(), "confirm", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsRespawnAtCheckpointMenuText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            return string.Equals(text.Trim(), "respawn at checkpoint", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsApproachToReviveText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            return text.Contains("approach to revive", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool ContainsVisibleText(Element root, Func<string, bool> predicate, int depth = 0)
+        {
+            if (root == null || !root.IsVisible || depth > 7) return false;
+            try
+            {
+                string text = root.Text;
+                if (predicate(text))
+                    return true;
+            }
+            catch { }
+
+            var children = root.Children;
+            if (children != null)
+            {
+                foreach (var child in children)
+                {
+                    if (child == null || !child.IsVisible) continue;
+                    if (ContainsVisibleText(child, predicate, depth + 1))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static Element FindVisibleTextElement(Element root, Func<string, bool> predicate, int depth = 0)
+        {
+            if (root == null || !root.IsVisible || depth > 7) return null;
+            try
+            {
+                string text = root.Text;
+                if (predicate(text))
+                    return root;
+            }
+            catch { }
+
+            var children = root.Children;
+            if (children != null)
+            {
+                foreach (var child in children)
+                {
+                    if (child == null || !child.IsVisible) continue;
+                    var match = FindVisibleTextElement(child, predicate, depth + 1);
+                    if (match != null) return match;
+                }
+            }
+            return null;
+        }
+
+        private static Element FindCheckpointConfirmButton(Element dialogRoot)
+        {
+            if (dialogRoot == null || !dialogRoot.IsVisible) return null;
+            bool hasPrompt = ContainsVisibleText(dialogRoot, IsCheckpointConfirmModalText) ||
+                             (ContainsVisibleText(dialogRoot, t => !string.IsNullOrWhiteSpace(t) &&
+                                 string.Equals(t.Trim(), "Respawn at Checkpoint", StringComparison.OrdinalIgnoreCase)) &&
+                              ContainsVisibleText(dialogRoot, t => !string.IsNullOrWhiteSpace(t) &&
+                                 t.Contains("Area progress will be reset", StringComparison.OrdinalIgnoreCase)));
+            if (!hasPrompt) return null;
+            return FindVisibleTextElement(dialogRoot, IsConfirmButtonText);
+        }
+
+        public static bool ShouldSkipUnreachableAllyRevive(
+            bool hasLineOfSight,
+            bool blockedByClosedBossDoor,
+            float distance,
+            long moveNoProgressMs,
+            bool onUnreachableCooldown)
+        {
+            if (onUnreachableCooldown)
+                return true;
+            if (distance <= 22f)
+                return false;
+            if (blockedByClosedBossDoor && !hasLineOfSight)
+                return true;
+            if (moveNoProgressMs >= 4000)
+                return true;
+            return false;
+        }
+
         private static bool _recordedCurrentDeath;
         private static Vector2i _lastDeathPos;
         private static uint _trackedMapInstanceHash;
@@ -82,7 +224,16 @@ namespace ForbiddenRitesSuite.Bot
         private static int _deathsInCurrentMap;
         private static Dictionary<StatTypeGGG, int> _pendingDeathMapMods;
         private static readonly Stopwatch _coopReviveAttemptSw = new Stopwatch();
+        private static int _coopReviveMissCount;
+        private static readonly int[] CoopReviveYOffsets = { 0, 55, 95, -35 };
         private static readonly Stopwatch _coopReviveLogSw = new Stopwatch();
+        private static readonly Stopwatch _coopReviveProgressSw = new Stopwatch();
+        private static readonly Stopwatch _waitForPartyRezLogSw = new Stopwatch();
+        private static readonly Dictionary<string, Stopwatch> _unreachableAllyCooldowns = new Dictionary<string, Stopwatch>(StringComparer.OrdinalIgnoreCase);
+        private static uint _coopReviveAreaHash;
+        private static string _coopReviveMoveTargetName = string.Empty;
+        private static float _coopReviveLastDist = float.MaxValue;
+        private const long UnreachableAllyCooldownMs = 15000;
         public static bool IsRevivingAlly { get; private set; }
 
         /// <summary>
@@ -90,6 +241,21 @@ namespace ForbiddenRitesSuite.Bot
         /// Any alive teammate (Leader or Follower) yields to CombatTask until nearby threats are cleared
         /// and avoids reviving while critically injured or inside blocking UI panels.
         /// </summary>
+        public static float ComputeEffectiveVitalPercentForRevive(int hp, int maxHp, int es, int maxEs)
+        {
+            float hpPct = maxHp > 0 ? (hp * 100f / maxHp) : 0f;
+            if (maxHp > 0 && maxEs >= maxHp * 0.4f && es > 0)
+            {
+                float esPct = es * 100f / Math.Max(1, maxEs);
+                if (esPct >= 25f)
+                {
+                    float effPct = (hp + es) * 100f / Math.Max(1, maxHp + maxEs);
+                    return Math.Max(hpPct, effPct);
+                }
+            }
+            return hpPct;
+        }
+
         public static bool ShouldAttemptCoopAllyRevive(
             bool inCombatZone,
             bool inParty,
@@ -148,31 +314,157 @@ namespace ForbiddenRitesSuite.Bot
             catch { }
 
             if (downedAlly == null)
+            {
+                _coopReviveMoveTargetName = string.Empty;
+                _coopReviveLastDist = float.MaxValue;
+                _coopReviveProgressSw.Reset();
                 return false;
+            }
+
+            uint currentAreaHash = 0;
+            try { currentAreaHash = LokiPoe.LocalData.AreaHash; } catch { }
+            if (_coopReviveAreaHash != currentAreaHash)
+            {
+                _coopReviveAreaHash = currentAreaHash;
+                _unreachableAllyCooldowns.Clear();
+                _coopReviveMoveTargetName = string.Empty;
+                _coopReviveLastDist = float.MaxValue;
+                _coopReviveProgressSw.Reset();
+            }
+
+            if (_unreachableAllyCooldowns.TryGetValue(downedAlly.Name ?? string.Empty, out var coolSw))
+            {
+                if (coolSw.ElapsedMilliseconds < UnreachableAllyCooldownMs)
+                    return false;
+                _unreachableAllyCooldowns.Remove(downedAlly.Name ?? string.Empty);
+            }
+
+            bool activeBossFight = false;
+            try
+            {
+                activeBossFight = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                    .Any(m => m != null && m.IsValid &&
+                              IsActiveBossBlockingRevive(
+                                  m.IsAliveHostile,
+                                  m.IsTargetable,
+                                  m.Rarity == Rarity.Unique,
+                                  m.Distance,
+                                  m.Position.Distance(downedAlly.Position),
+                                  150f,
+                                  m.IsHidden || m.CannotDie || ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) || ForbiddenRitesRoutine.IsDamageImmune(m)));
+            }
+            catch { }
+
+            if (activeBossFight)
+            {
+                IsRevivingAlly = false;
+                if (!_coopReviveLogSw.IsRunning || _coopReviveLogSw.ElapsedMilliseconds >= 5000)
+                {
+                    _coopReviveLogSw.Restart();
+                    Log.InfoFormat("[ResurrectionTask] Deferring revive of '{0}' until active Unique boss fight is over (staying high DPS).", downedAlly.Name);
+                }
+                return false;
+            }
 
             int closeHostiles = 0;
             try
             {
                 closeHostiles = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
                     .Count(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable &&
+                                !m.IsHidden && !m.CannotDie &&
+                                !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) &&
+                                !ForbiddenRitesRoutine.IsDamageImmune(m) &&
                                 (m.Distance <= 32f || m.Position.Distance(downedAlly.Position) <= 28f));
             }
             catch { }
 
-            if (!ShouldAttemptCoopAllyRevive(inCombatZone, partyCount >= 2, true, closeHostiles, LokiPoe.Me.HealthPercent, uiBlocking))
+            float myVitalPct = ComputeEffectiveVitalPercentForRevive(
+                LokiPoe.Me.Health,
+                LokiPoe.Me.MaxHealth,
+                LokiPoe.Me.EnergyShield,
+                LokiPoe.Me.EnergyShieldMax);
+            if (!ShouldAttemptCoopAllyRevive(inCombatZone, partyCount >= 2, true, closeHostiles, myVitalPct, uiBlocking))
                 return false;
 
-            IsRevivingAlly = true;
-            if (downedAlly.Distance > 22f && PlayerMoverManager.Current != null)
+            bool approachPromptVisible = false;
+            try
             {
-                PlayerMoverManager.Current.MoveTowards(downedAlly.Position);
-                if (!_coopReviveLogSw.IsRunning || _coopReviveLogSw.ElapsedMilliseconds >= 3000)
+                var ingameUi = DreamPoeBot.Loki.Controllers.GameController.Instance?.Game?.IngameState?.IngameUi;
+                if (ingameUi != null)
                 {
-                    _coopReviveLogSw.Restart();
-                    Log.InfoFormat("[ResurrectionTask] Moving into revive range for downed teammate '{0}' (dist={1:F1}).", downedAlly.Name, downedAlly.Distance);
+                    approachPromptVisible = ContainsVisibleText(ingameUi, IsApproachToReviveText, depth: 0);
                 }
-                await Coroutine.Sleep(120);
-                return true;
+            }
+            catch { }
+
+            float targetReviveRange = approachPromptVisible ? 8f : 22f;
+            if (downedAlly.Distance > targetReviveRange)
+            {
+                var myPos = LokiPoe.MyPosition;
+                var allyPos = downedAlly.Position;
+                bool hasLos = false;
+                try { hasLos = ExilePather.CanObjectSee(myPos, allyPos, out _); } catch { }
+
+                bool blockedByClosedBossDoor = false;
+                try
+                {
+                    float distToAlly = downedAlly.Distance;
+                    blockedByClosedBossDoor = LokiPoe.ObjectManager.GetObjectsByType<TriggerableBlockage>()
+                        .Any(b => b != null && b.IsValid && !b.IsOpened && !b.IsTargetable &&
+                                  !string.IsNullOrEmpty(b.Metadata) &&
+                                  (b.Metadata.Contains("BossForceField", StringComparison.OrdinalIgnoreCase) ||
+                                   b.Metadata.Contains("ArenaDoor", StringComparison.OrdinalIgnoreCase) ||
+                                   b.Metadata.Contains("ForceField", StringComparison.OrdinalIgnoreCase)) &&
+                                  b.Position.Distance(myPos) <= distToAlly + 15f &&
+                                  b.Position.Distance(allyPos) <= distToAlly + 15f);
+                }
+                catch { }
+
+                if (!string.Equals(_coopReviveMoveTargetName, downedAlly.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    _coopReviveMoveTargetName = downedAlly.Name ?? string.Empty;
+                    _coopReviveLastDist = downedAlly.Distance;
+                    _coopReviveProgressSw.Restart();
+                }
+                else if (downedAlly.Distance + 3f < _coopReviveLastDist)
+                {
+                    _coopReviveLastDist = downedAlly.Distance;
+                    _coopReviveProgressSw.Restart();
+                }
+
+                long noProgressMs = _coopReviveProgressSw.IsRunning ? _coopReviveProgressSw.ElapsedMilliseconds : 0;
+                if (ShouldSkipUnreachableAllyRevive(hasLos, blockedByClosedBossDoor, downedAlly.Distance, noProgressMs, false))
+                {
+                    _unreachableAllyCooldowns[downedAlly.Name ?? string.Empty] = Stopwatch.StartNew();
+                    _coopReviveMoveTargetName = string.Empty;
+                    _coopReviveLastDist = float.MaxValue;
+                    _coopReviveProgressSw.Reset();
+                    IsRevivingAlly = false;
+                    Log.WarnFormat(
+                        "[ResurrectionTask] Downed teammate '{0}' at {1} is unreachable (dist={2:F1}, los={3}, closedBossDoor={4}, stallMs={5}). Skipping revive for {6}s so other tasks can proceed.",
+                        downedAlly.Name, allyPos, downedAlly.Distance, hasLos, blockedByClosedBossDoor, noProgressMs, UnreachableAllyCooldownMs / 1000);
+                    return false;
+                }
+
+                IsRevivingAlly = true;
+                if (PlayerMoverManager.Current != null)
+                {
+                    PlayerMoverManager.Current.MoveTowards(allyPos);
+                    if (!_coopReviveLogSw.IsRunning || _coopReviveLogSw.ElapsedMilliseconds >= 3000)
+                    {
+                        _coopReviveLogSw.Restart();
+                        Log.InfoFormat("[ResurrectionTask] Moving into revive range for downed teammate '{0}' (dist={1:F1}).", downedAlly.Name, downedAlly.Distance);
+                    }
+                    await Coroutine.Sleep(120);
+                    return true;
+                }
+            }
+            else
+            {
+                _coopReviveMoveTargetName = string.Empty;
+                _coopReviveLastDist = float.MaxValue;
+                _coopReviveProgressSw.Reset();
+                IsRevivingAlly = true;
             }
 
             // Verified live PoE2 co-op revive protocol:
@@ -205,17 +497,25 @@ namespace ForbiddenRitesSuite.Bot
                 }
 
                 (clickX, clickY) = global::ForbiddenRitesBot.Humanizer.NormalizeWorldToScreenForClient(clickX, clickY, coordinateIsViewportRelative: false);
+                int yOffset = CoopReviveYOffsets[_coopReviveMissCount % CoopReviveYOffsets.Length];
+                clickY = Math.Max(40, Math.Min(680, clickY + yOffset));
                 string allyName = downedAlly.Name;
                 var allyPos = downedAlly.Position;
-                Log.InfoFormat("[ResurrectionTask] Holding LMB at ({0}, {1}) to revive downed teammate '{2}' (dist={3:F1}).",
-                    clickX, clickY, allyName, downedAlly.Distance);
+                Log.InfoFormat("[ResurrectionTask] Holding LMB at ({0}, {1}) (yOff={2}) to revive downed teammate '{3}' (dist={4:F1}).",
+                    clickX, clickY, yOffset, allyName, downedAlly.Distance);
 
                 var holdSw = Stopwatch.StartNew();
                 bool lmbPressed = false;
+                bool lbuttonKeyHeld = false;
+                bool reviveActionSeen = false;
                 try
                 {
                     MouseManager.SetMousePosition(new Vector2i(clickX, clickY), false);
                     await Coroutine.Sleep(80);
+                    // Verified live on PoE2 co-op: PressLMB alone drops the 'RevivePlayer' channel after ~1s;
+                    // holding Keys.LButton via ProcessHookManager keeps the channel active until revive completes (~1.3s).
+                    LokiPoe.ProcessHookManager.SetKeyState(Keys.LButton, unchecked((short)0x8000));
+                    lbuttonKeyHeld = true;
                     MouseManager.PressLMB(clickX, clickY);
                     lmbPressed = true;
 
@@ -224,7 +524,11 @@ namespace ForbiddenRitesSuite.Bot
                         await Coroutine.Sleep(150);
                         if (!BotManager.IsRunning || !LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
                             break;
-                        if (LokiPoe.Me.HealthPercent < 45f)
+                        if (ComputeEffectiveVitalPercentForRevive(
+                                LokiPoe.Me.Health,
+                                LokiPoe.Me.MaxHealth,
+                                LokiPoe.Me.EnergyShield,
+                                LokiPoe.Me.EnergyShieldMax) < 45f)
                             break;
 
                         var liveAlly = LokiPoe.ObjectManager.GetObjectsByType<Player>()
@@ -232,15 +536,59 @@ namespace ForbiddenRitesSuite.Bot
                         if (liveAlly == null || !liveAlly.IsDead)
                         {
                             Log.InfoFormat("[ResurrectionTask] Successfully revived teammate '{0}' in {1}ms!", allyName, holdSw.ElapsedMilliseconds);
+                            _coopReviveMissCount = 0;
                             IsRevivingAlly = false;
                             return true;
+                        }
+
+                        string currentSkill = string.Empty;
+                        try { currentSkill = LokiPoe.Me.CurrentAction?.Skill?.Name ?? string.Empty; } catch { }
+                        if (IsReviveActionActive(currentSkill))
+                        {
+                            reviveActionSeen = true;
+                        }
+                        else if (reviveActionSeen && holdSw.ElapsedMilliseconds > 600)
+                        {
+                            Log.WarnFormat("[ResurrectionTask] RevivePlayer channel dropped at {0}ms for '{1}'; retrying.", holdSw.ElapsedMilliseconds, allyName);
+                            break;
+                        }
+                        else if (!reviveActionSeen && holdSw.ElapsedMilliseconds >= 1800)
+                        {
+                            _coopReviveMissCount++;
+                            Log.InfoFormat("[ResurrectionTask] RevivePlayer did not start after {0}ms at ({1}, {2}); cycling yOff (miss={3}).",
+                                holdSw.ElapsedMilliseconds, clickX, clickY, _coopReviveMissCount);
+                            break;
                         }
 
                         bool danger = false;
                         try
                         {
                             danger = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
+                                .Any(m => m != null && m.IsValid &&
+                                          IsActiveBossBlockingRevive(
+                                              m.IsAliveHostile,
+                                              m.IsTargetable,
+                                              m.Rarity == Rarity.Unique,
+                                              m.Distance,
+                                              m.Position.Distance(liveAlly.Position),
+                                              150f,
+                                              m.IsHidden || m.CannotDie || ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) || ForbiddenRitesRoutine.IsDamageImmune(m)));
+                        }
+                        catch { }
+                        if (danger)
+                        {
+                            Log.InfoFormat("[ResurrectionTask] Interrupting revive of '{0}' — active Unique boss detected; resuming DPS.", allyName);
+                            break;
+                        }
+
+                        danger = false;
+                        try
+                        {
+                            danger = LokiPoe.ObjectManager.GetObjectsByType<Monster>()
                                 .Any(m => m != null && m.IsValid && m.IsAliveHostile && m.IsTargetable &&
+                                          !m.IsHidden && !m.CannotDie &&
+                                          !ForbiddenRitesRoutine.IsIgnoredDaemonEntity(m) &&
+                                          !ForbiddenRitesRoutine.IsDamageImmune(m) &&
                                           (m.Distance <= 32f || m.Position.Distance(allyPos) <= 28f));
                         }
                         catch { }
@@ -256,6 +604,10 @@ namespace ForbiddenRitesSuite.Bot
                     if (lmbPressed)
                     {
                         try { MouseManager.ReleaseLMB(clickX, clickY); } catch { }
+                    }
+                    if (lbuttonKeyHeld)
+                    {
+                        try { LokiPoe.ProcessHookManager.SetKeyState(Keys.LButton, 0); } catch { }
                     }
                 }
             }
@@ -668,6 +1020,50 @@ namespace ForbiddenRitesSuite.Bot
 
             LokiPoe.ProcessHookManager.ClearAllKeyStates();
 
+            // Tier 0: If the 'Respawn at Checkpoint' confirmation modal is open on top of ResurrectPanel/Escape menu, click 'confirm' first.
+            try
+            {
+                var ingameUi = DreamPoeBot.Loki.Controllers.GameController.Instance?.Game?.IngameState?.IngameUi;
+                if (ingameUi != null)
+                {
+                    Element confirmBtn = null;
+                    for (int i = (int)ingameUi.ChildCount - 1; i >= 0; i--)
+                    {
+                        var c = ingameUi.Children[i];
+                        if (c != null && c.IsVisible)
+                        {
+                            confirmBtn = FindCheckpointConfirmButton(c);
+                            if (confirmBtn != null) break;
+                        }
+                    }
+
+                    if (confirmBtn != null)
+                    {
+                        var pos = confirmBtn.CenterClickLocation();
+                        var cr = LokiPoe.ClientWindowInfo.Client;
+                        int cw = cr.Right - cr.Left;
+                        int ch = cr.Bottom - cr.Top;
+                        bool inClientRelativeBounds = pos.X > 20 && pos.X < cw - 20 &&
+                                                      pos.Y > 20 && pos.Y < ch - 20;
+                        if (inClientRelativeBounds)
+                        {
+                            Log.WarnFormat("[ResurrectionTask] Found visible 'Respawn at Checkpoint' confirm button at client-relative {0}. Clicking...", pos);
+                            MouseManager.SetMousePosition(pos, false);
+                            await Coroutine.Sleep(60);
+                            MouseManager.ClickLMB(pos.X, pos.Y);
+                            await Coroutine.Sleep(1500);
+                            return true;
+                        }
+                        Log.WarnFormat("[ResurrectionTask] Ignoring off-screen confirm button at {0} (client={1},{2}..{3},{4}).",
+                            pos, cr.Left, cr.Top, cr.Right, cr.Bottom);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Debug("[ResurrectionTask] Tier 0 confirm modal search exception: " + ex.Message);
+            }
+
             // Tier 1: Search IngameUi for active PoE2 death panel (Child 88 or any visible dialog with 'resurrect')
             try
             {
@@ -725,6 +1121,71 @@ namespace ForbiddenRitesSuite.Bot
             {
                 Log.Debug("[ResurrectionTask] Tier 1 element search exception: " + ex.Message);
             }
+
+            // Tier 1b: If the Escape menu is open while dead and ResurrectPanel is closed, click 'respawn at checkpoint'
+            // to trigger the confirmation modal (which Tier 0 confirms on the next tick).
+            if (LokiPoe.Me.IsDead && !LokiPoe.InGameState.ResurrectPanel.IsOpened)
+            {
+                try
+                {
+                    var ingameUi = DreamPoeBot.Loki.Controllers.GameController.Instance?.Game?.IngameState?.IngameUi;
+                    if (ingameUi != null)
+                    {
+                        Element menuBtn = null;
+                        for (int i = (int)ingameUi.ChildCount - 1; i >= 0; i--)
+                        {
+                            var c = ingameUi.Children[i];
+                            if (c != null && c.IsVisible)
+                            {
+                                menuBtn = FindVisibleTextElement(c, IsRespawnAtCheckpointMenuText, depth: 0);
+                                if (menuBtn != null) break;
+                            }
+                        }
+
+                        if (menuBtn != null)
+                        {
+                            var pos = menuBtn.CenterClickLocation();
+                            var cr = LokiPoe.ClientWindowInfo.Client;
+                            int cw = cr.Right - cr.Left;
+                            int ch = cr.Bottom - cr.Top;
+                            bool inClientRelativeBounds = pos.X > 20 && pos.X < cw - 20 &&
+                                                          pos.Y > 20 && pos.Y < ch - 20;
+                            if (inClientRelativeBounds)
+                            {
+                                Log.WarnFormat("[ResurrectionTask] Found visible Escape-menu 'respawn at checkpoint' button at client-relative {0}. Clicking...", pos);
+                                MouseManager.SetMousePosition(pos, false);
+                                await Coroutine.Sleep(60);
+                                MouseManager.ClickLMB(pos.X, pos.Y);
+                                await Coroutine.Sleep(1000);
+                                return true;
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Debug("[ResurrectionTask] Tier 1b Escape-menu search exception: " + ex.Message);
+                }
+            }
+
+            // Tier 1c: If ResurrectPanel is open with 'Wait for Party Members to Revive you' active and no enabled
+            // Resurrect button was found (PoE2 disables respawn_button.IsEnable while a teammate can revive you),
+            // yield cleanly instead of hammering disabled coordinates or Tier 2/3.
+            try
+            {
+                if (LokiPoe.InGameState.ResurrectPanel.IsOpened &&
+                    LokiPoe.InGameState.ResurrectPanel.IsWaitForPartyRezVisible)
+                {
+                    if (!_waitForPartyRezLogSw.IsRunning || _waitForPartyRezLogSw.ElapsedMilliseconds >= 10000)
+                    {
+                        _waitForPartyRezLogSw.Restart();
+                        Log.Info("[ResurrectionTask] 'respawn_button' is disabled while 'Wait for Party Members to Revive you' is active; waiting for teammate revive.");
+                    }
+                    await Coroutine.Sleep(500);
+                    return true;
+                }
+            }
+            catch { }
 
             // Tier 2: ResurrectPanel.Resurrect API fallback
             try

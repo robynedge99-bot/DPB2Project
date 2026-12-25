@@ -115,13 +115,21 @@ builder.Services.ConfigureHttpJsonOptions(opts =>
 builder.Services.AddSingleton(config);
 builder.Services.AddSingleton<IProcessRunner, WindowsProcessRunner>();
 builder.Services.AddHttpClient("bridge", c => c.Timeout = TimeSpan.FromMilliseconds(1500));
+builder.Services.AddHttpClient("mcp", c => c.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddHttpClient("pob", c => c.Timeout = TimeSpan.FromSeconds(4));
 builder.Services.AddHttpClient<IMcpEvalClient, HttpMcpEvalClient>();
 builder.Services.AddSingleton<ProcessLifecycleManager>();
+builder.Services.AddSingleton<Dpb2Supervisor.Core.Isolation.IJobObjectController, JobObjectController>();
+builder.Services.AddSingleton<Dpb2Supervisor.Core.Isolation.IIsolationBackend, LocalUserSession1Backend>();
+builder.Services.AddSingleton<ApiTokenManager>();
+builder.Services.AddSingleton<SlotCredentialStore>();
+builder.Services.AddSingleton<HostMetricsService>();
+builder.Services.AddSingleton<OrchestratorService>();
 builder.Services.AddSingleton<SupervisorHostedService>();
 if (!isSmokeCheck)
 {
     builder.Services.AddHostedService(sp => sp.GetRequiredService<SupervisorHostedService>());
+    builder.Services.AddHostedService<OrchestratorAutoLoginService>();
 }
 builder.Services.AddSignalR()
     .AddJsonProtocol(opts =>
@@ -151,6 +159,7 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.MapHub<TelemetryHub>("/hub/telemetry");
+app.MapOrchestratorV2Endpoints();
 
 app.MapGet("/api/status", (SupervisorHostedService sup) => Results.Ok(sup.GetStatus()));
 app.MapGet("/api/incidents", (SupervisorHostedService sup) => Results.Ok(sup.GetIncidents()));

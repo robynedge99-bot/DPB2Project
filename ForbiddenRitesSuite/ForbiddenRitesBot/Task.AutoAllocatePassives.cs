@@ -38,6 +38,8 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly ILog Log = Logger.GetLoggerInstanceForType();
         private readonly Stopwatch _runSw = Stopwatch.StartNew();
         private readonly Stopwatch _skillsUiNoSpendCooldownSw = new Stopwatch();
+        private int _consecutiveNoSpendCount;
+        private int _lastNoSpendLevel = -1;
         private readonly Stopwatch _respecCheckSw = Stopwatch.StartNew();
         private bool _loggedPathComplete;
         private uint _lastRespecAreaHash;
@@ -1985,9 +1987,28 @@ namespace ForbiddenRitesSuite.Bot
             }
         }
 
+        /// <summary>
+        /// Returns true for non-allocatable PoE2 mastery hub nodes (e.g. "mastery_two_hand_6774",
+        /// "oracle_totems_mastery1") that appear as graph edges in PassiveSkillGraph with 0 stats
+        /// and cannot be hovered or allocated in SkillsUi.
+        /// Real allocatable notables containing "Mastery" in their display name (e.g. "Temporal Mastery",
+        /// "Weapon Mastery: Ruin") do not use the mastery_ / _mastery Id convention.
+        /// </summary>
+        public static bool IsMasteryHubNodeId(string nodeId)
+        {
+            if (string.IsNullOrWhiteSpace(nodeId))
+                return false;
+
+            return nodeId.StartsWith("mastery_", StringComparison.OrdinalIgnoreCase) ||
+                   nodeId.IndexOf("_mastery", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private static bool IsExcludedPassiveGraphNode(DreamPoeBot.Loki.RemoteMemoryObjects.ServerData.PassiveSkillGraphNode node)
         {
             if (node == null)
+                return true;
+
+            if (IsMasteryHubNodeId(node.Id))
                 return true;
 
             string statText = GetPassiveNodeStatText(node.PassiveSkillGraphId);
@@ -2538,6 +2559,24 @@ namespace ForbiddenRitesSuite.Bot
             return computed;
         }
 
+        private static string _lastClassMismatchLoggedFor = string.Empty;
+
+        /// <summary>
+        /// Hard safety guard: prevents a BuildProfile for one PoE2 class (e.g. Witch)
+        /// from ever allocating or refunding passive nodes on a mismatched class (e.g. Duelist).
+        /// Also blocks the DefaultWitchTargetNotables fallback when no profile is loaded on non-Witch classes.
+        /// </summary>
+        public static bool IsBuildProfileClassCompatible(string characterClassName, string profileClassName)
+        {
+            string charCls = (characterClassName ?? string.Empty).Trim();
+            string profCls = (profileClassName ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(charCls))
+                return true;
+            if (string.IsNullOrEmpty(profCls))
+                return string.Equals(charCls, "Witch", StringComparison.OrdinalIgnoreCase);
+            return string.Equals(charCls, profCls, StringComparison.OrdinalIgnoreCase);
+        }
+
         private async Task<bool> TryRespecOffPathNodesInTown(
             System.Collections.Generic.IReadOnlyList<string> targetNotables,
             int minEsForCi,
@@ -2788,6 +2827,17 @@ namespace ForbiddenRitesSuite.Bot
 
             var profile = Poe2BuildProfileEngine.GetActiveProfile(ForbiddenRitesSettings.Instance);
             var activeStage = Poe2BuildProfileEngine.GetActiveStage(ForbiddenRitesSettings.Instance);
+            string meClass = LokiPoe.Me.Class.ToString();
+            if (!IsBuildProfileClassCompatible(meClass, profile?.Class))
+            {
+                if (_lastClassMismatchLoggedFor != meClass + "|" + (profile?.ProfileName ?? ""))
+                {
+                    _lastClassMismatchLoggedFor = meClass + "|" + (profile?.ProfileName ?? "");
+                    Log.WarnFormat("[AutoAllocatePassivesTask] Skipping passive allocation/respec: character class '{0}' does not match active BuildProfile '{1}' (Class='{2}').",
+                        meClass, profile?.ProfileName ?? "<none>", profile?.Class ?? "<none>");
+                }
+                return false;
+            }
             if (!ShouldAllowPassiveAllocationAtLevel(LokiPoe.Me.Level, ForbiddenRitesSettings.Instance, profile, activeStage))
                 return false;
 
@@ -2848,7 +2898,18 @@ namespace ForbiddenRitesSuite.Bot
             {
                 if (_loggedPathComplete)
                     return false;
-                if (_skillsUiNoSpendCooldownSw.IsRunning && _skillsUiNoSpendCooldownSw.ElapsedMilliseconds < 15000)
+                int curLvl = 0;
+                try { curLvl = LokiPoe.Me.Level; } catch { }
+                if (curLvl > 0 && _lastNoSpendLevel > 0 && curLvl != _lastNoSpendLevel)
+                {
+                    _consecutiveNoSpendCount = 0;
+                    _lastNoSpendLevel = curLvl;
+                    _skillsUiNoSpendCooldownSw.Reset();
+                }
+                long noSpendCooldownMs = _consecutiveNoSpendCount >= 3 ? 300000L
+                    : _consecutiveNoSpendCount == 2 ? 60000L
+                    : 30000L;
+                if (_skillsUiNoSpendCooldownSw.IsRunning && _skillsUiNoSpendCooldownSw.ElapsedMilliseconds < noSpendCooldownMs)
                     return false;
                 if (_runSw.ElapsedMilliseconds < 1200)
                     return false;
@@ -2989,7 +3050,18 @@ namespace ForbiddenRitesSuite.Bot
 
             bool closedExternally = !LokiPoe.InGameState.SkillsUi.IsOpened;
             if (allocatedThisPass == 0 || closedExternally)
+            {
+                _consecutiveNoSpendCount++;
+                try { _lastNoSpendLevel = LokiPoe.Me.Level; } catch { }
                 _skillsUiNoSpendCooldownSw.Restart();
+                long nextCdSec = _consecutiveNoSpendCount >= 3 ? 300 : _consecutiveNoSpendCount == 2 ? 60 : 30;
+                Log.InfoFormat("[AutoAllocatePassivesTask] No passive points allocated (streak={0}); backing off SkillsUi for {1}s.",
+                    _consecutiveNoSpendCount, nextCdSec);
+            }
+            else
+            {
+                _consecutiveNoSpendCount = 0;
+            }
 
             if (activeWeaponSetMode != 0 && LokiPoe.InGameState.SkillsUi.IsOpened)
                 await TrySelectWeaponSetModeAsync(0, activeWeaponSetMode);

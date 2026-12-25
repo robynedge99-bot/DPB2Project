@@ -63,6 +63,11 @@ namespace ForbiddenRitesSuite.Bot
         public string Author => "Antigravity";
         public string Version => "1.1.0";
 
+        public static bool IsKingsmarchShipInteractablePathReachable(bool hasWalkableTile, float pathDistance)
+        {
+            return hasWalkableTile && !float.IsNaN(pathDistance) && !float.IsInfinity(pathDistance) && pathDistance < 1_000_000f;
+        }
+
         public void Start()
         {
             _visitedRenly = false;
@@ -428,10 +433,13 @@ namespace ForbiddenRitesSuite.Bot
 
                         if (!LoopWatchdog.RecordAction("TownFloatingNpc:" + (questNpc.Name ?? string.Empty), questNpc.Position.ToString(), maxRepeats: 3, windowSeconds: 15.0))
                         {
-                            _interactedFloatingNpcIdsThisVisit.Add(questNpc.Id);
                             Log.InfoFormat("[TownQuestTask] Interacting with quest NPC '{0}'...", questNpc.Name);
                             await Coroutines.InteractWith(questNpc, false);
                             await Coroutine.Sleep(400);
+                            if (LokiPoe.InGameState.NpcDialogUi.IsOpened || LokiPoe.InGameState.RewardUi.IsOpened)
+                            {
+                                _interactedFloatingNpcIdsThisVisit.Add(questNpc.Id);
+                            }
                             return true;
                         }
                         Log.WarnFormat("[TownQuestTask] Circuit-breaking repeated floating quest NPC '{0}' interaction at {1} (cooldown 60s).",
@@ -1330,6 +1338,15 @@ namespace ForbiddenRitesSuite.Bot
                                      (o is Npc &&
                                       ((o.Name ?? string.Empty).Contains("Makoru", StringComparison.OrdinalIgnoreCase) ||
                                        (o.Name ?? string.Empty).Contains("Kanu", StringComparison.OrdinalIgnoreCase)))))
+                        .Where(o =>
+                        {
+                            Vector2i walkPos = ExilePather.IsWalkable(o.Position)
+                                ? o.Position
+                                : ExilePather.FastWalkablePositionFor(o.Position, 20, true);
+                            return IsKingsmarchShipInteractablePathReachable(
+                                walkPos != Vector2i.Zero,
+                                walkPos != Vector2i.Zero ? ExilePather.PathDistance(myPos, walkPos) : float.MaxValue);
+                        })
                         .OrderByDescending(o => o.IsHighlightable ? 1 : 0)
                         .ThenByDescending(o => (o.Name ?? string.Empty).Contains("Makoru", StringComparison.OrdinalIgnoreCase))
                         .ThenByDescending(o => (o.Name ?? string.Empty).Contains("Kanu", StringComparison.OrdinalIgnoreCase))

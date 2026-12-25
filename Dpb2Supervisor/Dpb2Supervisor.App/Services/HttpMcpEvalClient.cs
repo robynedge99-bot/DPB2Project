@@ -25,10 +25,16 @@ public sealed class HttpMcpEvalClient : IMcpEvalClient
 
     public string? LastError { get; private set; }
 
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public HttpMcpEvalClient(HttpClient http, SupervisorConfig config, ILogger<HttpMcpEvalClient>? logger = null)
+        : this(http, config.McpEvalBaseUrl, logger)
     {
-        _http = http;
-        _baseUrl = config.McpEvalBaseUrl.TrimEnd('/');
+    }
+
+    public HttpMcpEvalClient(HttpClient http, string baseUrl, ILogger<HttpMcpEvalClient>? logger = null)
+    {
+        _http = http ?? throw new ArgumentNullException(nameof(http));
+        _baseUrl = (baseUrl ?? string.Empty).TrimEnd('/');
         _logger = logger;
     }
 
@@ -69,7 +75,34 @@ public sealed class HttpMcpEvalClient : IMcpEvalClient
             ct);
 
     public Task<bool> RecoverFromMenuAsync(CancellationToken ct = default) =>
-        ExecuteCSharpAsync(
+        RecoverFromMenuAsync(email: null, password: null, characterName: null, ct);
+
+    public Task<bool> RecoverFromMenuAsync(string? email, string? password, string? characterName, CancellationToken ct = default) =>
+        ExecuteCSharpAsync(BuildMenuRecoveryScript(email, password, characterName), ct);
+
+    /// <summary>
+    /// Builds the DPBMcpEval C# snippet for login + exact character selection.
+    /// Never log the returned script when credentials are supplied.
+    /// </summary>
+    public static string BuildMenuRecoveryScript(string? email, string? password, string? characterName)
+    {
+        static string ToCSharpLiteral(string value) =>
+            "\"" + value
+                .Replace("\\", "\\\\")
+                .Replace("\"", "\\\"")
+                .Replace("\r", "\\r")
+                .Replace("\n", "\\n") + "\"";
+
+        string charSelection = !string.IsNullOrWhiteSpace(characterName)
+            ? $"  var target = LokiPoe.SelectCharacterState.Characters.FirstOrDefault(c => string.Equals(c.Name, {ToCSharpLiteral(characterName.Trim())}, System.StringComparison.OrdinalIgnoreCase)) ?? LokiPoe.SelectCharacterState.Characters.FirstOrDefault(); "
+            : "  var target = LokiPoe.SelectCharacterState.Characters.FirstOrDefault(); ";
+
+        string loginCall = !string.IsNullOrWhiteSpace(email) && !string.IsNullOrEmpty(password)
+            ? $"LokiPoe.LoginState.Login({ToCSharpLiteral(email.Trim())}, {ToCSharpLiteral(password)});"
+            : "LokiPoe.LoginState.Login(false);";
+
+        return
+            "using System;\n" +
             "using System.Linq;\n" +
             "using DreamPoeBot.Loki.Game;\n" +
             "using DreamPoeBot.Loki.Bot;\n" +
@@ -77,13 +110,13 @@ public sealed class HttpMcpEvalClient : IMcpEvalClient
             "if (LokiPoe.IsInGame) return true; " +
             "if (LokiPoe.StateManager.IsSelectCharacterStateActive) { " +
             "  if (!LokiPoe.SelectCharacterState.IsCharacterListLoaded) return false; " +
-            "  var first = LokiPoe.SelectCharacterState.Characters.FirstOrDefault(); " +
-            "  if (first != null) { LokiPoe.SelectCharacterState.SelectCharacter(first.Name); return true; } " +
+            charSelection +
+            "  if (target != null) { LokiPoe.SelectCharacterState.SelectCharacter(target.Name); return true; } " +
             "  return false; " +
             "} " +
-            "if (!LokiPoe.LoginState.IsConnecting) { LokiPoe.LoginState.Login(false); return true; } " +
-            "return false; } }",
-            ct);
+            "if (!LokiPoe.LoginState.IsConnecting) { " + loginCall + " return true; } " +
+            "return false; } }";
+    }
 
     private async Task<bool> ExecuteCSharpAsync(string code, CancellationToken ct)
     {

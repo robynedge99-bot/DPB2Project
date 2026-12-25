@@ -13,4 +13,6 @@ public interface IMcpEvalClient
     Task<bool> StartBotAsync(CancellationToken ct = default);
     Task<bool> StopBotAsync(CancellationToken ct = default);
     Task<bool> RecoverFromMenuAsync(CancellationToken ct = default);
+    Task<bool> RecoverFromMenuAsync(string? email, string? password, string? characterName, CancellationToken ct = default) =>
+        RecoverFromMenuAsync(ct);
 }

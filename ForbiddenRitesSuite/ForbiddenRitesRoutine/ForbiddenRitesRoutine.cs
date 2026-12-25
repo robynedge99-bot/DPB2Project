@@ -1001,6 +1001,26 @@ namespace ForbiddenRitesSuite.Routine
                                 await Coroutine.Sleep(45);
                                 return LogicResult.Provided;
                             }
+                            if (myPos.Distance(safeCenter) > 8f)
+                            {
+                                // Fallback when closing spear wall blocks ExilePather.PathExistsBetween/MoveTowards:
+                                // force direct inward roll/move toward arena center so we never stand frozen on the spears.
+                                _lastBossOrbitMs = nowMs;
+                                LokiPoe.ProcessHookManager.ClearAllKeyStates();
+                                MouseManager.SetMousePos("ForbiddenRitesRoutine.ViperCenterUnstuck", safeCenter, false);
+                                if (nowMs - _lastKiteMs >= 750)
+                                {
+                                    _lastKiteMs = nowMs;
+                                    LokiPoe.Input.SimulateKeyEvent(Keys.Space, true, false, true);
+                                    await Coroutine.Sleep(150);
+                                }
+                                else
+                                {
+                                    PlayerMoverManager.Current.MoveTowards(safeCenter);
+                                    await Coroutine.Sleep(55);
+                                }
+                                return LogicResult.Provided;
+                            }
                         }
                         else if (viperBossObj == null || !viperBossObj.IsTargetable)
                         {
@@ -1138,13 +1158,16 @@ namespace ForbiddenRitesSuite.Routine
             // or 2 Normal stragglers (> 28f away or without Contagion+ED combo);
             // ALWAYS engage Magic (3.5x XP), Rare, Unique, dense packs (>= 3), 2-mob Normal drive-bys <= 28f with Contagion+ED, or monsters <= 20f!
             bool isEndgameMap = LokiPoe.CurrentWorldArea?.IsMap == true;
+            int partyCountForSkip = 0;
+            try { partyCountForSkip = LokiPoe.InstanceInfo.PartyMembers?.Count ?? 0; } catch { }
             int monstersRemForSkip = 999;
             if (isEndgameMap)
             {
                 try { monstersRemForSkip = LokiPoe.InstanceInfo.MonstersRemaining; } catch { }
             }
             float normalStragglerMinDist = (isEndgameMap && monstersRemForSkip > 15 && LokiPoe.Me.HealthPercent >= 80f) ? 10f : 20f;
-            if ((isEndgameMap || (settings.SkipIsolatedWhiteStragglersOnXpPace && IsOnOrAboveSafeXpCurve(out _, out _, out _))) &&
+            if (partyCountForSkip < 2 &&
+                (isEndgameMap || (settings.SkipIsolatedWhiteStragglersOnXpPace && IsOnOrAboveSafeXpCurve(out _, out _, out _))) &&
                 hostiles.Count <= 2 &&
                 hostiles.All(m => m.Rarity == Rarity.Normal && !IsInCullRange(m) && GetPriorityTargetBonus(m.Name, m.Metadata) <= 0.0) &&
                 closestHostile.Distance > normalStragglerMinDist)

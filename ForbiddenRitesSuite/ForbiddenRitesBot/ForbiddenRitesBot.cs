@@ -177,9 +177,24 @@ namespace ForbiddenRitesSuite.Bot
                 AddTimed(new EngraveUncutGemTask());
                 AddTimed(new NpcDialogTask());
                 AddTimed(new AutoIdentifyAndEquipTask());
+                AddTimed(new WaypointTaxiTask());
                 AddTimed(new PartyFollowTask());
                 if (ForbiddenRitesSettings.Instance.EnableCombat)
+                {
                     AddTimed(new CombatTask());
+                    try
+                    {
+                        var rtnSettings = ForbiddenRitesSuite.Routine.ForbiddenRitesRoutineSettings.Instance;
+                        if (rtnSettings != null)
+                        {
+                            if (rtnSettings.CombatRange < 90) rtnSettings.CombatRange = 90;
+                            if (rtnSettings.MaxCastRange < 68) rtnSettings.MaxCastRange = 68;
+                            rtnSettings.SkipIsolatedWhiteStragglersOnXpPace = false;
+                            rtnSettings.EnableDotAndDashMapClear = false;
+                        }
+                    }
+                    catch { }
+                }
                 if (ForbiddenRitesSettings.Instance.FollowLootEnabled)
                     AddTimed(new LootAndInteractTask());
                 Log.InfoFormat("[ForbiddenRitesBot] OperatingMode=PartyFollowLeader (Leader='{0}', FollowDist={1}, Combat={2}, Loot={3}, Upgrades=True, Quests=True, TownTasks=Off).",
@@ -196,6 +211,7 @@ namespace ForbiddenRitesSuite.Bot
                 AddTimed(new NpcDialogTask());
                 AddTimed(new AutoIdentifyAndEquipTask());
                 AddTimed(new TownVendorAndStashTask());
+                AddTimed(new TeamTaxiClientTask());
                 AddTimed(new TownQuestTask());
                 AddTimed(new VaalTempleTask());
                 AddTimed(new EndgameHubUnlockTask());
@@ -262,8 +278,13 @@ namespace ForbiddenRitesSuite.Bot
             PlayerMoverManager.Current?.Start();
 
             Utility.BroadcastMessage(this, "bot_started_event");
+            string modeLabel = ForbiddenRitesSettings.Instance.BotOperatingMode == BotOperatingMode.PartyFollowLeader
+                ? "PartyFollowLeader"
+                : ForbiddenRitesSettings.Instance.BotOperatingMode == BotOperatingMode.HideoutTradeOnly
+                    ? "HideoutTradeOnly"
+                    : (ForbiddenRitesSettings.Instance.AutoExploreZone ? "Autonomous Zone Explore" : "Co-Pilot Assist");
             Log.InfoFormat("[ForbiddenRitesBot] Started (Mode={0}, Routine={1}, Mover={2}).",
-                ForbiddenRitesSettings.Instance.AutoExploreZone ? "Autonomous Zone Explore" : "Co-Pilot Assist",
+                modeLabel,
                 RoutineManager.Current?.Name ?? "None",
                 PlayerMoverManager.Current?.Name ?? "None");
         }
@@ -541,10 +562,12 @@ namespace ForbiddenRitesSuite.Bot
 
                     if (LoopWatchdog.ConsumePendingCheckpointRespawn() && LokiPoe.ProcessHookManager.IsEnabled)
                     {
-                        if (ForbiddenRitesSettings.Instance.BotOperatingMode == BotOperatingMode.PartyFollowLeader &&
-                            PartyFollowTask.IsWaitingForLeaderOrInvite)
+                        if (ResurrectionTask.IsRevivingAlly ||
+                            TeamTaxiClientTask.IsClientActive ||
+                            (ForbiddenRitesSettings.Instance.BotOperatingMode == BotOperatingMode.PartyFollowLeader &&
+                             (PartyFollowTask.IsWaitingForLeaderOrInvite || WaypointTaxiTask.IsTaxiActive)))
                         {
-                            Log.Debug("[ForbiddenRitesBot] Suppressed LoopWatchdog checkpoint respawn while PartyFollowTask is waiting for leader/invite.");
+                            Log.Debug("[ForbiddenRitesBot] Suppressed LoopWatchdog checkpoint respawn while reviving ally, waiting for leader/invite, or WaypointTaxiTask/TeamTaxiClientTask is active.");
                         }
                         else
                         {

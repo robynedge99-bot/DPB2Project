@@ -281,7 +281,8 @@ namespace ForbiddenRitesSuite.Bot
                             bool isMissingGuide = audit.MissingGuideSkills.Any(m => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, m.SkillName)) &&
                                                   !ownedOrSocketedGems.Any(o => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(o, gn));
                             bool isHigherLevel = audit.HigherLevelActiveUpgrades.Any(u => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, u)) ||
-                                                 (EngraveUncutGemTask.CoreLichActiveSkills.Any(s => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, s)) &&
+                                                 (Poe2BuildProfileEngine.IsWitchBuildProfile() &&
+                                                  EngraveUncutGemTask.CoreLichActiveSkills.Any(s => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, s)) &&
                                                   audit.ObsoleteEquippedHosts.Count == 0 &&
                                                   !ownedOrSocketedGems.Any(o => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(o, gn)));
                             return isMissingGuide || isHigherLevel;
@@ -317,7 +318,8 @@ namespace ForbiddenRitesSuite.Bot
                             if (EngraveUncutGemTask.IsCutGemFailedToSocket(gn) ||
                                 EngraveUncutGemTask.IsCutGemFailedToSocket(i.Name))
                                 return false;
-                            if (!EngraveUncutGemTask.PreferredSupportSkills.Any(s => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, s)))
+                            var activeSupports = EngraveUncutGemTask.GetActivePreferredSupportSkills();
+                            if (!activeSupports.Any(s => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, s)))
                                 return false;
                             if (EngraveUncutGemTask.HasCompatibleOpenHostSocketForSupport(gn))
                                 return !ownedOrSocketedGems.Any(o =>
@@ -334,7 +336,8 @@ namespace ForbiddenRitesSuite.Bot
                         .OrderBy(i =>
                         {
                             string gn = i.FullName ?? i.Name ?? string.Empty;
-                            int idx = Array.FindIndex(EngraveUncutGemTask.PreferredSupportSkills, s => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, s));
+                            var activeSupports = EngraveUncutGemTask.GetActivePreferredSupportSkills();
+                            int idx = Array.FindIndex(activeSupports, s => EngraveUncutGemTask.MatchesSkillOrConfiguredAlias(gn, s));
                             return idx >= 0 ? idx : int.MaxValue;
                         })
                         .FirstOrDefault();

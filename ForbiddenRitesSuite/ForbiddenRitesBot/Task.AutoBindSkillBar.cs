@@ -407,6 +407,9 @@ namespace ForbiddenRitesSuite.Bot
             if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead)
                 return false;
 
+            if (!Poe2BuildProfileEngine.IsWitchBuildProfile())
+                return false;
+
             uint currentHash = LokiPoe.LocalData.AreaHash;
             if (currentHash != _lastAreaHash)
             {
@@ -465,6 +468,9 @@ namespace ForbiddenRitesSuite.Bot
         public static async Task<bool> BindMissingPrioritySkillsAsync(int maxBindsPerCall = 1, string callerName = "AutoBindSkillBarTask")
         {
             if (!LokiPoe.IsInGame || LokiPoe.Me == null || LokiPoe.Me.IsDead || !LokiPoe.ProcessHookManager.IsEnabled)
+                return false;
+
+            if (!Poe2BuildProfileEngine.IsWitchBuildProfile())
                 return false;
 
             uint currentHash = LokiPoe.LocalData.AreaHash;
@@ -585,10 +591,7 @@ namespace ForbiddenRitesSuite.Bot
 
             // Never overwrite non-Witch build skill bars (e.g., Duelist Squirechair_Autobomber_1_0)
             // with hardcoded Witch Essence Drain / Contagion bindings.
-            string activeProfile = ForbiddenRitesSettings.Instance?.ActiveBuildProfileName ?? string.Empty;
-            if (!string.IsNullOrWhiteSpace(activeProfile) &&
-                !activeProfile.Contains("Witch", StringComparison.OrdinalIgnoreCase) &&
-                !activeProfile.Contains("ED_Contagion", StringComparison.OrdinalIgnoreCase))
+            if (!Poe2BuildProfileEngine.IsWitchBuildProfile())
             {
                 return false;
             }
@@ -612,10 +615,7 @@ namespace ForbiddenRitesSuite.Bot
 
             // Never overwrite non-Witch build skill bars (e.g., Duelist Squirechair_Autobomber_1_0)
             // with hardcoded Witch Essence Drain / Contagion bindings.
-            string activeProfile = ForbiddenRitesSettings.Instance?.ActiveBuildProfileName ?? string.Empty;
-            if (!string.IsNullOrWhiteSpace(activeProfile) &&
-                !activeProfile.Contains("Witch", StringComparison.OrdinalIgnoreCase) &&
-                !activeProfile.Contains("ED_Contagion", StringComparison.OrdinalIgnoreCase))
+            if (!Poe2BuildProfileEngine.IsWitchBuildProfile())
             {
                 return false;
             }

@@ -243,7 +243,8 @@ namespace ForbiddenRitesSuite.Bot
         private static readonly Dictionary<string, Vector2i> VerifiedTownWaypointCentroids = new Dictionary<string, Vector2i>(StringComparer.OrdinalIgnoreCase)
         {
             { "G1_town", new Vector2i(282, 252) },
-            { "G2_town", new Vector2i(345, 172) }
+            { "G2_town", new Vector2i(345, 172) },
+            { "G3_town", new Vector2i(705, 692) }
         };
         private static readonly Dictionary<string, Vector2i> _discoveredTownWaypoints = new Dictionary<string, Vector2i>(StringComparer.OrdinalIgnoreCase);
         private static uint _wpSearchAreaHash;
@@ -2446,6 +2447,25 @@ namespace ForbiddenRitesSuite.Bot
                             return utzaalNode;
                         }
                     }
+
+                    // Act 3 "Return to Jungle Ruins and activate the Stone Altar" (SearchForTheVaalRepository=35)
+                    // is filtered out of fieldQuestTexts by ": Return to ", so match it explicitly here before
+                    // falling back to furthest-unlocked G3_6_2 (Jiquani's Sanctum).
+                    if (!availableWps.Contains("G3_2_2") &&
+                        ShouldReturnToJungleRuinsForStoneAltar(vaalKv.Value?.Id ?? 0, vaalKv.Value?.QuestStateText, vaalProg, questTexts))
+                    {
+                        var jungleNode = AllActsRoute.FirstOrDefault(n => !n.IsTown && n.AreaId.Equals("G3_3", StringComparison.OrdinalIgnoreCase));
+                        if (jungleNode != null)
+                        {
+                            if (_lastMatchedQuestTarget == null || _lastMatchedQuestTarget.AreaId != jungleNode.AreaId)
+                            {
+                                Log.InfoFormat("[Poe2CampaignSpeedrunRouter] Act 3 Stone Altar active (Large Soul Core retrieved) -> Target: {0} ({1}) [Act {2}]",
+                                    jungleNode.AreaName, jungleNode.AreaId, jungleNode.Act);
+                            }
+                            _lastMatchedQuestTarget = jungleNode;
+                            return jungleNode;
+                        }
+                    }
                 }
                 else if (inAct4Scope &&
                          string.IsNullOrEmpty(activeIncompleteAct4Root) &&
@@ -2780,6 +2800,52 @@ namespace ForbiddenRitesSuite.Bot
                         continue;
                     }
 
+                    // Never stay in / return to Valley of the Titans (G2_6) solely because optional Ancient Vows (MysteriousRelics)
+                    // says "Find another Relic" / "Ancient Vows" when no Clan Relic is in inventory (or PryTheFlameRuby is complete).
+                    if (string.Equals(node.AreaId, "G2_6", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool hasClanRelic = false;
+                        try
+                        {
+                            hasClanRelic = LokiPoe.InGameState.InventoryUi.InventoryControl_Main?.Inventory?.Items?.Any(
+                                it => it != null && it.IsValid &&
+                                      !string.IsNullOrEmpty(it.Name) &&
+                                      it.Name.Contains("Clan Relic", StringComparison.OrdinalIgnoreCase)) == true;
+                        }
+                        catch { }
+
+                        bool pryFlameRubyComplete = false;
+                        bool mysteriousRelicsNeedsFindOnly = false;
+                        try
+                        {
+                            var qStatesG26 = LokiPoe.InGameState.GetCurrentQuestStates();
+                            if (qStatesG26 != null)
+                            {
+                                if (qStatesG26.TryGetValue("PryTheFlameRuby", out var pfrState) &&
+                                    pfrState.Value != null && pfrState.Value.Id == 0)
+                                {
+                                    pryFlameRubyComplete = true;
+                                }
+                                if (qStatesG26.TryGetValue("MysteriousRelics", out var mrState) &&
+                                    mrState.Value != null && mrState.Value.Id != 0 && mrState.Value.Id != 255)
+                                {
+                                    string mrText = (mrState.Value.QuestStateText ?? string.Empty) + " " +
+                                                    (mrState.Value.QuestProgressText ?? string.Empty);
+                                    mysteriousRelicsNeedsFindOnly =
+                                        mrText.Contains("Find", StringComparison.OrdinalIgnoreCase) &&
+                                        !mrText.Contains("Insert", StringComparison.OrdinalIgnoreCase) &&
+                                        !mrText.Contains("Place the", StringComparison.OrdinalIgnoreCase);
+                                }
+                            }
+                        }
+                        catch { }
+
+                        if (ShouldSkipValleyOfTheTitansKeywordMatch(
+                                combinedText, hasClanRelic, pryFlameRubyComplete, mysteriousRelicsNeedsFindOnly, curAreaId))
+                        {
+                            continue;
+                        }
+                    }
                     // Never jump ahead to The Dreadnought (G2_12) while Spires of Deshar (G2_9_2) / Tor Gul
                     // or The Halani Gates (G2_3) / Risen King is still active and G2_12 is not unlocked.
                     if (string.Equals(node.AreaId, "G2_12", StringComparison.OrdinalIgnoreCase) &&
@@ -3087,6 +3153,10 @@ namespace ForbiddenRitesSuite.Bot
                 return null;
 
             availableWps ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Never let Acts 5-6 side/Conqueror quest overrides hijack Act 1-3 routing before any G5_/G6_ waypoint is unlocked
+            // (keep Act 4 allowed so TransitionKeywordsAfterG4 transitions cleanly from G4 -> G5).
+            if (curAct >= 1 && curAct < 4 && !isHideout && !HasUnlockedAct5Or6Waypoint(availableWps))
+                return null;
             var questList = (fieldQuestTexts != null && fieldQuestTexts.Count > 0) ? fieldQuestTexts : (allQuestTexts ?? Array.Empty<string>());
             string combined = string.Join(" ", questList);
 
@@ -3224,6 +3294,58 @@ namespace ForbiddenRitesSuite.Bot
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// Returns true when Valley of the Titans (G2_6) should be skipped during campaign quest-keyword matching
+        /// so the optional Ancient Vows (MysteriousRelics) "find a relic" state never hijacks Act 2 routing
+        /// away from Mastodon Badlands/Bone Pits (G2_5_1/G2_5_2) or Keth (G2_4_1) once PryTheFlameRuby is done
+        /// or when no Clan Relic is in inventory to insert at the Relic Altar.
+        /// </summary>
+        public static bool ShouldSkipValleyOfTheTitansKeywordMatch(
+            string combinedText,
+            bool hasClanRelicInInventory,
+            bool pryTheFlameRubyComplete,
+            bool mysteriousRelicsNeedsFindOnly,
+            string currentAreaId = null)
+        {
+            // Never abort an active Bone Pits (G2_5_2) boss run the instant Sun Clan Relic drops
+            // once PryTheFlameRuby is already complete — finish the zone first.
+            if (pryTheFlameRubyComplete &&
+                string.Equals(currentAreaId, "G2_5_2", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (hasClanRelicInInventory)
+                return false;
+
+            if (pryTheFlameRubyComplete)
+                return true;
+
+            if (mysteriousRelicsNeedsFindOnly &&
+                !string.IsNullOrEmpty(combinedText) &&
+                !combinedText.Contains("Valley of the Titans", StringComparison.OrdinalIgnoreCase) &&
+                !combinedText.Contains("Ancient Seals", StringComparison.OrdinalIgnoreCase) &&
+                !combinedText.Contains("Titan Grotto", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Returns true when two Act 2 zone IDs belong to different independent Caravan spokes
+        /// (e.g., G2_6 Valley of the Titans vs. G2_5_2 The Bone Pits).
+        /// </summary>
+        public static bool IsAct2SpokeMismatch(string areaIdA, string areaIdB)
+        {
+            string spokeA = GetAct2SpokeRootAreaId(areaIdA);
+            string spokeB = GetAct2SpokeRootAreaId(areaIdB);
+            return !string.IsNullOrEmpty(spokeA) &&
+                   !string.IsNullOrEmpty(spokeB) &&
+                   !string.Equals(spokeA, spokeB, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -3405,6 +3527,31 @@ namespace ForbiddenRitesSuite.Bot
                 .FirstOrDefault();
 
             return bestPrior?.ParentWaypointAreaId;
+        }
+
+        /// <summary>
+        /// Returns true when Act 3 SearchForTheVaalRepository instructs returning to Jungle Ruins (G3_3)
+        /// with the large Soul Core to activate the Stone Altar (draining water to The Matlan Waterways).
+        /// </summary>
+        public static bool ShouldReturnToJungleRuinsForStoneAltar(
+            int questStateId,
+            string questStateText,
+            string questProgressText,
+            IReadOnlyCollection<string> trackerTexts)
+        {
+            if (questStateId == 35)
+                return true;
+
+            bool MatchesStoneAltar(string text) =>
+                !string.IsNullOrWhiteSpace(text) &&
+                ((text.Contains("Jungle Ruins", StringComparison.OrdinalIgnoreCase) &&
+                  text.Contains("Stone Altar", StringComparison.OrdinalIgnoreCase)) ||
+                 text.Contains("retrieved the large Soul Core", StringComparison.OrdinalIgnoreCase));
+
+            if (MatchesStoneAltar(questStateText) || MatchesStoneAltar(questProgressText))
+                return true;
+
+            return trackerTexts != null && trackerTexts.Any(MatchesStoneAltar);
         }
 
         public static bool IsDeadEndSideZone(string areaId)
@@ -3998,6 +4145,38 @@ namespace ForbiddenRitesSuite.Bot
             var currentNode = GetActiveCampaignRouteNodes().FirstOrDefault(n =>
                 !string.IsNullOrEmpty(n.AreaId) &&
                 n.AreaId.Equals(curId, StringComparison.OrdinalIgnoreCase));
+
+            return IsAreaBehindSpeedrunTargetCore(destNode, currentNode, speedTarget);
+        }
+
+        /// <summary>
+        /// Pure core evaluation for <see cref="IsAreaBehindSpeedrunTarget(string)"/>.
+        /// Evaluates Act 2 Caravan spoke mismatches BEFORE the forward-step StepIndex guard so
+        /// deeper zones on a wrong spoke (e.g., G2_6 -> G2_7 while targeting G2_5_2) are still
+        /// classified as behind/wrong-spoke and never entered as forward exits.
+        /// </summary>
+        public static bool IsAreaBehindSpeedrunTargetCore(
+            SpeedrunNode destNode,
+            SpeedrunNode currentNode,
+            SpeedrunNode speedTarget)
+        {
+            if (destNode == null || speedTarget == null || destNode.IsTown)
+                return false;
+
+            if (destNode.Act == 2 && speedTarget.Act == 2 &&
+                IsAct2SpokeMismatch(destNode.AreaId, speedTarget.AreaId))
+            {
+                return true;
+            }
+
+            // When targeting Valley of the Titans (G2_6) itself (e.g., to insert a Clan Relic at the Medallion),
+            // do not treat The Titan Grotto (G2_7) as a valid forward exit.
+            if (string.Equals(destNode.AreaId, "G2_7", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(speedTarget.AreaId, "G2_6", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
             if (currentNode != null && !currentNode.IsTown && destNode.StepIndex > currentNode.StepIndex)
                 return false;
 
@@ -4317,14 +4496,27 @@ namespace ForbiddenRitesSuite.Bot
 
             Vector2i myPos = LokiPoe.MyPosition;
 
-            // 1. Check verified or session-discovered town waypoint coordinate
+            // 1. Check live MinimapIcons, then verified or session-discovered town waypoint coordinate
             Vector2i knownPos = Vector2i.Zero;
             if (curAreaId.Equals("G3_town", StringComparison.OrdinalIgnoreCase) && myPos.X > 1500)
                 knownPos = new Vector2i(2357, 938);
             else if (_discoveredTownWaypoints.TryGetValue(curAreaId, out var discPos))
                 knownPos = discPos;
-            else if (VerifiedTownWaypointCentroids.TryGetValue(curAreaId, out var verPos))
-                knownPos = verPos;
+            else
+            {
+                try
+                {
+                    var wpIcon = LokiPoe.InstanceInfo.MinimapIcons?
+                        .FirstOrDefault(ic => ic?.MinimapIcon?.Name != null &&
+                                              ic.MinimapIcon.Name.Contains("Waypoint", StringComparison.OrdinalIgnoreCase) &&
+                                              ic.LastSeenPosition != Vector2i.Zero);
+                    if (wpIcon != null)
+                        knownPos = wpIcon.LastSeenPosition;
+                }
+                catch { }
+                if (knownPos == Vector2i.Zero && VerifiedTownWaypointCentroids.TryGetValue(curAreaId, out var verPos))
+                    knownPos = verPos;
+            }
 
             if (curAreaId.Equals("G3_town", StringComparison.OrdinalIgnoreCase) &&
                 myPos.X < 1500 &&

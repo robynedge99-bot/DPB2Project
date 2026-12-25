@@ -8,6 +8,7 @@ import { LearningPage } from "@/pages/LearningPage";
 import { LiveRadarPage } from "@/pages/LiveRadarPage";
 import { LogsPage } from "@/pages/LogsPage";
 import { MarketBuildPage } from "@/pages/MarketBuildPage";
+import { OrchestratorPage } from "@/pages/OrchestratorPage";
 import { OverviewPage } from "@/pages/OverviewPage";
 import { PerformancePage } from "@/pages/PerformancePage";
 import { RegexPage } from "@/pages/RegexPage";
@@ -16,6 +17,7 @@ import type { PageId } from "@/types/supervisor";
 
 const VALID_PAGES: PageId[] = [
   "overview",
+  "orchestrator",
   "radar",
   "schedule",
   "performance",
@@ -111,6 +113,7 @@ export function App() {
           onNavigate={navigate}
         />
       )}
+      {page === "orchestrator" && <OrchestratorPage onNotify={data.notify} />}
       {page === "radar" && <LiveRadarPage active={page === "radar"} />}
       {page === "schedule" && (
         <SchedulePage

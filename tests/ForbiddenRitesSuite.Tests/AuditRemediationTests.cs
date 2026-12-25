@@ -137,5 +137,23 @@ namespace ForbiddenRitesSuite.Tests
             Assert.Equal(5, AutoAllocatePassivesTask.ResolveAtlasTabButtonIndex(blankSeven, AutoAllocatePassivesTask.AtlasSubtreePool.Abyss));
             Assert.Equal(6, AutoAllocatePassivesTask.ResolveAtlasTabButtonIndex(blankSeven, AutoAllocatePassivesTask.AtlasSubtreePool.Temple));
         }
+
+        [Fact]
+        public void AutoAllocatePassives_IsMasteryHubNodeId_BlocksUnallocatableHubsAndAllowsRealNotables()
+        {
+            // Non-allocatable PoE2 mastery hub nodes (0 stats, cannot be hovered in SkillsUi)
+            Assert.True(AutoAllocatePassivesTask.IsMasteryHubNodeId("mastery_two_hand_6774"));
+            Assert.True(AutoAllocatePassivesTask.IsMasteryHubNodeId("MASTERY_CRITICAL_6414"));
+            Assert.True(AutoAllocatePassivesTask.IsMasteryHubNodeId("oracle_totems_mastery1"));
+            Assert.True(AutoAllocatePassivesTask.IsMasteryHubNodeId("oracle_solo_commander_mastery_"));
+
+            // Real allocatable passives (including notables with "Mastery" in display name)
+            Assert.False(AutoAllocatePassivesTask.IsMasteryHubNodeId(null));
+            Assert.False(AutoAllocatePassivesTask.IsMasteryHubNodeId(""));
+            Assert.False(AutoAllocatePassivesTask.IsMasteryHubNodeId("two_handed17"));
+            Assert.False(AutoAllocatePassivesTask.IsMasteryHubNodeId("two_handed18"));
+            Assert.False(AutoAllocatePassivesTask.IsMasteryHubNodeId("slowed_enemies23_")); // Temporal Mastery
+            Assert.False(AutoAllocatePassivesTask.IsMasteryHubNodeId("AscendancyDuelist1Style1Choice1Notable2")); // Weapon Mastery: Ruin
+        }
     }
 }

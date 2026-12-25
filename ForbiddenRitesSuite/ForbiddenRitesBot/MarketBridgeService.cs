@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -198,6 +200,56 @@ namespace ForbiddenRitesSuite.Bot
         public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
     }
 
+    public enum TeamCommandKind
+    {
+        Unknown = 0,
+        TaxiToWaypoint,
+        NextWaypoint,
+        PrevWaypoint,
+        SkipWaypoint,
+        CancelTaxi,
+        FollowNow,
+        HoldPosition,
+        TownSync,
+        RequestPartyInvite
+    }
+
+    public sealed class TeamCommand
+    {
+        public string RequestId { get; set; } = string.Empty;
+        public TeamCommandKind Kind { get; set; }
+        public string AreaId { get; set; } = string.Empty;
+        public string LeaderName { get; set; } = string.Empty;
+        public string RawArgument { get; set; } = string.Empty;
+        public DateTime ReceivedUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public sealed class TeamPeerState
+    {
+        public string Role { get; set; } = string.Empty;
+        public string CharacterName { get; set; } = string.Empty;
+        public int Level { get; set; }
+        public string AreaId { get; set; } = string.Empty;
+        public string AreaName { get; set; } = string.Empty;
+        public uint AreaHash { get; set; }
+        public bool IsInGame { get; set; }
+        public bool IsInTownOrHideout { get; set; }
+        public bool IsDead { get; set; }
+        public bool BotRunning { get; set; }
+        public string TaxiState { get; set; } = "Idle";
+        public string TaxiRequestId { get; set; } = string.Empty;
+        public string TaxiTargetAreaId { get; set; } = string.Empty;
+        public string TaxiTargetAreaName { get; set; } = string.Empty;
+        public bool PortalOpen { get; set; }
+        public string LastError { get; set; } = string.Empty;
+        public string TargetSpeedrunAreaId { get; set; } = string.Empty;
+        public int PosX { get; set; }
+        public int PosY { get; set; }
+        public double LeaderHpPct { get; set; }
+        public bool PeerOnline { get; set; } = true;
+        public DateTime UpdatedUtc { get; set; } = DateTime.UtcNow;
+    }
+
     /// <summary>
     /// Local HTTP + Durable JSON Bridge (http://127.0.0.1:17889/) connecting ForbiddenRitesBot
     /// with the standalone ForbiddenRitesMarketApp desktop companion.
@@ -234,6 +286,255 @@ namespace ForbiddenRitesSuite.Bot
         private static LiveCharacterSnapshot _latestSnapshot = new LiveCharacterSnapshot();
         private static string _activeOrderId = string.Empty;
         private static bool _ordersLoaded;
+
+        // Loopback Team IPC state (zero in-game chat, in-memory only)
+        // All outbound HTTP runs on a background timer outside DPB2's Coroutine scheduler.
+        private static readonly object TeamLock = new object();
+        private static readonly ConcurrentQueue<TeamCommand> TeamCommandQueue = new ConcurrentQueue<TeamCommand>();
+        private static readonly ConcurrentQueue<OutboundTeamHttpItem> OutboundTeamQueue = new ConcurrentQueue<OutboundTeamHttpItem>();
+        private static readonly HttpClient TeamHttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(2.0) };
+        private static Timer _teamPumpTimer;
+        private static int _teamPumpInFlight;
+        private static TeamPeerState _localTeamState = new TeamPeerState();
+        private static TeamPeerState _lastPeerHeartbeat;
+        private static TeamPeerState _cachedPolledPeerState;
+        private static string _teamAuthTokenOverride;
+
+        private sealed class OutboundTeamHttpItem
+        {
+            public string Url { get; set; } = string.Empty;
+            public string Method { get; set; } = "POST";
+            public string JsonBody { get; set; } = string.Empty;
+            public string AuthToken { get; set; } = string.Empty;
+            public bool IsStatePoll { get; set; }
+        }
+
+        public static void EnsureTeamPumpRunning()
+        {
+            lock (TeamLock)
+            {
+                if (_teamPumpTimer != null)
+                    return;
+                _teamPumpTimer = new Timer(_ => _ = PumpTeamHttpAsync(), null, 500, 1000);
+            }
+        }
+
+        public static void StopTeamPump()
+        {
+            lock (TeamLock)
+            {
+                _teamPumpTimer?.Dispose();
+                _teamPumpTimer = null;
+            }
+        }
+
+        public static void QueueOutboundTeamPost(string url, string jsonBody, string authToken)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                return;
+            EnsureTeamPumpRunning();
+            OutboundTeamQueue.Enqueue(new OutboundTeamHttpItem
+            {
+                Url = url,
+                Method = "POST",
+                JsonBody = jsonBody ?? "{}",
+                AuthToken = authToken ?? string.Empty
+            });
+        }
+
+        public static void QueueOutboundPeerStatePoll(string url, string authToken)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                return;
+            EnsureTeamPumpRunning();
+            OutboundTeamQueue.Enqueue(new OutboundTeamHttpItem
+            {
+                Url = url,
+                Method = "GET",
+                AuthToken = authToken ?? string.Empty,
+                IsStatePoll = true
+            });
+        }
+
+        public static TeamPeerState GetCachedPolledPeerState()
+        {
+            lock (TeamLock)
+            {
+                if (_cachedPolledPeerState == null)
+                    return null;
+                return JsonConvert.DeserializeObject<TeamPeerState>(JsonConvert.SerializeObject(_cachedPolledPeerState));
+            }
+        }
+
+        public static void ClearCachedPolledPeerState()
+        {
+            lock (TeamLock)
+            {
+                _cachedPolledPeerState = null;
+            }
+        }
+
+        private static async Task PumpTeamHttpAsync()
+        {
+            if (Interlocked.Exchange(ref _teamPumpInFlight, 1) == 1)
+                return;
+
+            try
+            {
+                while (OutboundTeamQueue.TryDequeue(out var item))
+                {
+                    try
+                    {
+                        using var req = new HttpRequestMessage(
+                            item.Method == "GET" ? HttpMethod.Get : HttpMethod.Post,
+                            item.Url);
+                        if (!string.IsNullOrWhiteSpace(item.AuthToken))
+                            req.Headers.TryAddWithoutValidation("X-Team-Token", item.AuthToken.Trim());
+                        if (item.Method == "POST")
+                            req.Content = new StringContent(item.JsonBody ?? "{}", Encoding.UTF8, "application/json");
+
+                        using var resp = await TeamHttpClient.SendAsync(req).ConfigureAwait(false);
+                        if (item.IsStatePoll)
+                        {
+                            if (resp.IsSuccessStatusCode)
+                            {
+                                string json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                                var parsed = JsonConvert.DeserializeObject<TeamPeerState>(json);
+                                if (parsed != null)
+                                {
+                                    parsed.PeerOnline = true;
+                                    lock (TeamLock) { _cachedPolledPeerState = parsed; }
+                                }
+                            }
+                            else
+                            {
+                                lock (TeamLock) { _cachedPolledPeerState = new TeamPeerState { PeerOnline = false, BotRunning = false }; }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        if (item.IsStatePoll)
+                        {
+                            lock (TeamLock) { _cachedPolledPeerState = new TeamPeerState { PeerOnline = false, BotRunning = false }; }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _teamPumpInFlight, 0);
+            }
+        }
+
+        public static bool ValidateTeamAuthToken(string headerToken, string expectedToken)
+        {
+            if (string.IsNullOrWhiteSpace(expectedToken))
+                return true;
+
+            return string.Equals((headerToken ?? string.Empty).Trim(), expectedToken.Trim(), StringComparison.Ordinal);
+        }
+
+        public static void SetTeamAuthTokenOverrideForTesting(string token) => _teamAuthTokenOverride = token;
+
+        public static void ClearTeamIpcStateForTesting()
+        {
+            while (TeamCommandQueue.TryDequeue(out _)) { }
+            while (OutboundTeamQueue.TryDequeue(out _)) { }
+            lock (TeamLock)
+            {
+                _localTeamState = new TeamPeerState();
+                _lastPeerHeartbeat = null;
+                _cachedPolledPeerState = null;
+                _teamAuthTokenOverride = null;
+            }
+        }
+
+        public static TeamPeerState GetLocalTeamState()
+        {
+            lock (TeamLock)
+            {
+                var copy = JsonConvert.DeserializeObject<TeamPeerState>(JsonConvert.SerializeObject(_localTeamState)) ?? new TeamPeerState();
+                copy.TaxiState = WaypointTaxiTask.State.ToString();
+                copy.TaxiRequestId = WaypointTaxiTask.ActiveRequestId;
+                copy.TaxiTargetAreaId = WaypointTaxiTask.CurrentTargetAreaId;
+                copy.TaxiTargetAreaName = WaypointTaxiTask.CurrentTargetAreaName;
+                copy.PortalOpen = WaypointTaxiTask.IsTaxiPortalOpen;
+                copy.LastError = WaypointTaxiTask.LastTaxiError;
+                return copy;
+            }
+        }
+
+        public static void UpdateLocalTeamState(TeamPeerState state)
+        {
+            if (state == null)
+                return;
+
+            lock (TeamLock)
+            {
+                state.UpdatedUtc = DateTime.UtcNow;
+                _localTeamState = state;
+            }
+        }
+
+        public static TeamPeerState GetLastPeerHeartbeat()
+        {
+            lock (TeamLock)
+            {
+                if (_lastPeerHeartbeat == null)
+                    return null;
+                return JsonConvert.DeserializeObject<TeamPeerState>(JsonConvert.SerializeObject(_lastPeerHeartbeat));
+            }
+        }
+
+        public static void UpdatePeerHeartbeat(TeamPeerState state)
+        {
+            if (state == null)
+                return;
+
+            lock (TeamLock)
+            {
+                state.PeerOnline = true;
+                state.UpdatedUtc = DateTime.UtcNow;
+                _lastPeerHeartbeat = state;
+            }
+        }
+
+        public static bool EnqueueTeamCommand(TeamCommand cmd, out string reason)
+        {
+            if (cmd == null || cmd.Kind == TeamCommandKind.Unknown)
+            {
+                reason = "Missing or unknown command kind";
+                return false;
+            }
+
+            if (cmd.Kind == TeamCommandKind.TaxiToWaypoint &&
+                string.IsNullOrWhiteSpace(cmd.AreaId) &&
+                string.IsNullOrWhiteSpace(cmd.RawArgument))
+            {
+                reason = "TaxiToWaypoint requires areaId or rawArgument";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(cmd.RequestId))
+                cmd.RequestId = Guid.NewGuid().ToString("N");
+
+            cmd.ReceivedUtc = DateTime.UtcNow;
+            TeamCommandQueue.Enqueue(cmd);
+            reason = "Accepted";
+            return true;
+        }
+
+        public static bool TryDequeueTeamCommand(out TeamCommand cmd) => TeamCommandQueue.TryDequeue(out cmd);
+
+        private static string GetConfiguredTeamAuthToken()
+        {
+            if (_teamAuthTokenOverride != null)
+                return _teamAuthTokenOverride;
+
+            try { return ForbiddenRitesSettings.Instance?.TeamAuthToken ?? string.Empty; }
+            catch { return string.Empty; }
+        }
 
         private static string PluginDir => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", "ForbiddenRitesBot");
         private static string SnapshotPath => Path.Combine(PluginDir, "LiveCharacterSnapshot.json");
@@ -634,6 +935,67 @@ namespace ForbiddenRitesSuite.Bot
                 else if (ctx.Request.HttpMethod == "GET" && path == "/radar/live")
                 {
                     responseJson = ZoneMapSnapshotService.GetLiveJson();
+                }
+                else if (path.StartsWith("/api/team/", StringComparison.OrdinalIgnoreCase))
+                {
+                    string expectedToken = GetConfiguredTeamAuthToken();
+                    string headerToken = ctx.Request.Headers["X-Team-Token"];
+                    if (!ValidateTeamAuthToken(headerToken, expectedToken))
+                    {
+                        statusCode = 401;
+                        responseJson = JsonConvert.SerializeObject(new { error = "Unauthorized team token" });
+                    }
+                    else if (ctx.Request.HttpMethod == "GET" && path == "/api/team/state")
+                    {
+                        responseJson = JsonConvert.SerializeObject(GetLocalTeamState(), Formatting.Indented);
+                    }
+                    else if (ctx.Request.HttpMethod == "POST" && path == "/api/team/command")
+                    {
+                        using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                        string body = reader.ReadToEnd();
+                        TeamCommand cmd = null;
+                        try { cmd = JsonConvert.DeserializeObject<TeamCommand>(body); }
+                        catch (JsonException) { cmd = null; }
+
+                        if (cmd == null)
+                        {
+                            statusCode = 400;
+                            responseJson = JsonConvert.SerializeObject(new { accepted = false, requestId = string.Empty, reason = "Invalid JSON payload" });
+                        }
+                        else if (!EnqueueTeamCommand(cmd, out string reason))
+                        {
+                            statusCode = 400;
+                            responseJson = JsonConvert.SerializeObject(new { accepted = false, requestId = cmd.RequestId ?? string.Empty, reason });
+                        }
+                        else
+                        {
+                            responseJson = JsonConvert.SerializeObject(new { accepted = true, requestId = cmd.RequestId, reason });
+                        }
+                    }
+                    else if (ctx.Request.HttpMethod == "POST" && path == "/api/team/heartbeat")
+                    {
+                        using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                        string body = reader.ReadToEnd();
+                        TeamPeerState hb = null;
+                        try { hb = JsonConvert.DeserializeObject<TeamPeerState>(body); }
+                        catch (JsonException) { hb = null; }
+
+                        if (hb == null)
+                        {
+                            statusCode = 400;
+                            responseJson = JsonConvert.SerializeObject(new { accepted = false, error = "Invalid JSON payload" });
+                        }
+                        else
+                        {
+                            UpdatePeerHeartbeat(hb);
+                            responseJson = JsonConvert.SerializeObject(new { accepted = true, updatedUtc = hb.UpdatedUtc });
+                        }
+                    }
+                    else
+                    {
+                        statusCode = 404;
+                        responseJson = JsonConvert.SerializeObject(new { error = "Team endpoint not found" });
+                    }
                 }
                 else
                 {

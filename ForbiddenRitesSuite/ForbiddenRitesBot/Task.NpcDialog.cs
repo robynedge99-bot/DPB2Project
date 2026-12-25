@@ -501,6 +501,40 @@ namespace ForbiddenRitesSuite.Bot
                     trippedGoodbyeBreaker ? 200 : 150,
                     trippedGoodbyeBreaker ? 3 : 2,
                     trippedGoodbyeBreaker ? "NpcDialogTask.GoodbyeCircuitBreaker" : "NpcDialogTask.GoodbyeFallback");
+                if (trippedGoodbyeBreaker && PlayerMoverManager.Current != null && !LokiPoe.InGameState.NpcDialogUi.IsOpened)
+                {
+                    try
+                    {
+                        var blockingNpc = LokiPoe.ObjectManager.GetObjectsByType<DreamPoeBot.Loki.Game.Objects.Npc>()
+                            .Where(n => n != null && n.IsValid && n.Distance <= 45f &&
+                                        !string.IsNullOrEmpty(npcTitle) &&
+                                        (n.Name ?? string.Empty).Contains(npcTitle, StringComparison.OrdinalIgnoreCase))
+                            .OrderBy(n => n.Distance)
+                            .FirstOrDefault();
+                        if (blockingNpc != null)
+                        {
+                            var myPos = LokiPoe.MyPosition;
+                            int dx = myPos.X - blockingNpc.Position.X;
+                            int dy = myPos.Y - blockingNpc.Position.Y;
+                            float len = (float)Math.Sqrt(dx * dx + dy * dy);
+                            if (len < 1f) { dx = 1; dy = 0; len = 1f; }
+                            // Step laterally (perpendicular to NPC) to clear overlapping hitbox when walking past
+                            float nx = -dy / len;
+                            float ny = dx / len;
+                            var sideA = new DreamPoeBot.Common.Vector2i(myPos.X + (int)(nx * 48f), myPos.Y + (int)(ny * 48f));
+                            var sideB = new DreamPoeBot.Common.Vector2i(myPos.X - (int)(nx * 48f), myPos.Y - (int)(ny * 48f));
+                            var dest = DreamPoeBot.Loki.Bot.Pathfinding.ExilePather.IsWalkable(sideA) ? sideA
+                                : DreamPoeBot.Loki.Bot.Pathfinding.ExilePather.IsWalkable(sideB) ? sideB
+                                : DreamPoeBot.Loki.Bot.Pathfinding.ExilePather.FastWalkablePositionFor(sideA, 25, true);
+                            if (dest != DreamPoeBot.Common.Vector2i.Zero && dest.Distance(myPos) > 10f)
+                            {
+                                PlayerMoverManager.Current.MoveTowards(dest);
+                                await Coroutine.Sleep(350);
+                            }
+                        }
+                    }
+                    catch { }
+                }
                 return true;
             }
 

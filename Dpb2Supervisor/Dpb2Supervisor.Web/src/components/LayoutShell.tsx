@@ -14,6 +14,7 @@ import {
   Radar,
   RotateCcw,
   ScrollText,
+  Server,
   Settings,
   ShieldCheck,
   Square,
@@ -38,6 +39,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Monitor",
     items: [
       { id: "overview", label: "Overview", icon: Activity },
+      { id: "orchestrator", label: "Orchestrator", icon: Server },
       { id: "radar", label: "Live Radar", icon: Radar },
       { id: "schedule", label: "Schedule", icon: CalendarClock },
       { id: "performance", label: "Performance", icon: TrendingUp },

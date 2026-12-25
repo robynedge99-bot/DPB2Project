@@ -51,7 +51,8 @@ namespace ForbiddenRitesSuite.SquirechairRoutine
             "OwlSpirit",
             "AbyssFish",
             "Abyss_Fish",
-            "NecromancerOrb"
+            "NecromancerOrb",
+            "/attachments"
         };
 
         public string Name => "SquirechairRoutine";
@@ -263,9 +264,36 @@ namespace ForbiddenRitesSuite.SquirechairRoutine
 
             if (level >= 41)
             {
-                if (TryUseSkillByName(new[] { "Eviscerate" }, target.Position) ||
-                    TryUseSkillByName(new[] { "Engage" }, target.Position) ||
-                    TryUseFallbackMeleeSkill(target.Position))
+                // Ruetoo 41-55 combo (live PoE2 1.0 mechanics):
+                // • Engage (424ms Set1 dual Greentusk, 0ms CD, 38 mana): applies Parried (+105% MORE dmg)
+                //   + Cold/Potent Exposure + generates Frenzy Charges on hit (without removing Parried!).
+                // • Eviscerate (356ms Set1 / 498ms Set2, 0ms CD, 82 mana): RequiresCharges & ConsumesFrenzyChargesOnUse.
+                // • Freezing Mark (500ms cast, 500ms CD, 47 mana): buffs extra Cold damage when Marked target freezes.
+                int frenzy = 0;
+                try { frenzy = LokiPoe.Me.FrenzyCharges; } catch { }
+
+                bool wantEngageFirst = frenzy < 2 && (frenzy == 0 || isRareOrUnique || !_engageCd.IsRunning || _engageCd.ElapsedMilliseconds >= 1800);
+                if (wantEngageFirst && TryUseSkillByName(new[] { "Engage" }, target.Position))
+                {
+                    _engageCd.Restart();
+                    await Coroutine.Sleep(250);
+                    return LogicResult.Provided;
+                }
+
+                if (frenzy > 0 && TryUseSkillByName(new[] { "Eviscerate" }, target.Position))
+                {
+                    await Coroutine.Sleep(180);
+                    return LogicResult.Provided;
+                }
+
+                if (TryUseSkillByName(new[] { "Engage" }, target.Position))
+                {
+                    _engageCd.Restart();
+                    await Coroutine.Sleep(180);
+                    return LogicResult.Provided;
+                }
+
+                if (TryUseFallbackMeleeSkill(target.Position))
                 {
                     await Coroutine.Sleep(90);
                     return LogicResult.Provided;
@@ -355,7 +383,7 @@ namespace ForbiddenRitesSuite.SquirechairRoutine
                 for (int i = 0; i < skills.Count; i++)
                 {
                     var sk = skills[i];
-                    if (sk == null || !sk.CanUse())
+                    if (sk == null || sk.IsOnCooldown || !sk.CanUse())
                         continue;
                     string sName = sk.Name ?? string.Empty;
                     string iName = sk.InternalName ?? string.Empty;
@@ -384,7 +412,7 @@ namespace ForbiddenRitesSuite.SquirechairRoutine
                 if (skills == null) return false;
                 foreach (var sk in skills)
                 {
-                    if (sk == null || !sk.CanUse())
+                    if (sk == null || sk.IsOnCooldown || !sk.CanUse())
                         continue;
                     string sName = sk.Name ?? string.Empty;
                     string iName = sk.InternalName ?? string.Empty;

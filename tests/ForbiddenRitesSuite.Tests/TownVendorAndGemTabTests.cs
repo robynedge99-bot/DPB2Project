@@ -413,5 +413,124 @@ namespace ForbiddenRitesSuite.Tests
             Assert.Same(regexMatch, picked);
             Assert.Equal(new Vector2i(150, 242), pos);
         }
+
+        [Fact]
+        public void IsWitchBuildProfileName_DistinguishesWitchFromDuelistAndOtherClasses()
+        {
+            Assert.False(Poe2BuildProfileEngine.IsWitchBuildProfileName("Squirechair_Autobomber_1_0", "Duelist"));
+            Assert.False(Poe2BuildProfileEngine.IsWitchBuildProfileName("Squirechair_Autobomber_1_0", null));
+            Assert.False(Poe2BuildProfileEngine.IsWitchBuildProfileName("Some_Custom_Build", "Ranger"));
+            Assert.True(Poe2BuildProfileEngine.IsWitchBuildProfileName("Witch_ED_Contagion_Lich_1_0", "Witch"));
+            Assert.True(Poe2BuildProfileEngine.IsWitchBuildProfileName("Witch_ED_Contagion_Lich_1_0", null));
+            Assert.True(Poe2BuildProfileEngine.IsWitchBuildProfileName("Custom_Lich_Build", null));
+        }
+
+        [Fact]
+        public void NonWitchBuildProfile_NeverExposesHardcodedWitchSkillsOrSupports()
+        {
+            var duelistProfile = new BuildProfileDocument
+            {
+                ProfileName = "Squirechair_Autobomber_1_0",
+                Class = "Duelist",
+                Stages = new List<BuildProfileStage>
+                {
+                    new BuildProfileStage
+                    {
+                        StageName = "Leveling_1_40",
+                        MinLevel = 1,
+                        MaxLevel = 40,
+                        BuildGemPlan = new List<BuildProfileHostGemPlan>
+                        {
+                            new BuildProfileHostGemPlan
+                            {
+                                SkillName = "Charged Slash",
+                                Priority = 100,
+                                TargetSupports = new List<string> { "Elemental Armament II", "Ancestral Call II" }
+                            },
+                            new BuildProfileHostGemPlan
+                            {
+                                SkillName = "Bloodied Blade",
+                                Priority = 98,
+                                TargetSupports = new List<string> { "Rage III", "Rapid Attacks II" }
+                            },
+                            new BuildProfileHostGemPlan
+                            {
+                                SkillName = "Herald of Ice",
+                                Priority = 84,
+                                IsSpiritSkill = true,
+                                SpiritCost = 30,
+                                TargetSupports = new List<string> { "Magnified Area II" }
+                            }
+                        }
+                    }
+                }
+            };
+
+            try
+            {
+                Poe2BuildProfileEngine.SetActiveProfileForTesting(duelistProfile);
+
+                Assert.False(Poe2BuildProfileEngine.IsWitchBuildProfile());
+
+                var active = EngraveUncutGemTask.GetActivePreferredActiveSkills();
+                var spirits = EngraveUncutGemTask.GetActivePreferredSpiritSkills();
+                var supports = EngraveUncutGemTask.GetActivePreferredSupportSkills();
+                var upgrades = EngraveUncutGemTask.GetActiveSkillUpgradePriority();
+
+                Assert.Contains("Charged Slash", active);
+                Assert.Contains("Bloodied Blade", active);
+                Assert.DoesNotContain("Contagion", active);
+                Assert.DoesNotContain("Essence Drain", active);
+                Assert.DoesNotContain("Dark Effigy", active);
+                Assert.DoesNotContain("Despair", active);
+                Assert.DoesNotContain("Profane Ritual", active);
+
+                Assert.Contains("Herald of Ice", spirits);
+                Assert.DoesNotContain("Withering Presence", spirits);
+                Assert.DoesNotContain("Blasphemy", spirits);
+
+                Assert.Contains("Rage III", supports);
+                Assert.Contains("Elemental Armament II", supports);
+                Assert.DoesNotContain("Swift Affliction II", supports);
+                Assert.DoesNotContain("Chaos Mastery", supports);
+
+                Assert.Contains("Charged Slash", upgrades);
+                Assert.DoesNotContain("Essence Drain", upgrades);
+                Assert.DoesNotContain("Contagion", upgrades);
+            }
+            finally
+            {
+                Poe2BuildProfileEngine.SetActiveProfileForTesting(null);
+            }
+        }
+
+        [Fact]
+        public void SummonSquire_BlocksAncestralCall_CrashGuard()
+        {
+            Assert.False(EngraveUncutGemTask.IsSupportCompatibleWithHostName("Ancestral Call II", "Summon Squire"));
+            Assert.False(EngraveUncutGemTask.IsSupportCompatibleWithHostName("Ancestral Call I", "Summon Squire"));
+            Assert.True(EngraveUncutGemTask.IsSupportCompatibleWithHostName("Ancestral Call II", "Charged Slash"));
+        }
+
+        [Fact]
+        public void NullLoadedProfile_WithNonWitchAppDomainProfile_NeverFallsBackToWitchGemPlan()
+        {
+            var prev = AppDomain.CurrentDomain.GetData("ForbiddenRites_ActiveBuildProfileName");
+            try
+            {
+                Poe2BuildProfileEngine.SetActiveProfileForTesting(null);
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_ActiveBuildProfileName", "Squirechair_Autobomber_1_0");
+
+                Assert.False(Poe2BuildProfileEngine.IsWitchBuildProfile());
+                Assert.Empty(EngraveUncutGemTask.GetActivePreferredActiveSkills());
+                Assert.Empty(EngraveUncutGemTask.GetActivePreferredSpiritSkills());
+                Assert.Empty(EngraveUncutGemTask.GetActivePreferredSupportSkills());
+                Assert.Empty(EngraveUncutGemTask.GetActiveSkillUpgradePriority());
+            }
+            finally
+            {
+                AppDomain.CurrentDomain.SetData("ForbiddenRites_ActiveBuildProfileName", prev);
+            }
+        }
     }
 }

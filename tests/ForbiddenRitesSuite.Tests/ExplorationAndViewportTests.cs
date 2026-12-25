@@ -1044,6 +1044,44 @@ namespace ForbiddenRitesSuite.Tests
         }
 
         [Fact]
+        public void ResurrectionTask_ConfirmModalMatchersAndUnreachableAllyGuard()
+        {
+            Assert.True(ResurrectionTask.IsCheckpointConfirmModalText("Are you sure you want to respawn at last Checkpoint?\nArea progress will be reset."));
+            Assert.False(ResurrectionTask.IsCheckpointConfirmModalText("respawn at checkpoint"));
+            Assert.False(ResurrectionTask.IsCheckpointConfirmModalText("Wait for Party Members to Revive you"));
+
+            Assert.True(ResurrectionTask.IsConfirmButtonText("confirm"));
+            Assert.True(ResurrectionTask.IsConfirmButtonText("  Confirm "));
+            Assert.False(ResurrectionTask.IsConfirmButtonText("back"));
+            Assert.False(ResurrectionTask.IsConfirmButtonText("confirm exit"));
+
+            Assert.True(ResurrectionTask.IsRespawnAtCheckpointMenuText("respawn at checkpoint"));
+            Assert.True(ResurrectionTask.IsRespawnAtCheckpointMenuText(" Respawn at Checkpoint "));
+            Assert.False(ResurrectionTask.IsRespawnAtCheckpointMenuText("Checkpoint"));
+            Assert.False(ResurrectionTask.IsRespawnAtCheckpointMenuText("resurrect at checkpoint"));
+
+            Assert.True(ResurrectionTask.IsApproachToReviveText("approach to revive"));
+            Assert.True(ResurrectionTask.IsApproachToReviveText("Approach to Revive"));
+            Assert.False(ResurrectionTask.IsApproachToReviveText("Wait for Party Members to Revive you"));
+
+            // On cooldown always skips
+            Assert.True(ResurrectionTask.ShouldSkipUnreachableAllyRevive(
+                hasLineOfSight: true, blockedByClosedBossDoor: false, distance: 15f, moveNoProgressMs: 0, onUnreachableCooldown: true));
+            // Within revive range never skips (unless on cooldown)
+            Assert.False(ResurrectionTask.ShouldSkipUnreachableAllyRevive(
+                hasLineOfSight: false, blockedByClosedBossDoor: true, distance: 20f, moveNoProgressMs: 9000, onUnreachableCooldown: false));
+            // Closed boss force-field door with no LOS skips immediately
+            Assert.True(ResurrectionTask.ShouldSkipUnreachableAllyRevive(
+                hasLineOfSight: false, blockedByClosedBossDoor: true, distance: 73f, moveNoProgressMs: 0, onUnreachableCooldown: false));
+            // Open/LOS path keeps trying until stall threshold
+            Assert.False(ResurrectionTask.ShouldSkipUnreachableAllyRevive(
+                hasLineOfSight: true, blockedByClosedBossDoor: false, distance: 73f, moveNoProgressMs: 3999, onUnreachableCooldown: false));
+            // Move stall >= 4s skips
+            Assert.True(ResurrectionTask.ShouldSkipUnreachableAllyRevive(
+                hasLineOfSight: true, blockedByClosedBossDoor: false, distance: 68f, moveNoProgressMs: 4000, onUnreachableCooldown: false));
+        }
+
+        [Fact]
         public void MemorialGateAndBlockedDoorCooldown_PreventsLockedGateLoopAndCoolsClosedDoors()
         {
             Assert.True(LootAndInteractTask.IsLockedMemorialGateForCemeteryStage(
@@ -1148,14 +1186,64 @@ namespace ForbiddenRitesSuite.Tests
         {
             // Healthy leader, no rare/unique nearby -> use configured wide XP leash (75)
             Assert.Equal(75, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 100f, 100f, false));
-            // Leader HP below 75% -> snap to 22
-            Assert.Equal(22, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 74f, 74f, false));
-            // Leader actively taking damage (>1.5% drop) even above 75% HP -> snap to 22
-            Assert.Equal(22, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 92f, 98f, false));
-            // Rare/Unique monster near healthy leader -> snap to 22
-            Assert.Equal(22, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 100f, 100f, true));
-            // Tiny noise (<=1.5% HP fluctuation) does not trigger false snap
-            Assert.Equal(75, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 99f, 100f, false));
+            // Minor chip damage (HP 74%, or 6% drop) does NOT interrupt ranged carry CombatTask
+            Assert.Equal(75, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 74f, 74f, false));
+            Assert.Equal(75, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 92f, 98f, false));
+            // Genuine low HP (<40%) -> tighten to ranged-friendly 50f band
+            Assert.Equal(50, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 39f, 39f, false));
+            // Sharp HP drop (>12%) -> tighten to 50f
+            Assert.Equal(50, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 80f, 95f, false));
+            // Rare/Unique monster near healthy leader -> tighten to 50f
+            Assert.Equal(50, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 100f, 100f, true));
+            // Dead leader (HP <= 0%) -> keep full leash so CombatTask clears before reviving
+            Assert.Equal(75, PartyFollowTask.ComputeEffectiveFollowDistance(75, 20, 0f, 50f, true));
+        }
+
+        [Fact]
+        public void ResurrectionTask_DisabledButtonAndReviveChannelGuards()
+        {
+            // Live PoE2 co-op regression: UI[94][6] ('respawn_button') has IsEnable=false while child text element has IsEnable=true.
+            Assert.False(ResurrectionTask.IsResurrectButtonClickable(
+                elementVisible: true, elementEnabled: true, parentEnabled: false, isWaitForPartyRezVisible: true));
+            Assert.False(ResurrectionTask.IsResurrectButtonClickable(
+                elementVisible: true, elementEnabled: false, parentEnabled: true, isWaitForPartyRezVisible: false));
+            Assert.False(ResurrectionTask.IsResurrectButtonClickable(
+                elementVisible: false, elementEnabled: true, parentEnabled: true, isWaitForPartyRezVisible: false));
+            Assert.True(ResurrectionTask.IsResurrectButtonClickable(
+                elementVisible: true, elementEnabled: true, parentEnabled: true, isWaitForPartyRezVisible: false));
+
+            // Live PoE2 co-op revive channel action name check.
+            Assert.True(ResurrectionTask.IsReviveActionActive("RevivePlayer"));
+            Assert.True(ResurrectionTask.IsReviveActionActive("reviveplayer"));
+            Assert.False(ResurrectionTask.IsReviveActionActive(""));
+            Assert.False(ResurrectionTask.IsReviveActionActive(null));
+            Assert.False(ResurrectionTask.IsReviveActionActive("DefaultAttack"));
+
+            string root = SuiteTestHelpers.ResolveRepoRoot();
+            string src = File.ReadAllText(Path.Combine(root, "ForbiddenRitesSuite", "ForbiddenRitesBot", "Task.Resurrection.cs"));
+            Assert.Contains("SetKeyState(Keys.LButton, unchecked((short)0x8000))", src);
+            Assert.Contains("SetKeyState(Keys.LButton, 0)", src);
+            Assert.Contains("IsWaitForPartyRezVisible", src);
+        }
+
+        [Theory]
+        [InlineData(true, true, true, 120f, 180f, true)]
+        [InlineData(true, true, true, 200f, 90f, true)]
+        [InlineData(true, true, true, 200f, 200f, false)]
+        [InlineData(true, true, false, 20f, 20f, false)]
+        [InlineData(false, true, true, 10f, 10f, false)]
+        [InlineData(true, false, true, 10f, 10f, false)]
+        public void ResurrectionTask_ActiveBossBlockingRevive_DefersUntilBossDies(
+            bool isAliveHostile,
+            bool isTargetable,
+            bool isUniqueBoss,
+            float distSelf,
+            float distAlly,
+            bool expected)
+        {
+            Assert.Equal(
+                expected,
+                ResurrectionTask.IsActiveBossBlockingRevive(isAliveHostile, isTargetable, isUniqueBoss, distSelf, distAlly));
         }
     }
 }

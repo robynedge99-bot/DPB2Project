@@ -1,0 +1,15 @@
+{
+  "description": "Saved dual-bot PoE2 + DPB2 monitor layout (exact window rects)",
+  "slots": {
+    "slot-1": {
+      "label": "ExcelSquire (Leader, :5100)",
+      "poe2": { "x": -4, "y": 0, "width": 1296, "height": 759 },
+      "dpb2": { "x": 1287, "y": 16, "width": 542, "height": 726 }
+    },
+    "trademule": {
+      "label": "ExcelWitchMe (Follower, :5106)",
+      "poe2": { "x": -5, "y": 650, "width": 1296, "height": 759 },
+      "dpb2": { "x": 1283, "y": 745, "width": 539, "height": 1272 }
+    }
+  }
+}

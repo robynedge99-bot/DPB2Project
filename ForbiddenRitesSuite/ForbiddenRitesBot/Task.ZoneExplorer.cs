@@ -1354,7 +1354,13 @@ namespace ForbiddenRitesSuite.Bot
                     (!string.IsNullOrEmpty(targetWpId) && targetWpId.EndsWith("_town", StringComparison.OrdinalIgnoreCase));
                 bool isCompletedDeadEndForExit = Poe2CampaignSpeedrunRouter.IsDeadEndSideZone(fieldAreaId) &&
                     Poe2CampaignSpeedrunRouter.IsCompletedDeadEndSideZone(fieldAreaId, wpSpeedTarget, null, null);
-                bool allowForwardFastExit = ShouldAllowBehindTargetFastExit(
+                // Act 3 "Return to Jungle Ruins and activate the Stone Altar" (G3_3) intentionally backtracks from G3_5/G3_6_1/G3_6_2.
+                bool isAct3StoneAltarReturn =
+                    string.Equals(targetWpId, "G3_3", StringComparison.OrdinalIgnoreCase) &&
+                    (string.Equals(fieldAreaId, "G3_5", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(fieldAreaId, "G3_6_1", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(fieldAreaId, "G3_6_2", StringComparison.OrdinalIgnoreCase));
+                bool allowForwardFastExit = isAct3StoneAltarReturn || ShouldAllowBehindTargetFastExit(
                     fieldNodeForExit?.StepIndex ?? -1,
                     targetWpNodeForExit?.StepIndex ?? -1,
                     targetWpIsTown,
@@ -4156,6 +4162,29 @@ namespace ForbiddenRitesSuite.Bot
                     })
                     .OrderBy(t => t.Distance)
                     .FirstOrDefault();
+                if (returnLocal == null &&
+                    string.Equals(localReturnZoneId, "Abyss_Intro", StringComparison.OrdinalIgnoreCase))
+                {
+                    returnLocal = LokiPoe.ObjectManager.GetObjectsByType<AreaTransition>()
+                        .Where(t => t != null && t.IsValid && t.IsTargetable &&
+                                    t.Destination != null &&
+                                    !string.IsNullOrEmpty(t.Destination.Id) &&
+                                    !string.Equals(t.Destination.Id, localReturnZoneId, StringComparison.OrdinalIgnoreCase) &&
+                                    !string.Equals(t.Destination.Id, "Abyss_Hub", StringComparison.OrdinalIgnoreCase) &&
+                                    !IsTransitionOnInZoneCooldown(t.Id))
+                        .Where(t =>
+                        {
+                            Vector2i tw = ExilePather.IsWalkable(t.Position) ? t.Position : ExilePather.FastWalkablePositionFor(t.Position, 25, true);
+                            return tw != Vector2i.Zero && ExilePather.PathDistance(retStart, tw) < 1_000_000f;
+                        })
+                        .OrderBy(t => t.Distance)
+                        .FirstOrDefault();
+                    if (returnLocal != null)
+                    {
+                        Log.InfoFormat("[ZoneExplorerTask] Dead-end side zone '{0}' exhausted; taking exit transition '{1}' -> '{2}' @ {3}.",
+                            localReturnZoneId, returnLocal.Name, returnLocal.Destination?.Id, returnLocal.Position);
+                    }
+                }
                 if (returnLocal != null)
                 {
                     _subIslandSweptPoints.Clear();

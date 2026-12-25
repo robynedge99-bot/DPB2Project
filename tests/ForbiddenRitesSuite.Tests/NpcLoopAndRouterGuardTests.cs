@@ -203,5 +203,76 @@ namespace ForbiddenRitesSuite.Tests
             Assert.Equal(1, cReset);
             Assert.True(lReset);
         }
+
+        [Fact]
+        public void ShouldSkipValleyOfTheTitansKeywordMatch_PreventsAncientVowsLoopAfterFlameRubyOrWhileFindingRelic()
+        {
+            // Carrying a Clan Relic always allows routing to G2_6 to place it at the Relic Altar
+            Assert.False(Poe2CampaignSpeedrunRouter.ShouldSkipValleyOfTheTitansKeywordMatch(
+                "Ancient Vows Find another Relic", hasClanRelicInInventory: true, pryTheFlameRubyComplete: true, mysteriousRelicsNeedsFindOnly: true));
+
+            // PryTheFlameRuby complete with no Clan Relic in inventory never loops back into G2_6
+            Assert.True(Poe2CampaignSpeedrunRouter.ShouldSkipValleyOfTheTitansKeywordMatch(
+                "Ancient Vows You have placed one Relic into the altar but it looks like it can hold one more. Find it.",
+                hasClanRelicInInventory: false, pryTheFlameRubyComplete: true, mysteriousRelicsNeedsFindOnly: true));
+            Assert.True(Poe2CampaignSpeedrunRouter.ShouldSkipValleyOfTheTitansKeywordMatch(
+                "Search Valley of the Titans for Ancient Seals",
+                hasClanRelicInInventory: false, pryTheFlameRubyComplete: true, mysteriousRelicsNeedsFindOnly: false));
+
+            // Before PryTheFlameRuby is done, "Find another Relic" / "Ancient Vows" alone skips G2_6
+            Assert.True(Poe2CampaignSpeedrunRouter.ShouldSkipValleyOfTheTitansKeywordMatch(
+                "Ancient Vows Find another Relic",
+                hasClanRelicInInventory: false, pryTheFlameRubyComplete: false, mysteriousRelicsNeedsFindOnly: true));
+
+            // Explicit G2_6 / Ancient Seals / Titan Grotto text still routes to G2_6 before PryTheFlameRuby completes
+            Assert.False(Poe2CampaignSpeedrunRouter.ShouldSkipValleyOfTheTitansKeywordMatch(
+                "Ancient Vows Search Valley of the Titans for Ancient Seals",
+                hasClanRelicInInventory: false, pryTheFlameRubyComplete: false, mysteriousRelicsNeedsFindOnly: true));
+            Assert.False(Poe2CampaignSpeedrunRouter.ShouldSkipValleyOfTheTitansKeywordMatch(
+                "A Crown of Stone Enter the Titan Grotto",
+                hasClanRelicInInventory: false, pryTheFlameRubyComplete: false, mysteriousRelicsNeedsFindOnly: true));
+
+            // Inside Bone Pits (G2_5_2) after PryTheFlameRuby is done, picking up Sun Clan Relic must NOT abort the boss run early.
+            Assert.True(Poe2CampaignSpeedrunRouter.ShouldSkipValleyOfTheTitansKeywordMatch(
+                "Ancient Vows Place the Sun Clan Relic",
+                hasClanRelicInInventory: true, pryTheFlameRubyComplete: true, mysteriousRelicsNeedsFindOnly: false, currentAreaId: "G2_5_2"));
+        }
+
+        [Fact]
+        public void IsAct2SpokeMismatch_DistinguishesIndependentCaravanSpokes()
+        {
+            Assert.True(Poe2CampaignSpeedrunRouter.IsAct2SpokeMismatch("G2_6", "G2_5_2"));
+            Assert.True(Poe2CampaignSpeedrunRouter.IsAct2SpokeMismatch("G2_6", "G2_4_1"));
+            Assert.True(Poe2CampaignSpeedrunRouter.IsAct2SpokeMismatch("G2_7", "G2_5_1"));
+            Assert.False(Poe2CampaignSpeedrunRouter.IsAct2SpokeMismatch("G2_6", "G2_7"));
+            Assert.False(Poe2CampaignSpeedrunRouter.IsAct2SpokeMismatch("G2_5_1", "G2_5_2"));
+            Assert.False(Poe2CampaignSpeedrunRouter.IsAct2SpokeMismatch("G2_town", "G2_5_2"));
+            Assert.False(Poe2CampaignSpeedrunRouter.IsAct2SpokeMismatch("G2_1", "G2_5_2"));
+        }
+
+        [Fact]
+        public void IsAreaBehindSpeedrunTargetCore_RejectsForwardStepOnWrongAct2Spoke()
+        {
+            var g251 = new Poe2CampaignSpeedrunRouter.SpeedrunNode { Act = 2, StepIndex = 22, AreaId = "G2_5_1" };
+            var g252 = new Poe2CampaignSpeedrunRouter.SpeedrunNode { Act = 2, StepIndex = 23, AreaId = "G2_5_2" };
+            var g241 = new Poe2CampaignSpeedrunRouter.SpeedrunNode { Act = 2, StepIndex = 24, AreaId = "G2_4_1" };
+            var g242 = new Poe2CampaignSpeedrunRouter.SpeedrunNode { Act = 2, StepIndex = 25, AreaId = "G2_4_2" };
+            var g26 = new Poe2CampaignSpeedrunRouter.SpeedrunNode { Act = 2, StepIndex = 27, AreaId = "G2_6" };
+            var g27 = new Poe2CampaignSpeedrunRouter.SpeedrunNode { Act = 2, StepIndex = 28, AreaId = "G2_7" };
+
+            // Standing in G2_6 (StepIndex 27) and seeing the door to G2_7 (StepIndex 28) while targeting G2_5_2 (StepIndex 23):
+            // Must STILL be classified as behind/wrong-spoke so ZoneExplorerTask never enters G2_7 as a forward exit.
+            Assert.True(Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTargetCore(g27, g26, g252));
+            Assert.True(Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTargetCore(g26, g26, g252));
+            Assert.True(Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTargetCore(g242, g241, g252));
+
+            // Matching spoke forward transitions remain valid (false).
+            Assert.False(Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTargetCore(g27, g26, g27));
+            // When targeting G2_6 itself (e.g. placing a Clan Relic at the Medallion), do not re-enter G2_7.
+            Assert.True(Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTargetCore(g27, g26, g26));
+            Assert.False(Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTargetCore(g252, g251, g252));
+            // Same-spoke parent entry zone still evaluates behind by StepIndex (ZoneExplorerTask guards it via isParentEntryZoneForTarget).
+            Assert.True(Poe2CampaignSpeedrunRouter.IsAreaBehindSpeedrunTargetCore(g251, g251, g252));
+        }
     }
 }

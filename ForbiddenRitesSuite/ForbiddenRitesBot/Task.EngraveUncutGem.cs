@@ -330,7 +330,61 @@ namespace ForbiddenRitesSuite.Bot
                     return new List<BuildProfileHostGemPlan>();
                 }
             }
+            if (!Poe2BuildProfileEngine.IsWitchBuildProfile())
+                return new List<BuildProfileHostGemPlan>();
             return FallbackChaosDotLichGemPlan.ToList();
+        }
+
+        public static string[] GetActivePreferredActiveSkills()
+        {
+            if (Poe2BuildProfileEngine.IsWitchBuildProfile())
+                return CoreLichActiveSkills;
+
+            return GetEffectiveBuildGemPlan()
+                .Where(p => p != null && !p.IsSpiritSkill && !string.IsNullOrWhiteSpace(p.SkillName))
+                .OrderByDescending(p => p.Priority)
+                .Select(p => p.SkillName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+
+        public static string[] GetActivePreferredSpiritSkills()
+        {
+            if (Poe2BuildProfileEngine.IsWitchBuildProfile())
+                return PreferredSpiritSkills;
+
+            return GetEffectiveBuildGemPlan()
+                .Where(p => p != null && p.IsSpiritSkill && !string.IsNullOrWhiteSpace(p.SkillName))
+                .OrderByDescending(p => p.Priority)
+                .Select(p => p.SkillName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+
+        public static string[] GetActivePreferredSupportSkills()
+        {
+            if (Poe2BuildProfileEngine.IsWitchBuildProfile())
+                return PreferredSupportSkills;
+
+            return GetEffectiveBuildGemPlan()
+                .Where(p => p?.TargetSupports != null)
+                .SelectMany(p => p.TargetSupports)
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+
+        public static string[] GetActiveSkillUpgradePriority()
+        {
+            if (Poe2BuildProfileEngine.IsWitchBuildProfile())
+                return SkillUpgradePriority;
+
+            return GetEffectiveBuildGemPlan()
+                .Where(p => p != null && !p.IsSpiritSkill && !string.IsNullOrWhiteSpace(p.SkillName))
+                .OrderByDescending(p => p.Priority)
+                .Select(p => p.SkillName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
         }
 
         internal static BuildProfileHostGemPlan FindHostPlan(string hostName)
@@ -497,8 +551,10 @@ namespace ForbiddenRitesSuite.Bot
                     var item = entry?.Item;
                     if (item == null) continue;
                     string n = item.FullName ?? item.Name ?? string.Empty;
-                    if (!CoreLichActiveSkills.Any(s => n.Contains(s, StringComparison.OrdinalIgnoreCase)) &&
-                        !PreferredSpiritSkills.Any(s => n.Contains(s, StringComparison.OrdinalIgnoreCase)))
+                    var activeSkills = GetActivePreferredActiveSkills();
+                    var activeSpirits = GetActivePreferredSpiritSkills();
+                    if (!activeSkills.Any(s => n.Contains(s, StringComparison.OrdinalIgnoreCase)) &&
+                        !activeSpirits.Any(s => n.Contains(s, StringComparison.OrdinalIgnoreCase)))
                         continue;
 
                     if (FindFirstOpenSupportSocketIndex(entry) >= 0)
@@ -516,7 +572,11 @@ namespace ForbiddenRitesSuite.Bot
 
         internal static bool HasCoreSkillNeedingSocketOrb(int targetSockets)
         {
-            string[] jewellerTargets = { "Essence Drain", "Contagion", "Dark Effigy", "Profane Ritual", "Despair" };
+            string[] jewellerTargets = Poe2BuildProfileEngine.IsWitchBuildProfile()
+                ? new[] { "Essence Drain", "Contagion", "Dark Effigy", "Profane Ritual", "Despair" }
+                : GetActivePreferredActiveSkills();
+            if (jewellerTargets.Length == 0)
+                return false;
             int requiredCurrent = targetSockets - 1;
             try
             {
@@ -765,7 +825,9 @@ namespace ForbiddenRitesSuite.Bot
             {
                 Log.InfoFormat("[EngraveUncutGemTask] SkillGemPanelUi still open after Escape ({0}); toggling Keys.G.", context);
                 LokiPoe.Input.SimulateKeyEvent(Keys.G, true, false, false);
-                await Coroutine.Sleep(250);
+                await Coroutine.Sleep(40);
+                LokiPoe.Input.SimulateKeyEvent(Keys.G, false, false, false);
+                await Coroutine.Sleep(220);
             }
         }
 
@@ -885,9 +947,9 @@ namespace ForbiddenRitesSuite.Bot
 
                     string gemName = i.FullName ?? i.Name ?? string.Empty;
                     bool isPreferred =
-                        CoreLichActiveSkills.Any(p => MatchesSkillOrConfiguredAlias(gemName, p)) ||
-                        PreferredSpiritSkills.Any(p => MatchesSkillOrConfiguredAlias(gemName, p)) ||
-                        PreferredSupportSkills.Any(p => MatchesSkillOrConfiguredAlias(gemName, p));
+                        GetActivePreferredActiveSkills().Any(p => MatchesSkillOrConfiguredAlias(gemName, p)) ||
+                        GetActivePreferredSpiritSkills().Any(p => MatchesSkillOrConfiguredAlias(gemName, p)) ||
+                        GetActivePreferredSupportSkills().Any(p => MatchesSkillOrConfiguredAlias(gemName, p));
                     if (!isPreferred)
                         return false;
 
@@ -1014,7 +1076,9 @@ namespace ForbiddenRitesSuite.Bot
                 if (!LokiPoe.InGameState.SkillGemPanelUi.IsOpened)
                 {
                     LokiPoe.Input.SimulateKeyEvent(Keys.G, true, false, false);
-                    await Coroutine.Sleep(300);
+                    await Coroutine.Sleep(40);
+                    LokiPoe.Input.SimulateKeyEvent(Keys.G, false, false, false);
+                    await Coroutine.Sleep(260);
                     openedPanelThisRun = true;
                 }
                 GetSocketedGemNames();
@@ -1047,7 +1111,9 @@ namespace ForbiddenRitesSuite.Bot
                     if (!LokiPoe.InGameState.SkillGemPanelUi.IsOpened)
                     {
                         LokiPoe.Input.SimulateKeyEvent(Keys.G, true, false, false);
-                        await Coroutine.Sleep(280);
+                        await Coroutine.Sleep(40);
+                        LokiPoe.Input.SimulateKeyEvent(Keys.G, false, false, false);
+                        await Coroutine.Sleep(240);
                         openedPanelThisRun = true;
                     }
 
@@ -1111,7 +1177,8 @@ namespace ForbiddenRitesSuite.Bot
             // Auto-unequip obsolete starter gems (Spark, Fireball, Bone Blast) AND any non-build gems in town once core Contagion + Essence Drain are active
             var equippedItemsNow = LokiPoe.InGameState.SkillGemPanelUi.InventoryControl?.Inventory?.Items
                 ?? LokiPoe.InGameState.SkillGemPanelUi.Gems?.Where(g => g?.Item != null).Select(g => g.Item).ToList();
-            bool hasCoreChaos = equippedItemsNow != null &&
+            bool isWitchProfile = Poe2BuildProfileEngine.IsWitchBuildProfile();
+            bool hasCoreChaos = isWitchProfile && equippedItemsNow != null &&
                 equippedItemsNow.Any(i => i != null && (i.FullName ?? i.Name ?? "").Contains("Contagion", StringComparison.OrdinalIgnoreCase)) &&
                 equippedItemsNow.Any(i => i != null && (i.FullName ?? i.Name ?? "").Contains("Essence Drain", StringComparison.OrdinalIgnoreCase));
             var obsoleteStarter = hasCoreChaos
@@ -1184,6 +1251,13 @@ namespace ForbiddenRitesSuite.Bot
             // Handle Uncut Spirit Gem engraving if present (Priority 4: Withering Presence, Grim Feast, Minions)
             if (uncutSpirit != null)
             {
+                if (IsUncutCategoryLevelCachedUnusable("Spirit", uncutSpirit.Name))
+                {
+                    _unusableUncutGemIds.Add(uncutSpirit.LocalId);
+                    await CloseSkillGemPanelIfNeededAsync(openedPanelThisRun || inTownOrHideout, "EngraveUncutGemTask.CachedSpiritLevelSkip");
+                    return false;
+                }
+
                 Log.InfoFormat("[EngraveUncutGemTask] Found uncut spirit gem '{0}' (LocalId={1}). Beginning Spirit Gem engraving sequence...",
                     uncutSpirit.Name, uncutSpirit.LocalId);
 
@@ -1204,7 +1278,9 @@ namespace ForbiddenRitesSuite.Bot
                 if (_cachedHostGems.Count == 0 && !LokiPoe.InGameState.SkillGemPanelUi.IsOpened)
                 {
                     LokiPoe.Input.SimulateKeyEvent(Keys.G, true, false, false);
-                    await Coroutine.Sleep(300);
+                    await Coroutine.Sleep(40);
+                    LokiPoe.Input.SimulateKeyEvent(Keys.G, false, false, false);
+                    await Coroutine.Sleep(260);
                     RefreshCachedHostGemsFromOpenPanel();
                     GetSocketedGemNames();
                     GetSocketedSupportGemNames();
@@ -1262,7 +1338,7 @@ namespace ForbiddenRitesSuite.Bot
                         List<DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade> offers,
                         bool convalescenceOnly)
                     {
-                        foreach (var pref in PreferredSpiritSkills)
+                        foreach (var pref in GetActivePreferredSpiritSkills())
                         {
                             if (convalescenceOnly && !pref.Equals("Convalescence", StringComparison.OrdinalIgnoreCase))
                                 continue;
@@ -1332,7 +1408,7 @@ namespace ForbiddenRitesSuite.Bot
                             var upgradeSpirits = LokiPoe.InGameState.Gemcutting.SpiritGemcuttingUi.Skills
                                 ?.Where(s => s != null && s.CanEngraveOrUpgrade && s.IsVisible)
                                 .ToList() ?? new List<DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade>();
-                            foreach (var pref in PreferredSpiritSkills)
+                            foreach (var pref in GetActivePreferredSpiritSkills())
                             {
                                 if (!spiritSocketedNames.Any(n => n.Equals(pref, StringComparison.OrdinalIgnoreCase)))
                                     continue;
@@ -1344,6 +1420,7 @@ namespace ForbiddenRitesSuite.Bot
 
                     if (chosenSpirit != null)
                     {
+                        _unusableUncutCategoryLevels.Clear();
                         Log.InfoFormat("[EngraveUncutGemTask] Engraving Spirit Gem '{0}' (Level {1})...", chosenSpirit.Name, chosenSpirit.Level);
                         chosenSpirit.EngraveOrUpgrade();
                         await Coroutine.Sleep(600);
@@ -1353,6 +1430,7 @@ namespace ForbiddenRitesSuite.Bot
                         Log.InfoFormat("[EngraveUncutGemTask] No unlocked missing Spirit Gem or upgrade available at Level {0} for '{1}' (LocalId={2}). Marking for stash.",
                             playerLevel, uncutSpirit.Name, uncutSpirit.LocalId);
                         _unusableUncutGemIds.Add(uncutSpirit.LocalId);
+                        RecordUncutCategoryLevelUnusable("Spirit", uncutSpirit.Name);
                         MarkUncutFailed(uncutSpirit.LocalId);
                     }
 
@@ -1413,7 +1491,9 @@ namespace ForbiddenRitesSuite.Bot
                     {
                         var gap = supportAudit.HostSupportGaps.FirstOrDefault(g => g.HostLocalId == h.LocalId);
                         var planSupports = FindHostPlan(h.Name)?.TargetSupports ?? Enumerable.Empty<string>();
-                        var candidates = planSupports.Concat(PreferredSupportSkills).Distinct(StringComparer.OrdinalIgnoreCase);
+                        var candidates = Poe2BuildProfileEngine.IsWitchBuildProfile()
+                            ? planSupports.Concat(PreferredSupportSkills).Distinct(StringComparer.OrdinalIgnoreCase)
+                            : planSupports.Distinct(StringComparer.OrdinalIgnoreCase);
                         return candidates.Any(pref =>
                             !precheckOwnedSupports.Any(n => MatchesSkillOrConfiguredAlias(n, pref)) &&
                             !_failedSupportSwapKeys.Contains($"{h.Name}|{pref}") &&
@@ -1500,7 +1580,7 @@ namespace ForbiddenRitesSuite.Bot
                         var hostGap = supportAudit.HostSupportGaps.FirstOrDefault(g => g.HostLocalId == host.LocalId);
                         bool hostHasOpen = host.TotalSockets > 0 && host.SocketedSupports.Count < host.TotalSockets;
                         var hostPlanTargets = FindHostPlan(host.Name)?.TargetSupports ?? Enumerable.Empty<string>();
-                        var orderedPrefs = hostHasOpen
+                        var orderedPrefs = (hostHasOpen && Poe2BuildProfileEngine.IsWitchBuildProfile())
                             ? hostPlanTargets.Concat(PreferredSupportSkills).Distinct(StringComparer.OrdinalIgnoreCase)
                             : hostPlanTargets;
 
@@ -1540,7 +1620,7 @@ namespace ForbiddenRitesSuite.Bot
                         }
                         var offers = LokiPoe.InGameState.Gemcutting.SupportGemcuttingUi.Skills?.Where(s => s != null && s.CanEngraveOrUpgrade && s.IsVisible).ToList()
                                      ?? new List<DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade>();
-                        foreach (var pref in PreferredSupportSkills)
+                        foreach (var pref in GetActivePreferredSupportSkills())
                         {
                             if (ownedSupports.Any(n => MatchesSkillOrConfiguredAlias(n, pref)))
                                 continue;
@@ -1680,9 +1760,11 @@ namespace ForbiddenRitesSuite.Bot
                 return false;
             }
 
-            // 4. Select "Occult" first (where Contagion, Essence Drain, Dark Effigy, Despair, Temporal Chains live), or "All Gems"
+            // 4. Select "Occult" first ONLY for Witch builds; otherwise select "All Gems"
             var cats = LokiPoe.InGameState.Gemcutting.SkillGemcuttingUi.Category;
-            var occultCat = cats?.FirstOrDefault(c => c.Name.Equals("Occult", StringComparison.OrdinalIgnoreCase));
+            var occultCat = Poe2BuildProfileEngine.IsWitchBuildProfile()
+                ? cats?.FirstOrDefault(c => c.Name.Equals("Occult", StringComparison.OrdinalIgnoreCase))
+                : null;
             var allGemsCat = cats?.FirstOrDefault(c => c.Name.Equals("All Gems", StringComparison.OrdinalIgnoreCase))
                           ?? cats?.FirstOrDefault();
             var chosenCat = occultCat ?? allGemsCat;
@@ -1726,8 +1808,11 @@ namespace ForbiddenRitesSuite.Bot
                 return true;
             }
 
+            var preferredSkillTargets = Poe2BuildProfileEngine.IsWitchBuildProfile()
+                ? PreferredWitchSkills
+                : GetActivePreferredActiveSkills();
             DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade targetSkill = null;
-            foreach (var pref in PreferredWitchSkills)
+            foreach (var pref in preferredSkillTargets)
             {
                 if (GetSkillMinLevel(pref) > playerSkillLevel)
                     continue;
@@ -1755,7 +1840,7 @@ namespace ForbiddenRitesSuite.Bot
                     ?.Where(s => s != null && s.CanEngraveOrUpgrade)
                     .OrderByDescending(s => s.IsVisible)
                     .ToList() ?? new List<DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade>();
-                foreach (var pref in PreferredWitchSkills)
+                foreach (var pref in preferredSkillTargets)
                 {
                     if (GetSkillMinLevel(pref) > playerSkillLevel)
                         continue;
@@ -1785,7 +1870,7 @@ namespace ForbiddenRitesSuite.Bot
                     var upgradeSkills = LokiPoe.InGameState.Gemcutting.SkillGemcuttingUi.Skills
                         ?.Where(s => s != null && s.CanEngraveOrUpgrade && s.IsVisible)
                         .ToList() ?? new List<DreamPoeBot.Loki.Game.LokiPoe.InGameState.Gemcutting.SkillUpgrade>();
-                    foreach (var pref in SkillUpgradePriority)
+                    foreach (var pref in GetActiveSkillUpgradePriority())
                     {
                         if (!socketedNames.Any(n => MatchesSkillOrConfiguredAlias(n, pref)))
                             continue;
@@ -1878,7 +1963,7 @@ namespace ForbiddenRitesSuite.Bot
                                  (cls.Contains("Support", StringComparison.OrdinalIgnoreCase) ||
                                   meta.Contains("Support", StringComparison.OrdinalIgnoreCase) ||
                                   name.Contains("Support", StringComparison.OrdinalIgnoreCase) ||
-                                  PreferredSupportSkills.Any(s => name.Equals(s, StringComparison.OrdinalIgnoreCase) ||
+                                  GetActivePreferredSupportSkills().Any(s => name.Equals(s, StringComparison.OrdinalIgnoreCase) ||
                                                                   name.StartsWith(s + " ", StringComparison.OrdinalIgnoreCase)));
 
                 Log.InfoFormat("[EngraveUncutGemTask] Picking up cut gem '{0}' (LocalId={1}, IsSupport={2}) from inventory to socket.",
@@ -2408,6 +2493,13 @@ namespace ForbiddenRitesSuite.Bot
         {
             if (string.IsNullOrWhiteSpace(supportName) || string.IsNullOrWhiteSpace(hostName))
                 return false;
+
+            // PoE2 1.0.1 hotfix 4 crash guard: never socket Ancestral Call inside Summon Squire.
+            if (hostName.Contains("Summon Squire", StringComparison.OrdinalIgnoreCase) &&
+                supportName.Contains("Ancestral Call", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
 
             if (IsDecaySupport(supportName))
             {
@@ -3023,6 +3115,8 @@ namespace ForbiddenRitesSuite.Bot
 
         private static async Task TryBindUnassignedActiveSkillsToSkillBar()
         {
+            if (!Poe2BuildProfileEngine.IsWitchBuildProfile())
+                return;
             try
             {
                 await SkillBarBindHelper.BindMissingPrioritySkillsAsync(maxBindsPerCall: 4, callerName: "EngraveUncutGemTask");
